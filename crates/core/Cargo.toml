@@ -1,0 +1,24 @@
+[package]
+name = "buscaultra-core"
+description = "Núcleo do BuscaUltra: índice em memória, linguagem de busca, leitor de MFT/USN e protocolo IPC."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex = "1"
+rayon = "1"
+memchr = "2"
+chrono = "0.4"
+notify = "8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Pipes",
+] }

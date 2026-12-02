@@ -1,0 +1,10 @@
+target/
+node_modules/
+app/dist/
+app/src-tauri/binaries/
+app/src-tauri/gen/
+.remember/
+graft/
+*.img
+.playwright-mcp/
+app/.impeccable/

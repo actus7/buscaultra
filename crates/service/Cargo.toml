@@ -1,0 +1,28 @@
+[package]
+name = "buscaultra-service"
+description = "Serviço do BuscaUltra: indexa volumes (MFT/USN) e responde buscas por named pipe."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "buscaultra-service"
+path = "src/main.rs"
+
+[dependencies]
+buscaultra-core.workspace = true
+serde_json.workspace = true
+notify = "8"
+windows-service = "0.8"
+chrono = "0.4"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
+]

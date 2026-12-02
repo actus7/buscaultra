@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BuscaUltra</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="searchbox" id="searchbox">
+          <svg class="ico-search" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5 21 21" /></svg>
+          <input id="q" type="text" spellcheck="false" autocomplete="off" placeholder="Buscar arquivos e pastas…   ex.: relatorio *.pdf dm:hoje" aria-label="Buscar" />
+          <button class="clear" id="clear" title="Limpar (Esc)" aria-label="Limpar">✕</button>
+          <div class="toggles" role="group" aria-label="Opções de busca">
+            <button class="toggle" data-opt="match_case" title="Diferenciar maiúsculas/minúsculas (Alt+C)">Aa</button>
+            <button class="toggle" data-opt="whole_word" title="Palavra inteira (Alt+W)"><u>ab</u></button>
+            <button class="toggle" data-opt="match_path" title="Buscar também no caminho (Alt+U)">C:\</button>
+            <button class="toggle" data-opt="regex" title="Expressão regular (Alt+R)">.*</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="icon-btn" id="btn-fav" title="Favoritos e recentes (Ctrl+D salva)" aria-label="Favoritos">
+            <svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z" /></svg>
+          </button>
+          <button class="icon-btn" id="btn-help" title="Sintaxe de busca (F1)" aria-label="Ajuda">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01" /></svg>
+          </button>
+          <button class="icon-btn" id="btn-export" title="Exportar resultados (Ctrl+E)" aria-label="Exportar">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></svg>
+          </button>
+          <button class="icon-btn" id="btn-preview" title="Painel de detalhes (Alt+P)" aria-label="Painel de detalhes">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
+          </button>
+          <button class="icon-btn" id="btn-settings" title="Configurações (Ctrl+,)" aria-label="Configurações">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <nav class="filters" id="filters" aria-label="Filtros rápidos">
+        <div class="chips" id="chips"></div>
+        <div class="selects">
+          <label class="select"><span>Modificado</span>
+            <select id="f-date">
+              <option value="">qualquer data</option>
+              <option value="dm:hoje">hoje</option>
+              <option value="dm:ontem">ontem</option>
+              <option value="dm:ultimos7dias">últimos 7 dias</option>
+              <option value="dm:ultimos30dias">últimos 30 dias</option>
+              <option value="dm:esteano">este ano</option>
+              <option value="dm:<ultimos1anos">há mais de 1 ano</option>
+            </select>
+          </label>
+          <label class="select"><span>Tamanho</span>
+            <select id="f-size">
+              <option value="">qualquer tamanho</option>
+              <option value="size:vazio">vazio</option>
+              <option value="size:<100kb">&lt; 100 KB</option>
+              <option value="size:100kb..10mb">100 KB – 10 MB</option>
+              <option value="size:10mb..1gb">10 MB – 1 GB</option>
+              <option value="size:>1gb">&gt; 1 GB</option>
+            </select>
+          </label>
+        </div>
+      </nav>
+
+      <div class="banner hidden" id="banner"></div>
+
+      <main class="content">
+        <section class="results" id="results">
+          <div class="thead" id="thead" role="row"></div>
+          <div class="viewport" id="viewport" tabindex="0" role="grid" aria-label="Resultados">
+            <div class="spacer" id="spacer"></div>
+          </div>
+          <div class="empty hidden" id="empty"></div>
+        </section>
+        <aside class="preview hidden" id="preview" aria-label="Detalhes"></aside>
+      </main>
+
+      <footer class="statusbar">
+        <span id="st-count">—</span>
+        <span id="st-time" class="muted"></span>
+        <span id="st-sel" class="muted"></span>
+        <span class="grow"></span>
+        <span id="st-volumes" class="volumes"></span>
+      </footer>
+    </div>
+
+    <div id="menu" class="menu hidden" role="menu"></div>
+    <div id="popover" class="popover hidden"></div>
+    <div id="modal-root"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

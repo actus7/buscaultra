@@ -1,0 +1,58 @@
+# Arquitetura
+
+## Visão geral
+
+Três executáveis:
+
+1. **`buscaultra-service.exe`** — serviço Windows (LocalSystem). Mantém o índice em memória e responde buscas.
+2. **`BuscaUltra.exe`** — aplicativo Tauri 2 sem privilégios. Interface, bandeja, atalho global e ações sobre arquivos.
+3. **`bu.exe`** — cliente de linha de comando.
+
+Clientes e serviço conversam pelo named pipe `\\.\pipe\buscaultra` (JSON com prefixo de tamanho u32, ver `crates/core/src/protocol.rs`).
+
+## Índice (`core::index`)
+
+- Um `Volume` por unidade/pasta; cada um é uma tabela plana de `Entry` (48 bytes: pai, offsets do nome, atributos, tamanho, datas).
+- Em volumes NTFS **o índice na tabela é o número do registro da MFT**, então eventos do USN Journal (que trazem o FRN) são aplicados em O(1), sem tabela hash.
+- Nomes ficam numa arena (`String` única). A versão minúscula só é gravada separadamente quando difere do original. A arena é compactada quando o lixo passa de 50%.
+- `DirCache`: caminhos minúsculos de todas as pastas, calculados preguiçosamente e invalidados quando alguma pasta muda. Serve para buscas por caminho, `parent:`, `depth:`, ordenação por pasta e exclusões.
+- Exclusões (pastas, ocultos, sistema) são aplicadas na hora da busca: mudar a configuração não exige reindexar.
+
+## Leitura da MFT (`core::mft`)
+
+1. Lê o setor de boot (`\\.\C:`): tamanho de cluster, de registro e LCN da `$MFT`.
+2. Lê o registro 0 (`$MFT`) e decodifica os *data runs* do seu atributo `$DATA` — é ali que estão todos os registros.
+3. Lê os runs em blocos de 8 MB; cada bloco é processado em paralelo (rayon): fixups (update sequence array), `$STANDARD_INFORMATION` (datas/atributos), `$FILE_NAME` (nome/pai, preferindo o nome longo ao 8.3) e `$DATA` (tamanho).
+4. Registros de extensão (atributos que não couberam no registro base) são mesclados no registro base.
+5. Remove metadados do NTFS (registros < 24) e tudo que não alcança a raiz (`$Extend\…`).
+
+O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imagem NTFS real gerada no WSL.
+
+## Tempo real (`core::usn`, `service::manager`)
+
+- Antes de ler a MFT, o serviço anota o próximo USN; depois lê o journal a partir dali, então nada que mude durante a leitura se perde.
+- A cada 400 ms lê o journal (`FSCTL_READ_USN_JOURNAL`), aplica criações/renomeações/exclusões e atualiza tamanho/datas com `stat` dos itens alterados.
+- Journal recriado ou registros descartados → reindexa o volume.
+- Volumes não NTFS (FAT/exFAT), pastas extras e o modo sem administrador usam varredura paralela (`core::walker`) + `ReadDirectoryChangesW` (crate `notify`).
+- A cada 4 s o serviço reavalia as unidades (pendrives entrando/saindo, mudanças de configuração).
+
+## Busca (`core::query`, `core::search`)
+
+1. `query::parse` transforma o texto em árvore (`And`/`Or`/`Not`/`Leaf`), aplicando modificadores e funções.
+2. `search::compile` gera o *matcher*: substring com `memchr::memmem` (SIMD), regex para curingas/`ww:`/`regex:`, comparações numéricas para tamanho/datas.
+3. Todas as entradas de todos os volumes são filtradas em paralelo (rayon).
+4. `content:` é aplicado depois (só nos candidatos), lendo os arquivos personificando o cliente do pipe.
+5. `dupe:` agrupa por nome; depois ordena em paralelo (ordem natural para nomes).
+6. O serviço guarda o último resultado por conexão; a interface pede páginas de 200 linhas enquanto rola (lista virtualizada).
+
+## Interface (`app/`)
+
+TypeScript sem framework (Vite). Lista virtualizada com pool de linhas reutilizadas; ícones do shell em lote (`SHGetFileInfo`), miniaturas via `IShellItemImageFactory` (as mesmas do Explorer). A interface consulta o status a cada 1,5 s e atualiza os resultados quando o índice muda.
+
+## Limites conhecidos e próximos passos
+
+- Hard links: apenas um nome por registro da MFT é indexado.
+- Consultas que retornam o índice inteiro (busca vazia) ordenam milhões de itens: ~0,3 s para 2 milhões. Um índice pré-ordenado por nome resolveria se isso incomodar.
+- Tamanho de pastas não é calculado.
+- O índice é reconstruído quando o serviço inicia (a leitura da MFT leva poucos segundos); não há banco de dados em disco.
+- Qualquer usuário local pode alterar a configuração do serviço pelo pipe (pensado para PCs de um usuário).

@@ -1,0 +1,9 @@
+[package]
+name = "bu"
+description = "BuscaUltra na linha de comando (equivalente ao es.exe do Everything)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+buscaultra-core.workspace = true

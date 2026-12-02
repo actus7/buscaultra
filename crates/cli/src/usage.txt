@@ -1,0 +1,12 @@
+bu [opções] <consulta...>
+  -n <N>        máximo de resultados (padrão: todos)
+  -s <campo>    ordenar por name|path|size|ext|modified|created
+  -d            ordem decrescente
+  -i            diferenciar maiúsculas/minúsculas
+  -w            palavra inteira
+  -p            casar com o caminho completo
+  -r            consulta é uma expressão regular
+  --size        mostra tamanho e data
+  --status      mostra o estado do índice
+
+use std::io::Write;
