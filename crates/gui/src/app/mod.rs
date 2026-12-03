@@ -240,6 +240,7 @@ impl App {
             offset: 0,
             count: PAGE,
             snapshot: None,
+            cancel_key: None,
         }
     }
 
@@ -329,6 +330,8 @@ impl App {
                     self.prefs.push_history(&query);
                 }
             }
+            // Substituída por uma busca mais nova, que já está a caminho.
+            Err(e) if e == crate::service::SEARCH_CANCELLED => {}
             Err(e) if e == UNAVAILABLE => {
                 self.empty = Empty::ServiceDown;
                 self.results.set(params, None, false);

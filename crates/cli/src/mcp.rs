@@ -215,6 +215,7 @@ fn search_files(args: &Value) -> Result<String, String> {
         offset: 0,
         count: limit.min(MAX_ROWS),
         snapshot: None,
+        cancel_key: None,
     };
     match connect()?.call(&Request::Search(params)).map_err(|e| e.to_string())? {
         Response::Search(page) => {

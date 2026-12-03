@@ -92,6 +92,7 @@ fn main() {
         offset: 0,
         count: 0,
         snapshot: None,
+        cancel_key: None,
     };
     if let Err(e) = print_results(&mut client, params, limit, details, status) {
         if e.kind() != std::io::ErrorKind::BrokenPipe {

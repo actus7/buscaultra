@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, StatusResponse, MAX_ROWS};
+pub use buscaultra_core::protocol::SEARCH_CANCELLED;
 use eframe::egui;
 
 use crate::format;
@@ -79,6 +80,10 @@ pub enum Reply {
 
 pub struct Worker {
     jobs: Sender<Job>,
+    /// Identifica as buscas desta janela para o serviço poder cancelá-las.
+    cancel_key: u64,
+    /// Há uma busca rodando no serviço agora.
+    busy: Arc<AtomicBool>,
     status: Sender<()>,
     status_visible: Arc<AtomicBool>,
     pub replies: Receiver<Reply>,
@@ -92,13 +97,16 @@ impl Worker {
         let (status_tx, status_ctx) = (reply_tx.clone(), ctx.clone());
         let status_visible = Arc::new(AtomicBool::new(true));
         let visible = status_visible.clone();
+        let cancel_key = new_cancel_key();
+        let busy = Arc::new(AtomicBool::new(false));
+        let running = busy.clone();
         std::thread::Builder::new()
             .name("servico".into())
             .spawn(move || {
                 let mut svc = Service::default();
                 while let Ok(first) = job_rx.recv() {
                     let batch: Vec<Job> = std::iter::once(first).chain(job_rx.try_iter()).collect();
-                    for reply in run_batch(&mut svc, batch) {
+                    for reply in run_batch(&mut svc, batch, cancel_key, &running) {
                         if reply_tx.send(reply).is_err() {
                             return;
                         }
@@ -139,10 +147,19 @@ impl Worker {
                 }
             })
             .expect("thread do status");
-        Self { jobs, status, status_visible, replies }
+        Self { jobs, cancel_key, busy, status, status_visible, replies }
     }
 
     pub fn send(&self, job: Job) {
+        // Busca nova do usuário com outra em andamento: a antiga fica obsoleta.
+        // Atualizações automáticas (keep) não cancelam: com a indexação em
+        // paralelo elas chegam o tempo todo e uma busca longa nunca terminaria.
+        if matches!(job, Job::Search { keep: false, .. }) && self.busy.load(Ordering::Relaxed) {
+            let key = self.cancel_key;
+            let _ = std::thread::Builder::new().name("cancelar".into()).spawn(move || {
+                let _ = Service::default().call(Request::Cancel { key });
+            });
+        }
         let _ = self.jobs.send(job);
     }
 
@@ -184,11 +201,19 @@ fn plan(batch: Vec<Job>) -> Plan {
     plan
 }
 
-fn run_batch(svc: &mut Service, batch: Vec<Job>) -> Vec<Reply> {
+/// Chave aleatória o bastante para outro processo não adivinhar.
+fn new_cancel_key() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(std::process::id())
+}
+
+fn run_batch(svc: &mut Service, batch: Vec<Job>, cancel_key: u64, busy: &AtomicBool) -> Vec<Reply> {
     let plan = plan(batch);
     let mut out = Vec::new();
     if let Some((seq, keep, params)) = plan.search {
-        let result = svc.search(params.clone());
+        busy.store(true, Ordering::Relaxed);
+        let result = svc.search(SearchParams { cancel_key: Some(cancel_key), ..params.clone() });
+        busy.store(false, Ordering::Relaxed);
         out.push(Reply::Search { seq, keep, params, result });
     }
     for (epoch, page, params) in plan.pages {

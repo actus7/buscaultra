@@ -3,11 +3,11 @@
 
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use buscaultra_core::protocol::{
-    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME,
+    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME, SEARCH_CANCELLED,
 };
 use buscaultra_core::search::{self, ContentTerm, ResultId};
 use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
@@ -162,6 +162,10 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
             },
             Request::Search(p) => search(&mgr, raw, p, &mut cache),
+            Request::Cancel { key } => {
+                cancel(key);
+                Response::Ok
+            }
             Request::Status => Response::Status(mgr.status(is_admin(raw))),
             Request::GetConfig => Response::Config { config: mgr.config() },
             Request::SetConfig { config } => match mgr.set_config(config) {
@@ -184,11 +188,43 @@ fn same_query(a: &SearchParams, b: &SearchParams) -> bool {
     a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending
 }
 
+/// Buscas canceláveis em andamento: a mais recente de cada `cancel_key`.
+static CANCELS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Registra uma busca; com chave, substitui a anterior da mesma chave.
+fn begin_cancellable(key: Option<u64>) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Some(key) = key {
+        let mut all = CANCELS.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|(k, _)| *k != key);
+        all.push((key, stop.clone()));
+    }
+    stop
+}
+
+/// Tira o registro, se ainda for desta busca.
+fn end_cancellable(key: Option<u64>, stop: &Arc<AtomicBool>) {
+    if key.is_some() {
+        CANCELS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(_, s)| !Arc::ptr_eq(s, stop));
+    }
+}
+
+fn cancel(key: u64) {
+    for (_, stop) in CANCELS.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(k, _)| *k == key) {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
 fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
     static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
-    let content = move |terms: &[ContentTerm], items: Vec<(ResultId, String)>| content_as_client(raw, terms, items);
-    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, p.sort, p.descending, &content)
-        .map_err(|e| e.to_string())?;
+    let stop = begin_cancellable(p.cancel_key);
+    let content = |terms: &[ContentTerm], items: Vec<(ResultId, String)>| content_as_client(raw, terms, items, &stop);
+    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, p.sort, p.descending, &content);
+    end_cancellable(p.cancel_key, &stop);
+    if stop.load(Ordering::Relaxed) {
+        return Err(SEARCH_CANCELLED.into());
+    }
+    let out = out.map_err(|e| e.to_string())?;
     Ok(Cached {
         params: p.clone(),
         ids: out.ids,
@@ -258,9 +294,14 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
 /// Busca por conteúdo lendo os arquivos COM AS PERMISSÕES DO CLIENTE
 /// (personificação do pipe): o serviço roda como SYSTEM e não pode vazar
 /// conteúdo de arquivos que o usuário não conseguiria abrir.
-fn content_as_client(raw: isize, terms: &[ContentTerm], items: Vec<(ResultId, String)>) -> Vec<(ResultId, String)> {
+/// `stop`: cancelada (pedido do cliente); devolve o que já achou.
+fn content_as_client(raw: isize, terms: &[ContentTerm], items: Vec<(ResultId, String)>, stop: &AtomicBool) -> Vec<(ResultId, String)> {
     static CONTENT_JOB: Mutex<()> = Mutex::new(());
     let _job = CONTENT_JOB.lock().unwrap_or_else(|p| p.into_inner());
+    // Pode ter sido cancelada enquanto esperava a vez.
+    if stop.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     // Leitura é E/S: até 8 threads, nunca mais que os núcleos.
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(items.len()).max(1);
     // Fila dinâmica: cada thread pega o próximo arquivo livre, então um arquivo
@@ -270,6 +311,9 @@ fn content_as_client(raw: isize, terms: &[ContentTerm], items: Vec<(ResultId, St
         let Some(_identity) = ClientIdentity::impersonate(raw) else { return Vec::new() };
         let mut found = Vec::new();
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return found;
+            }
             let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else { return found };
             if search::file_contains(&item.1, terms) {
                 found.push(item.clone());
@@ -340,7 +384,7 @@ mod tests {
         }
         let mut params = SearchParams {
             query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false,
-            offset: 0, count: 1, snapshot: None,
+            offset: 0, count: 1, snapshot: None, cancel_key: None,
         };
         let Response::Search(first) = call(&mut client, Request::Search(params.clone())) else { panic!("primeira página ausente") };
         assert_eq!(first.rows[0].name, "a.txt");
@@ -359,5 +403,36 @@ mod tests {
         assert!(matches!(call(&mut client, Request::Search(params)), Response::Search(s) if s.generation == manager.index.generation()));
         drop(client);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_stops_only_the_latest_search_of_that_key() {
+        let old = begin_cancellable(Some(7));
+        let new = begin_cancellable(Some(7));
+        let other = begin_cancellable(Some(8));
+        let anonymous = begin_cancellable(None);
+        cancel(7);
+        assert!(!old.load(Ordering::Relaxed), "substituída: já não está registrada");
+        assert!(new.load(Ordering::Relaxed));
+        assert!(!other.load(Ordering::Relaxed));
+        assert!(!anonymous.load(Ordering::Relaxed));
+        end_cancellable(Some(7), &new);
+        end_cancellable(Some(8), &other);
+        assert!(CANCELS.lock().unwrap().iter().all(|(k, _)| *k != 7 && *k != 8));
+    }
+
+    #[test]
+    fn cancelled_content_scan_reads_nothing() {
+        let stop = AtomicBool::new(true);
+        let items = vec![(0, r"C:
+ao-existe.txt".to_string())];
+        assert!(content_as_client(0, &[], items, &stop).is_empty());
+    }
+
+    #[test]
+    fn cancel_request_round_trips() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Request::Cancel { key: 42 }).unwrap();
+        assert!(matches!(read_frame(&mut buf.as_slice(), MAX_REQUEST).unwrap(), Request::Cancel { key: 42 }));
     }
 }

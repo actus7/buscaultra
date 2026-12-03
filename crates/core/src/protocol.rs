@@ -37,7 +37,14 @@ pub struct SearchParams {
     pub count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
+    /// Chave do cliente para [`Request::Cancel`] (só a busca mais recente com
+    /// esta chave pode ser cancelada). `None` = não cancelável.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_key: Option<u64>,
 }
+
+/// Erro de uma busca interrompida por [`Request::Cancel`].
+pub const SEARCH_CANCELLED: &str = "search_cancelled";
 
 fn default_count() -> usize {
     100
@@ -47,6 +54,8 @@ fn default_count() -> usize {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Search(SearchParams),
+    /// Interrompe a busca de conteúdo em andamento com esta `cancel_key`.
+    Cancel { key: u64 },
     Status,
     GetConfig,
     SetConfig { config: ServiceConfig },
