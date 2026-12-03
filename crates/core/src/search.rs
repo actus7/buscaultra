@@ -112,7 +112,12 @@ struct Needs {
 
 fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
     Ok(match n {
-        Node::And(v) => M::And(v.iter().map(|c| compile(c, needs)).collect::<Result<_, _>>()?),
+        Node::And(v) => {
+            let mut parts: Vec<M> = v.iter().map(|c| compile(c, needs)).collect::<Result<_, _>>()?;
+            // Avalia primeiro os testes baratos (E é comutativo).
+            parts.sort_by_key(M::cost);
+            M::And(parts)
+        }
         Node::Or(v) => M::Or(v.iter().map(|c| compile(c, needs)).collect::<Result<_, _>>()?),
         Node::Not(c) => M::Not(Box::new(compile(c, needs)?)),
         Node::Leaf(l) => match l {
@@ -121,6 +126,11 @@ fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
                     needs.dirs = true;
                 }
                 let is_wild = !t.regex && (t.text.contains('*') || t.text.contains('?'));
+                if is_wild && !t.whole_word && !t.path {
+                    if let Some(m) = simple_wildcard(&t.text, t.case) {
+                        return Ok(m);
+                    }
+                }
                 if t.regex || is_wild || t.whole_word {
                     let pat = if t.regex {
                         if t.case { t.text.clone() } else { format!("(?i){}", t.text) }
@@ -170,6 +180,26 @@ fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
     })
 }
 
+/// `*abc` / `abc*` / `*abc*` / `*` sem regex (o caso mais comum, ex.: `*.pdf`).
+fn simple_wildcard(text: &str, case: bool) -> Option<M> {
+    if text.contains('?') {
+        return None;
+    }
+    let (starts, ends) = (text.starts_with('*'), text.ends_with('*'));
+    let lit = text.trim_matches('*');
+    if lit.contains('*') {
+        return None;
+    }
+    let lit = if case { lit.to_string() } else { lit.to_lowercase() };
+    Some(match (starts, ends) {
+        _ if lit.is_empty() => M::True,
+        (true, true) => M::Sub { finder: Finder::new(lit.as_bytes()).into_owned(), case, path: false },
+        (true, false) => M::End { text: lit, case },
+        (false, true) => M::Start { text: lit, case },
+        (false, false) => return None,
+    })
+}
+
 struct Item<'a> {
     vol: &'a Volume,
     idx: u32,
@@ -209,6 +239,21 @@ fn ext_of(lower_name: &str) -> &str {
 }
 
 impl M {
+    /// Custo relativo de avaliação (para ordenar termos de um E).
+    fn cost(&self) -> u8 {
+        match self {
+            M::True | M::Folder(_) | M::Size(_) | M::Modified(_) | M::Created(_) | M::Attrib(_) => 0,
+            M::Ext(_) | M::Start { .. } | M::End { .. } | M::Len(_) => 1,
+            M::Sub { path: false, .. } => 2,
+            M::Depth(_) | M::Parent(_) => 3,
+            M::Re { path: false, .. } => 4,
+            M::Sub { path: true, .. } => 5,
+            M::Not(m) => m.cost(),
+            M::And(v) | M::Or(v) => v.iter().map(M::cost).max().unwrap_or(0) + 1,
+            M::Re { path: true, .. } => 7,
+        }
+    }
+
     fn eval(&self, it: &Item) -> bool {
         match self {
             M::And(v) => v.iter().all(|m| m.eval(it)),
@@ -263,6 +308,7 @@ pub fn execute(
     let filters = index.filters();
     let need_dirs = needs.dirs || filters.has_path_rules();
 
+    let order = index.name_order();
     let vols = index.volumes();
     let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
     let caches: Vec<Option<Arc<DirCache>>> =
@@ -305,9 +351,9 @@ pub fn execute(
         drop(guards);
         ids = content(&needs.content, items);
         let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
-        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters);
+        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, &order);
     } else {
-        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters);
+        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, &order);
     }
 
     Ok(Outcome { ids, highlights, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
@@ -327,6 +373,7 @@ fn finish<G: std::ops::Deref<Target = Volume> + Sync>(
     sort: SortField,
     desc: bool,
     filters: &Filters,
+    order: &[ResultId],
 ) {
     let vol_of = |v: u32| guards.iter().find(|g| g.id == v).map(|g| &**g);
     if dupe {
@@ -344,66 +391,123 @@ fn finish<G: std::ops::Deref<Target = Volume> + Sync>(
             vol_of(v).and_then(|vol| vol.get(i).map(|e| counts.get(vol.lower(e)).copied().unwrap_or(0) > 1)) == Some(true)
         });
     }
-    sort_ids(guards, ids, sort, desc, filters);
+    sort_ids(guards, ids, sort, desc, filters, order);
+}
+
+/// Ordena por nome sem a ordem pré-calculada (usada para calculá-la).
+pub fn sort_by_name<G: std::ops::Deref<Target = Volume> + Sync>(guards: &[G], ids: &mut Vec<ResultId>) {
+    sort_ids(guards, ids, SortField::Name, false, &Filters::default(), &[]);
 }
 
 fn sort_ids<G: std::ops::Deref<Target = Volume> + Sync>(
     guards: &[G],
-    ids: &mut [ResultId],
+    ids: &mut Vec<ResultId>,
     sort: SortField,
     desc: bool,
     filters: &Filters,
+    order: &[ResultId],
 ) {
     let vols: HashMap<u32, &Volume> = guards.iter().map(|g| (g.id, &**g)).collect();
+    let get = |id: ResultId| -> Option<(&Volume, &Entry)> {
+        let (v, i) = unpack(id);
+        let vol = *vols.get(&v)?;
+        Some((vol, vol.get(i)?))
+    };
     let caches: HashMap<u32, Arc<DirCache>> = if sort == SortField::Path {
         vols.iter().map(|(&id, v)| (id, v.dir_cache(filters))).collect()
     } else {
         HashMap::new()
     };
-    let get = |id: ResultId| -> Option<(&Volume, &Entry, u32)> {
-        let (v, i) = unpack(id);
-        let vol = *vols.get(&v)?;
-        Some((vol, vol.entries.get(i as usize)?, i))
+    // Volumes em ordem de raiz (C: antes de D:) para ordenar por pasta.
+    let mut roots: Vec<(&str, u32)> = vols.values().map(|v| (v.root.as_str(), v.id)).collect();
+    roots.sort();
+    let vol_pos: HashMap<u32, u64> = roots.iter().enumerate().map(|(i, r)| (r.1, i as u64)).collect();
+    let ext_full = |id: ResultId| -> &str {
+        get(id).map(|(v, e)| if e.is_dir() { "" } else { ext_of(v.lower(e)) }).unwrap_or("")
     };
-    let by_name = |a: ResultId, b: ResultId| -> Ordering {
+    let name_cmp = |a: ResultId, b: ResultId| -> Ordering {
         match (get(a), get(b)) {
-            (Some((va, ea, _)), Some((vb, eb, _))) => {
+            (Some((va, ea)), Some((vb, eb))) => {
                 natural_cmp(va.lower(ea), vb.lower(eb)).then_with(|| va.name(ea).cmp(vb.name(eb)))
             }
             _ => Ordering::Equal,
         }
     };
-    let cmp = |a: &ResultId, b: &ResultId| -> Ordering {
-        let (a, b) = (*a, *b);
-        let primary = match sort {
-            SortField::Name => Ordering::Equal,
-            SortField::Path => match (get(a), get(b)) {
-                (Some((va, ea, _)), Some((vb, eb, _))) => {
-                    let pa = caches.get(&va.id).and_then(|c| c.lower_path(ea.parent)).unwrap_or("");
-                    let pb = caches.get(&vb.id).and_then(|c| c.lower_path(eb.parent)).unwrap_or("");
-                    pa.cmp(pb)
-                }
-                _ => Ordering::Equal,
-            },
-            SortField::Size => key(get(a), |e| e.size).cmp(&key(get(b), |e| e.size)),
-            SortField::Modified => key(get(a), |e| e.mtime).cmp(&key(get(b), |e| e.mtime)),
-            SortField::Created => key(get(a), |e| e.ctime).cmp(&key(get(b), |e| e.ctime)),
-            SortField::Extension => {
-                ext_key(get(a)).cmp(ext_key(get(b)))
-            }
-        };
-        let o = primary.then_with(|| by_name(a, b));
-        if desc { o.reverse() } else { o }
+    // Chave de nome: posição na ordem global pré-calculada (2p+1); itens novos
+    // ou renomeados entram entre vizinhos via busca binária (2p). Sem ordem
+    // pronta, usa os 8 primeiros bytes da forma natural do nome.
+    let name_key = |id: ResultId, v: &Volume, e: &Entry| -> u64 {
+        if order.is_empty() {
+            return prefix_key(v.lower(e));
+        }
+        let r = v.name_rank(unpack(id).1);
+        if r != crate::index::NO_RANK {
+            return r as u64 * 2 + 1;
+        }
+        let lower = v.lower(e);
+        let pos = order.partition_point(|&o| match get(o) {
+            Some((ov, oe)) => natural_cmp(ov.lower(oe), lower) == Ordering::Less,
+            None => true,
+        });
+        pos as u64 * 2
     };
-    ids.par_sort_unstable_by(cmp);
+    let mut keyed: Vec<(u64, u64, ResultId)> = ids
+        .par_iter()
+        .map(|&id| {
+            let Some((v, e)) = get(id) else { return (u64::MAX, u64::MAX, id) };
+            let primary = match sort {
+                SortField::Name => 0,
+                SortField::Size => e.size,
+                SortField::Modified => e.mtime,
+                SortField::Created => e.ctime,
+                SortField::Extension => prefix_key(if e.is_dir() { "" } else { ext_of(v.lower(e)) }),
+                SortField::Path => {
+                    let r = caches.get(&v.id).map_or(u32::MAX, |c| c.path_rank(e.parent));
+                    (vol_pos.get(&v.id).copied().unwrap_or(0) << 32) | r as u64
+                }
+            };
+            (primary, name_key(id, v, e), id)
+        })
+        .collect();
+    keyed.par_sort_unstable_by(|a, b| {
+        let o = a.0.cmp(&b.0).then_with(|| match sort {
+            SortField::Extension => ext_full(a.2).cmp(ext_full(b.2)),
+            _ => Ordering::Equal,
+        });
+        let o = o.then_with(|| a.1.cmp(&b.1)).then_with(|| name_cmp(a.2, b.2));
+        if desc { o.reverse() } else { o }
+    });
+    *ids = keyed.into_iter().map(|k| k.2).collect();
 }
 
-fn ext_key<'a>(x: Option<(&'a Volume, &'a Entry, u32)>) -> &'a str {
-    x.map(|(v, e, _)| if e.is_dir() { "" } else { ext_of(v.lower(e)) }).unwrap_or("")
-}
-
-fn key(x: Option<(&Volume, &Entry, u32)>, f: impl Fn(&Entry) -> u64) -> u64 {
-    x.map(|(_, e, _)| f(e)).unwrap_or(0)
+/// Primeiros 8 bytes da "forma natural" do nome: cada sequência de dígitos vira
+/// `'0'`, tamanho e dígitos sem zeros à esquerda — mesma ordem de [`natural_cmp`].
+pub fn prefix_key(lower: &str) -> u64 {
+    let b = lower.as_bytes();
+    let mut out = [0u8; 8];
+    let mut n = 0;
+    let mut i = 0;
+    while i < b.len() && n < 8 {
+        if b[i].is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            let digits = lower[start..i].trim_start_matches('0').as_bytes();
+            for &x in [b'0', digits.len().min(255) as u8].iter().chain(digits) {
+                if n == 8 {
+                    break;
+                }
+                out[n] = x;
+                n += 1;
+            }
+        } else {
+            out[n] = b[i];
+            n += 1;
+            i += 1;
+        }
+    }
+    u64::from_be_bytes(out)
 }
 
 /// Comparação "natural": `arquivo2` vem antes de `arquivo10`.
@@ -541,6 +645,9 @@ mod tests {
         let i = idx();
         assert_eq!(names(&i, "relat"), vec!["Relatório Final.PDF"]);
         assert_eq!(names(&i, "*.mp3"), vec!["musica2.mp3", "musica2.mp3", "musica10.mp3"]);
+        assert_eq!(names(&i, "musica*"), vec!["musica2.mp3", "musica2.mp3", "musica10.mp3"]);
+        assert_eq!(names(&i, "*FINAL*"), vec!["Relatório Final.PDF"]);
+        assert_eq!(names(&i, "m*3").len(), 3);
         assert_eq!(names(&i, "mp3 !10"), vec!["musica2.mp3", "musica2.mp3"]);
         assert_eq!(names(&i, r"users\ana\ mp3").len(), 2);
         assert_eq!(names(&i, "size:>1mb"), vec!["Relatório Final.PDF"]);
@@ -558,6 +665,20 @@ mod tests {
     }
 
     #[test]
+    fn precomputed_order_matches_direct_sort() {
+        let i = idx();
+        let before = names(&i, "");
+        i.rebuild_name_order();
+        assert_eq!(names(&i, ""), before);
+        // item novo (sem posição calculada) entra no lugar certo
+        let v = i.volumes()[0].clone();
+        crate::index::write(&v).set(20, 0, "musica3.mp3", 0);
+        assert_eq!(names(&i, "*.mp3"), vec!["musica2.mp3", "musica2.mp3", "musica3.mp3", "musica10.mp3"]);
+        let s = names_opts(&i, "", &SearchOptions::default(), SortField::Path);
+        assert_eq!(s.first().unwrap(), "musica3.mp3");
+    }
+
+    #[test]
     fn exclusions_and_sort() {
         let i = idx();
         i.set_filters(&["*\\node_modules".into()], false, false);
@@ -566,6 +687,15 @@ mod tests {
         assert_eq!(s.last().unwrap(), "Relatório Final.PDF");
         let r = rows(&i, &execute(&i, "relat", &SearchOptions::default(), SortField::Name, false, &content_filter_plain).unwrap().ids);
         assert_eq!(r[0].full_path(), r"C:\Users\Ana\Relatório Final.PDF");
+    }
+
+    #[test]
+    fn prefix_key_matches_natural_order() {
+        let mut v = vec!["a10", "a2", "b", "a", "a02", "a1b", "z9", "10", "9", "ab", "a 1", "a-"];
+        let mut by_key = v.clone();
+        v.sort_by(|a, b| natural_cmp(a, b));
+        by_key.sort_by(|a, b| prefix_key(a).cmp(&prefix_key(b)).then_with(|| natural_cmp(a, b)));
+        assert_eq!(v, by_key);
     }
 
     #[test]

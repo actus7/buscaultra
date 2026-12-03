@@ -67,6 +67,8 @@ impl Manager {
 
     /// Laço principal: reavalia as unidades a cada poucos segundos (pendrives entrando/saindo).
     pub fn run(self: &Arc<Self>) {
+        let index = self.index.clone();
+        std::thread::spawn(move || name_order_loop(&index));
         loop {
             self.refresh();
             std::thread::sleep(Duration::from_secs(4));
@@ -297,6 +299,22 @@ impl Manager {
             self.set_status(t, Method::Walk, VolumeState::Ready, index::read(&arc).len(), ms, None);
         }
         Ok(())
+    }
+}
+
+/// Mantém a ordem global por nome atualizada: recalcula quando muitos itens
+/// mudaram (ou alguns, depois de um tempo). Itens novos funcionam mesmo antes disso.
+fn name_order_loop(index: &Index) {
+    let mut last = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let pending = index.unranked();
+        if pending > 50_000 || (pending > 0 && last.elapsed() > Duration::from_secs(180)) {
+            let t0 = Instant::now();
+            index.rebuild_name_order();
+            log(&format!("ordem por nome recalculada ({pending} pendentes) em {} ms", t0.elapsed().as_millis()));
+            last = Instant::now();
+        }
     }
 }
 

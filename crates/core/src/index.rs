@@ -11,6 +11,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use rayon::prelude::*;
 use regex::Regex;
 
 /// Marca de "sem pai" (usada pela raiz do volume).
@@ -88,6 +89,8 @@ struct DirInfo {
     lower: Box<str>,
     excluded: bool,
     depth: u16,
+    /// Posição da pasta na ordem alfabética de caminhos (para ordenar por pasta).
+    rank: u32,
 }
 
 impl DirCache {
@@ -104,6 +107,10 @@ impl DirCache {
     #[inline]
     pub fn excluded(&self, idx: u32) -> bool {
         self.info(idx).is_some_and(|d| d.excluded)
+    }
+    #[inline]
+    pub fn path_rank(&self, idx: u32) -> u32 {
+        self.info(idx).map_or(u32::MAX, |d| d.rank)
     }
     #[inline]
     pub fn depth(&self, idx: u32) -> u16 {
@@ -164,7 +171,13 @@ pub struct Volume {
     /// Incrementado quando qualquer pasta muda (nome/pai/criação/remoção).
     dir_ver: u64,
     dir_cache: Mutex<Option<Arc<DirCache>>>,
+    /// Posição de cada entrada na ordem global por nome (`NO_RANK` = mudou desde o cálculo).
+    name_rank: Vec<u32>,
+    /// Entradas criadas/renomeadas desde o último cálculo da ordem.
+    pub unranked: usize,
 }
+
+pub const NO_RANK: u32 = u32::MAX;
 
 impl Volume {
     pub fn new(root: &str, method: Method, root_idx: u32) -> Self {
@@ -179,6 +192,8 @@ impl Volume {
             live: 0,
             dir_ver: 0,
             dir_cache: Mutex::new(None),
+            name_rank: Vec::new(),
+            unranked: 0,
         };
         v.set(root_idx, NO_PARENT, "", ATTR_DIRECTORY);
         v
@@ -201,6 +216,15 @@ impl Volume {
     #[inline]
     pub fn get(&self, idx: u32) -> Option<&Entry> {
         self.entries.get(idx as usize).filter(|e| e.used())
+    }
+    /// Posição na ordem global por nome, se ainda válida.
+    #[inline]
+    pub fn name_rank(&self, idx: u32) -> u32 {
+        self.name_rank.get(idx as usize).copied().unwrap_or(NO_RANK)
+    }
+    pub fn set_name_ranks(&mut self, ranks: Vec<u32>) {
+        self.name_rank = ranks;
+        self.unranked = 0;
     }
     #[inline]
     pub fn name(&self, e: &Entry) -> &str {
@@ -236,6 +260,10 @@ impl Volume {
         } else {
             self.live += 1;
         }
+        if let Some(r) = self.name_rank.get_mut(i) {
+            *r = NO_RANK;
+        }
+        self.unranked += 1;
         let name = &name[..floor_char_boundary(name, u16::MAX as usize)];
         let name_off = self.names.len() as u32;
         self.names.push_str(name);
@@ -399,7 +427,7 @@ impl Volume {
         let mut dirs: Vec<DirInfo> = Vec::new();
         let root_lower = self.root.to_lowercase();
         slot[self.root_idx as usize] = 0;
-        dirs.push(DirInfo { excluded: filters.path_excluded(&root_lower), lower: root_lower.into(), depth: 0 });
+        dirs.push(DirInfo { excluded: filters.path_excluded(&root_lower), lower: root_lower.into(), depth: 0, rank: 0 });
         let mut chain: Vec<u32> = Vec::new();
         for i in 0..self.entries.len() as u32 {
             let e = &self.entries[i as usize];
@@ -432,8 +460,13 @@ impl Volume {
                 let excluded = parent.excluded || filters.path_excluded(&lower);
                 let depth = parent.depth.saturating_add(1);
                 slot[c as usize] = dirs.len() as u32;
-                dirs.push(DirInfo { lower: lower.into(), excluded, depth });
+                dirs.push(DirInfo { lower: lower.into(), excluded, depth, rank: 0 });
             }
+        }
+        let mut order: Vec<u32> = (0..dirs.len() as u32).collect();
+        order.par_sort_unstable_by(|&a, &b| dirs[a as usize].lower.cmp(&dirs[b as usize].lower));
+        for (pos, d) in order.into_iter().enumerate() {
+            dirs[d as usize].rank = pos as u32;
         }
         DirCache { vol_ver: self.dir_ver, filters_ver: filters.ver, slot, dirs }
     }
@@ -482,6 +515,8 @@ pub struct Index {
     volumes: RwLock<Vec<Arc<RwLock<Volume>>>>,
     filters: RwLock<Arc<Filters>>,
     generation: AtomicU64,
+    /// Todos os itens em ordem de nome (calculada em segundo plano).
+    name_order: RwLock<Arc<Vec<u64>>>,
 }
 
 impl Default for Index {
@@ -496,6 +531,7 @@ impl Index {
             volumes: RwLock::new(Vec::new()),
             filters: RwLock::new(Arc::new(Filters::default())),
             generation: AtomicU64::new(1),
+            name_order: RwLock::new(Arc::new(Vec::new())),
         }
     }
 
@@ -534,6 +570,49 @@ impl Index {
     }
     pub fn bump(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn name_order(&self) -> Arc<Vec<u64>> {
+        self.name_order.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Itens criados/renomeados desde o último cálculo da ordem por nome.
+    pub fn unranked(&self) -> usize {
+        self.volumes().iter().map(|v| read(v).unranked).sum()
+    }
+
+    /// Recalcula a ordem global por nome (≈1 s para 7 milhões de itens).
+    /// Com ela, ordenar resultados vira comparação de inteiros.
+    pub fn rebuild_name_order(&self) {
+        let vols = self.volumes();
+        let order = {
+            let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
+            let mut ids: Vec<u64> = Vec::new();
+            for g in &guards {
+                let vol: &Volume = g;
+                ids.extend(
+                    (0..vol.entries.len() as u32)
+                        .filter(|&i| i != vol.root_idx && vol.entries[i as usize].used())
+                        .map(|i| ((vol.id as u64) << 32) | i as u64),
+                );
+            }
+            crate::search::sort_by_name(&guards, &mut ids);
+            ids
+        };
+        for v in &vols {
+            let mut vol = write(v);
+            let id = vol.id;
+            let mut ranks = vec![NO_RANK; vol.entries.len()];
+            for (pos, &rid) in order.iter().enumerate() {
+                if (rid >> 32) as u32 == id {
+                    if let Some(r) = ranks.get_mut(rid as u32 as usize) {
+                        *r = pos as u32;
+                    }
+                }
+            }
+            vol.set_name_ranks(ranks);
+        }
+        *self.name_order.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(order);
     }
 
     pub fn total(&self) -> usize {
