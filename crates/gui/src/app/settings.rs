@@ -16,6 +16,7 @@ use crate::prefs::{Density, Theme};
 use crate::service::Service;
 use crate::{autostart, format, shell, theme};
 
+const SETTINGS_MARGIN: i8 = 14;
 /// Largura reservada ao controle à direita de cada linha.
 const CONTROL_W: f32 = 200.0;
 /// Espera depois da última mudança antes de enviar a configuração ao serviço.
@@ -29,6 +30,9 @@ enum Tab {
     Agents,
     About,
 }
+
+/// Posição da aba Índice em `TABS` (atalho do popover de status).
+pub(super) const INDEX_TAB: usize = 1;
 
 const TABS: [(Tab, &str); 5] =
     [(Tab::General, "Geral"), (Tab::Index, "Índice"), (Tab::Exclusions, "Exclusões"), (Tab::Agents, "Agentes de IA"), (Tab::About, "Sobre")];
@@ -192,7 +196,8 @@ fn editable_list(ui: &mut egui::Ui, id: &str, items: &mut Vec<String>, input: &m
                     *input = f.display().to_string();
                 }
             }
-            let edit = egui::TextEdit::singleline(input).id_salt(id).hint_text(placeholder).desired_width(ui.available_width());
+            // Fundo do cartão é surface2: a caixa usa surface para aparecer.
+            let edit = egui::TextEdit::singleline(input).id_salt(id).hint_text(placeholder).background_color(p.surface).desired_width(ui.available_width());
             let resp = ui.add(edit);
             enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
@@ -304,7 +309,8 @@ impl App {
         }
         let p = theme::palette(ctx);
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("configuracoes")).show(ctx, |ui| {
+        let frame = egui::Frame::window(&ctx.global_style()).inner_margin(SETTINGS_MARGIN);
+        let modal = egui::Modal::new(egui::Id::unique("configuracoes")).frame(frame).show(ctx, |ui| {
             ui.set_width(760.0);
             ui.set_height(520.0);
             ui.horizontal_top(|ui| {
@@ -728,30 +734,6 @@ impl App {
     }
 }
 
-/// Tabela das unidades indexadas (Configurações e barra de status).
-pub(super) fn volume_grid(ui: &mut egui::Ui, status: &buscaultra_core::protocol::StatusResponse) {
-    let p = theme::palette(ui.ctx());
-    egui::Grid::new("volumes").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-        for h in ["Unidade", "Sistema", "Método", "Estado", "Itens"] {
-            ui.label(RichText::new(h).font(theme::semibold(12.0)).color(p.text2));
-        }
-        ui.end_row();
-        for v in &status.volumes {
-            let name = if v.label.is_empty() { v.root.clone() } else { format!("{} ({})", v.root, v.label) };
-            ui.label(RichText::new(name).font(theme::data_font(12.0)));
-            ui.label(if v.filesystem.is_empty() { "—" } else { v.filesystem.as_str() });
-            ui.label(if v.method == buscaultra_core::index::Method::Mft { "MFT + USN (tempo real)" } else { "Varredura + monitor" });
-            ui.label(match v.state {
-                VolumeState::Ready => "Pronto".to_string(),
-                VolumeState::Scanning => "Indexando…".into(),
-                VolumeState::Error => format!("Erro: {}", v.error.clone().unwrap_or_default()),
-            });
-            ui.label(RichText::new(format::count(v.entries)).font(theme::data_font(12.0)));
-            ui.end_row();
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,6 +745,11 @@ mod tests {
         assert_eq!(accelerator(Key::F9, Modifiers::NONE).as_deref(), Some("F9"));
         assert_eq!(accelerator(Key::A, Modifiers::NONE), None);
         assert_eq!(accelerator(Key::K, Modifiers::SHIFT | Modifiers::CTRL).as_deref(), Some("Ctrl+Shift+K"));
+    }
+
+    #[test]
+    fn index_tab_constant_points_to_index() {
+        assert!(TABS[INDEX_TAB].0 == Tab::Index);
     }
 
     #[test]

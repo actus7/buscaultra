@@ -111,9 +111,12 @@ impl App {
         if entry(ui, theme::icon::PC, "Todo o computador", "", current.is_none()) {
             choice = Some(Choice::Set(None));
         }
-        let drives: Vec<&str> = self.status.iter().flat_map(|s| s.volumes.iter()).map(|v| v.root.as_str()).filter(|r| r.len() == 2).collect();
-        for d in drives {
-            if entry(ui, theme::icon::DRIVE, d, "", is(d)) {
+        let drives = self.status.iter().flat_map(|s| s.volumes.iter()).filter(|v| v.root.len() == 2);
+        for v in drives {
+            let d = v.root.as_str();
+            // Como no Explorador: "Dados (D:)".
+            let name = if v.label.is_empty() { format!("Disco local ({d})") } else { format!("{} ({d})", v.label) };
+            if entry(ui, theme::icon::DRIVE, &name, "", is(d)) {
                 choice = Some(Choice::Set(Some(d.to_string())));
             }
         }

@@ -8,6 +8,13 @@ use super::{settings, App, Empty};
 use crate::{format, theme};
 
 const PROGRESS_W: f32 = 56.0;
+const DETAILS_W: f32 = 380.0;
+
+/// Escolha no popover de detalhes do índice.
+enum Detail {
+    Fix,
+    Settings,
+}
 
 /// Porcentagem do conteúdo já indexado (0–100).
 fn content_percent(c: &ContentStatus) -> u8 {
@@ -85,43 +92,72 @@ impl App {
             ui.label(RichText::new(theme::icon::WARN).font(theme::icon_font(12.0)).color(p.warn))
                 .on_hover_text("Serviço sem privilégio de administrador: usando varredura lenta em vez da MFT. Clique em \"Detalhes do índice\" para corrigir.");
         }
-        let mut fix = false;
-        egui::Popup::menu(&resp).width(460.0).show(|ui| fix = self.index_details(ui));
-        if fix {
+        let mut pick = None;
+        egui::Popup::menu(&resp).width(DETAILS_W).show(|ui| pick = self.index_details(ui));
+        if let Some(d) = pick {
             egui::Popup::close_all(ui.ctx());
-            self.install_service();
+            match d {
+                Detail::Fix => self.install_service(),
+                Detail::Settings => self.open_settings_at(settings::INDEX_TAB),
+            }
         }
     }
 
-    /// Popover do item de atividade; devolve se pediram para corrigir o serviço.
-    fn index_details(&self, ui: &mut egui::Ui) -> bool {
+    /// Popover do item de atividade.
+    fn index_details(&self, ui: &mut egui::Ui) -> Option<Detail> {
         let p = theme::palette(ui.ctx());
-        let Some(s) = &self.status else { return false };
-        ui.label(RichText::new("Índice").font(theme::semibold(13.0)));
-        ui.add_space(4.0);
-        settings::volume_grid(ui, s);
+        let s = self.status.as_ref()?;
+        let mut pick = None;
+        ui.label(RichText::new("Índice").font(theme::semibold(14.0)).color(p.text));
+        ui.add_space(6.0);
+        for v in &s.volumes {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(theme::icon::DRIVE).font(theme::icon_font(13.0)).color(p.text3));
+                let name = if v.label.is_empty() { v.root.clone() } else { format!("{} ({})", v.label, v.root) };
+                ui.label(RichText::new(name).color(p.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (text, color) = match v.state {
+                        VolumeState::Ready => (format!("{} itens", format::count(v.entries)), p.text2),
+                        VolumeState::Scanning => ("Indexando…".to_string(), p.accent),
+                        VolumeState::Error => (format!("Erro: {}", v.error.clone().unwrap_or_default()), p.danger),
+                    };
+                    ui.label(RichText::new(text).font(theme::data_font(12.0)).color(color));
+                });
+            });
+        }
         if let Some(c) = &s.content {
-            ui.add_space(8.0);
-            ui.label(RichText::new("Conteúdo dos arquivos").font(theme::semibold(13.0)));
-            let text = if c.ready {
-                format!("Pronto · {} arquivos · {} em disco", format::count(c.indexed as usize), format::size(c.bytes_on_disk))
-            } else {
-                format!(
-                    "{}% · {} indexados, {} na fila · {} em disco",
-                    content_percent(c),
-                    format::count(c.indexed as usize),
-                    format::count(c.pending as usize),
-                    format::size(c.bytes_on_disk)
-                )
-            };
-            ui.label(RichText::new(text).color(p.text2));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Conteúdo dos arquivos").color(p.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (text, color) = if c.ready { ("Pronto".to_string(), p.ok) } else { (format!("{}%", content_percent(c)), p.text2) };
+                    ui.label(RichText::new(text).font(theme::data_font(12.0)).color(color));
+                });
+            });
+            if !c.ready {
+                let bar = egui::ProgressBar::new(f32::from(content_percent(c)) / 100.0).desired_height(4.0).fill(p.accent);
+                ui.add(bar);
+            }
+            let mut detail = format!("{} indexados", format::count(c.indexed as usize));
+            if c.pending > 0 {
+                detail += &format!(" · {} na fila", format::count(c.pending as usize));
+            }
+            detail += &format!(" · {} em disco", format::size(c.bytes_on_disk));
+            ui.label(RichText::new(detail).small().color(p.text3));
         }
         if !s.elevated && !s.volumes.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.label(RichText::new("O serviço está sem privilégio de administrador e usa varredura (mais lenta) em vez da MFT.").color(p.warn));
-            return ui.button("Corrigir").clicked();
+            if ui.button("Corrigir").clicked() {
+                pick = Some(Detail::Fix);
+            }
         }
-        false
+        ui.add_space(6.0);
+        ui.separator();
+        if crate::widgets::menu_item(ui, "Configurações do índice…", "") {
+            pick = Some(Detail::Settings);
+        }
+        pick
     }
 }
 

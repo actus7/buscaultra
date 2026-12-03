@@ -264,24 +264,38 @@ impl App {
 
 /// Cartão com a sintaxe; devolve o exemplo clicado.
 fn help_card(ui: &mut egui::Ui) -> Option<&'static str> {
+    /// Mesma coluna de exemplos em todas as seções.
+    const CODE_W: f32 = 200.0;
     let p = theme::palette(ui.ctx());
     let mut picked = None;
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Sintaxe de busca").font(theme::semibold(14.0)).color(p.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new("Clique num exemplo para usar").small().color(p.text3));
+        });
+    });
+    ui.add_space(6.0);
     egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
         for (title, rows) in HELP {
-            ui.label(RichText::new(title).font(theme::semibold(13.0)).color(p.text));
-            egui::Grid::new(title).num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(title).small().color(p.text3));
+            ui.add_space(2.0);
+            egui::Grid::new(title).num_columns(2).min_col_width(CODE_W).spacing([12.0, 6.0]).show(ui, |ui| {
                 for (code, desc) in rows {
-                    let code_text = RichText::new(*code).font(theme::code_font(12.0)).color(p.mark_fg);
+                    let code_text = RichText::new(*code).font(theme::code_font(12.0)).color(p.text);
                     if title == "Atalhos" {
                         ui.label(code_text);
-                    } else if ui.add(egui::Button::new(code_text).fill(p.surface2).small()).on_hover_text("Aplicar").clicked() {
-                        picked = Some(*code);
+                    } else {
+                        let chip = egui::Button::new(code_text).fill(p.surface3).stroke(egui::Stroke::NONE).corner_radius(6);
+                        if ui.add(chip).on_hover_text("Usar na busca").clicked() {
+                            picked = Some(*code);
+                        }
                     }
                     ui.label(RichText::new(*desc).color(p.text2));
                     ui.end_row();
                 }
             });
-            ui.add_space(6.0);
         }
     });
     picked
