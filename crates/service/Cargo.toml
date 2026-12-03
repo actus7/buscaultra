@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 buscaultra-core.workspace = true
 buscaultra-content.workspace = true
-roaring = "0.10"
+roaring = "0.12"
 rayon = "1"
 notify = "8"
 windows-service = "0.8"

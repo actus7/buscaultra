@@ -11,7 +11,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-roaring = "0.10"
+roaring = "0.12"
 memmap2 = "0.9"
 crc32fast = "1"
 memchr = "2"
