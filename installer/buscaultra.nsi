@@ -1,0 +1,164 @@
+﻿; Instalador do BuscaUltra (NSIS 3, Unicode). Gerado por scripts\build.ps1:
+;   makensis /DVERSION=1.0.0 /DSRC=<pasta dos .exe> /DOUTFILE=<saída> installer\buscaultra.nsi
+; Usa a mesma chave de desinstalação e pasta da antiga versão Tauri, então
+; instalar por cima atualiza sem duplicar a entrada em "Aplicativos".
+
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+RequestExecutionLevel admin
+
+!ifndef VERSION
+  !error "Passe /DVERSION=x.y.z"
+!endif
+!ifndef SRC
+  !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe e buscaultra-service.exe>"
+!endif
+!ifndef OUTFILE
+  !define OUTFILE "BuscaUltra_${VERSION}_x64-setup.exe"
+!endif
+
+!define PRODUCT "BuscaUltra"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
+!define DIRKEY "Software\${PRODUCT}\${PRODUCT}"
+
+Name "${PRODUCT}"
+OutFile "${OUTFILE}"
+InstallDir "$PROGRAMFILES64\${PRODUCT}"
+InstallDirRegKey HKLM "${DIRKEY}" ""
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "FileDescription" "Instalador do ${PRODUCT}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "MIT"
+
+!include "MUI2.nsh"
+!define MUI_ICON "..\crates\gui\icons\icon.ico"
+!define MUI_UNICON "..\crates\gui\icons\icon.ico"
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Abrir o BuscaUltra"
+!define MUI_FINISHPAGE_RUN_FUNCTION RunApp
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "PortugueseBR"
+
+; O instalador roda elevado; abrir pelo Explorer devolve o app ao usuário comum.
+Function RunApp
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\BuscaUltra.exe"'
+FunctionEnd
+
+Section "BuscaUltra" SecMain
+  SetShellVarContext all
+  SetRegView 64
+
+  ; Para o serviço antes de sobrescrever os binários (atualização).
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ErrorActionPreference = $\'Stop$\'; $$service = Get-Service -Name BuscaUltra -ErrorAction SilentlyContinue; if ($$service) { if ($$service.Status -ne $\'StopPending$\' -and $$service.Status -ne $\'Stopped$\') { $$service.Stop() }; $$service.WaitForStatus($\'Stopped$\', [TimeSpan]::FromSeconds(30)) }"'
+  Pop $0
+  StrCmp $0 0 +3
+  DetailPrint "Não foi possível parar o serviço BuscaUltra ($0)."
+  Abort
+  ; Agentes de IA mantêm "bu.exe mcp" aberto; sem isso a cópia falha. Eles reconectam sozinhos.
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM bu.exe'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
+  Pop $0
+  Sleep 500
+
+  SetOutPath "$INSTDIR"
+  File "${SRC}\BuscaUltra.exe"
+  File "${SRC}\bu.exe"
+  File "${SRC}\buscaultra-service.exe"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\BuscaUltra.lnk" "$INSTDIR\BuscaUltra.exe"
+
+  WriteRegStr HKLM "${DIRKEY}" "" "$INSTDIR"
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" '"$INSTDIR\BuscaUltra.exe"'
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "${PRODUCT}"
+  WriteRegStr HKLM "${UNINSTKEY}" "InstallLocation" '"$INSTDIR"'
+  WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINSTKEY}" "MainBinaryName" "BuscaUltra.exe"
+  WriteRegDWORD HKLM "${UNINSTKEY}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINSTKEY}" "NoRepair" 1
+  SectionGetSize ${SecMain} $0
+  WriteRegDWORD HKLM "${UNINSTKEY}" "EstimatedSize" $0
+
+  nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" install'
+  Pop $0
+  StrCmp $0 0 +3
+  DetailPrint "Não foi possível instalar ou iniciar o serviço BuscaUltra ($0)."
+  Abort
+  WriteRegStr HKLM "Software\Classes\Directory\shell\BuscaUltra" "" "Buscar nesta pasta com BuscaUltra"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\BuscaUltra" "Icon" '"$INSTDIR\BuscaUltra.exe",0'
+  WriteRegStr HKLM "Software\Classes\Directory\shell\BuscaUltra\command" "" '"$INSTDIR\BuscaUltra.exe" --folder "%V\."'
+  WriteRegStr HKLM "Software\Classes\Directory\Background\shell\BuscaUltra" "" "Buscar nesta pasta com BuscaUltra"
+  WriteRegStr HKLM "Software\Classes\Directory\Background\shell\BuscaUltra" "Icon" '"$INSTDIR\BuscaUltra.exe",0'
+  WriteRegStr HKLM "Software\Classes\Directory\Background\shell\BuscaUltra\command" "" '"$INSTDIR\BuscaUltra.exe" --folder "%V\."'
+  WriteRegStr HKLM "Software\Classes\Drive\shell\BuscaUltra" "" "Buscar nesta unidade com BuscaUltra"
+  WriteRegStr HKLM "Software\Classes\Drive\shell\BuscaUltra" "Icon" '"$INSTDIR\BuscaUltra.exe",0'
+  WriteRegStr HKLM "Software\Classes\Drive\shell\BuscaUltra\command" "" '"$INSTDIR\BuscaUltra.exe" --folder "%V\."'
+
+  ; MCP para agentes de IA detectados (Claude, Codex, Cursor...). Opcional e não fatal.
+  ; Instalação silenciosa (implantação por TI) não altera configurações dos usuários.
+  IfSilent bu_agents_done
+  nsExec::ExecToStack '"$INSTDIR\bu.exe" agents names'
+  Pop $R0
+  Pop $R1
+  StrCmp $R0 0 0 bu_agents_done
+  StrCpy $R2 $R1 1
+  StrCmp $R2 "" bu_agents_done
+  StrCmp $R2 "$\r" bu_agents_done
+  StrCmp $R2 "$\n" bu_agents_done
+  MessageBox MB_YESNO|MB_ICONQUESTION "Agentes de IA encontrados neste computador:$\r$\n$\r$\n$R1$\r$\nInstalar o MCP do BuscaUltra neles, para que possam buscar arquivos instantaneamente?$\r$\n(Pode ser alterado depois em Configurações > Agentes de IA.)" /SD IDNO IDNO bu_agents_done
+  nsExec::ExecToLog '"$INSTDIR\bu.exe" agents install --detected'
+  Pop $R0
+  bu_agents_done:
+SectionEnd
+
+Function .onInit
+  SetRegView 64
+FunctionEnd
+
+Function un.onInit
+  SetRegView 64
+FunctionEnd
+
+Section "Uninstall"
+  SetShellVarContext all
+  ; Remove o MCP dos agentes (não fatal).
+  nsExec::ExecToLog '"$INSTDIR\bu.exe" agents uninstall --all'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM bu.exe'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
+  Pop $0
+  nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" uninstall'
+  Pop $0
+  StrCmp $0 0 +3
+  DetailPrint "Não foi possível parar ou remover o serviço BuscaUltra ($0)."
+  Abort
+  DeleteRegKey HKLM "Software\Classes\Directory\shell\BuscaUltra"
+  DeleteRegKey HKLM "Software\Classes\Directory\Background\shell\BuscaUltra"
+  DeleteRegKey HKLM "Software\Classes\Drive\shell\BuscaUltra"
+  ; "Iniciar com o Windows" do usuário que desinstala.
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BuscaUltra"
+  Sleep 500
+
+  Delete "$SMPROGRAMS\BuscaUltra.lnk"
+  Delete "$INSTDIR\BuscaUltra.exe"
+  Delete "$INSTDIR\bu.exe"
+  Delete "$INSTDIR\buscaultra-service.exe"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKLM "${UNINSTKEY}"
+  DeleteRegKey HKLM "${DIRKEY}"
+  DeleteRegKey /ifempty HKLM "Software\${PRODUCT}"
+SectionEnd

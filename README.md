@@ -55,7 +55,7 @@ bu --status                   estado do índice
 ```
 ┌─────────────────────┐   named pipe    ┌──────────────────────────────┐
 │ BuscaUltra.exe      │ ◄────────────► │ buscaultra-service.exe       │
-│ (Tauri, usuário)    │  \\.\pipe\     │ (serviço, LocalSystem)       │
+│ (egui, usuário)     │  \\.\pipe\     │ (serviço, LocalSystem)       │
 │ interface, ações    │  buscaultra    │ MFT + USN → índice em RAM    │
 └─────────────────────┘                │ busca paralela (rayon)       │
 ┌─────────────────────┐                └──────────────────────────────┘
@@ -70,17 +70,17 @@ Detalhes em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 | `crates/core` | índice, leitor de MFT, USN Journal, varredura, linguagem de busca, protocolo IPC |
 | `crates/service` | serviço Windows (gerência de volumes + servidor de pipe) |
 | `crates/cli` | `bu.exe` |
-| `app/src-tauri` | aplicativo desktop (bandeja, atalho, shell do Windows) |
-| `app/src` | interface (TypeScript, sem framework) |
+| `crates/gui` | aplicativo desktop em egui/eframe (interface, bandeja, atalho, shell do Windows) |
+| `installer` | script do instalador (NSIS) |
 | `scripts` | build do instalador e utilidades de teste |
 
 ## Compilar
 
-Requisitos: Rust 1.91+ (`x86_64-pc-windows-msvc`), Node 20+, Windows 10/11 com WebView2.
+Requisitos: Rust 1.91+ (`x86_64-pc-windows-msvc`), Windows 10/11 e, para o instalador, NSIS 3 (`winget install NSIS.NSIS`).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# → target\release\bundle\nsis\BuscaUltra_1.0.0_x64-setup.exe
+# → target\release\bundle\BuscaUltra_1.0.0_x64-setup.exe
 ```
 
 Desenvolvimento (sem instalar o serviço):
@@ -88,8 +88,8 @@ Desenvolvimento (sem instalar o serviço):
 ```powershell
 # terminal 1 — serviço em primeiro plano (sem admin usa varredura em vez da MFT)
 $env:BUSCAULTRA_DATA = "$PWD\target\dev-data"; cargo run -p buscaultra-service -- console
-# terminal 2 — interface com recarga automática
-cd app; npx tauri dev
+# terminal 2 — interface
+cargo run -p buscaultra
 ```
 
 Execute `cargo test --workspace --locked` para testar o núcleo, o pipe e a CLI. O teste do leitor de MFT usa uma imagem NTFS real criada por `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g). Sem a imagem, esse teste é pulado.

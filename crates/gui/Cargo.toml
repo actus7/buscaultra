@@ -1,0 +1,53 @@
+[package]
+name = "buscaultra"
+description = "BuscaUltra — busca instantânea de arquivos para Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "BuscaUltra"
+path = "src/main.rs"
+
+[dependencies]
+buscaultra-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
+egui_extras = "0.38"
+# ponytail: 0.27+ exige gtk 0.19 e o crate `drag` ainda usa gtk 0.18 (mesma lib nativa)
+tray-icon = "0.26"
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+tempfile = "3"
+regex = "1"
+rfd = "0.17"
+drag = "2.1"
+windows-registry = "0.6"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
+  "Win32_Security",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+]
+
+[dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_Com"]
+
+[build-dependencies]
+winresource = "0.1"

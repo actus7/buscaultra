@@ -1,0 +1,268 @@
+//! Conversa com o serviço `buscaultra-service` pelo named pipe.
+//!
+//! [`Worker`] roda numa thread própria: a interface nunca bloqueia esperando o
+//! serviço. Buscas em sequência são agrupadas (só a mais recente roda).
+
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Duration;
+
+use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, StatusResponse, MAX_ROWS};
+use eframe::egui;
+
+use crate::format;
+
+/// Erro devolvido quando o serviço não está rodando.
+pub const UNAVAILABLE: &str = "service_unavailable";
+
+/// Conexão com o serviço, recriada automaticamente se cair.
+#[derive(Default)]
+pub struct Service(Option<Client>);
+
+impl Service {
+    pub fn call(&mut self, req: Request) -> Result<Response, String> {
+        for attempt in 0..2 {
+            if self.0.is_none() {
+                self.0 = Some(Client::connect(Duration::from_secs(2)).map_err(|_| UNAVAILABLE.to_string())?);
+            }
+            let Some(client) = self.0.as_mut() else { continue };
+            match client.call(&req) {
+                Ok(Response::Error { message }) => return Err(message),
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    self.0 = None;
+                    if attempt != 0 || matches!(req, Request::SetConfig { .. } | Request::Rescan) {
+                        return Err(format!("Falha de comunicação com o serviço: {e}"));
+                    }
+                }
+            }
+        }
+        Err(UNAVAILABLE.into())
+    }
+
+    pub fn search(&mut self, params: SearchParams) -> Result<SearchResponse, String> {
+        match self.call(Request::Search(params))? {
+            Response::Search(r) => Ok(r),
+            _ => Err("resposta inesperada".into()),
+        }
+    }
+
+    pub fn status(&mut self) -> Result<StatusResponse, String> {
+        match self.call(Request::Status)? {
+            Response::Status(s) => Ok(s),
+            _ => Err("resposta inesperada".into()),
+        }
+    }
+}
+
+// ------------------------------------------------------------ worker
+
+pub enum Job {
+    /// `seq` identifica a busca; `keep` = atualização que preserva a seleção.
+    Search { seq: u64, keep: bool, params: SearchParams },
+    Page { epoch: u64, page: usize, params: SearchParams },
+    Status,
+}
+
+pub enum Reply {
+    Search { seq: u64, keep: bool, params: SearchParams, result: Result<SearchResponse, String> },
+    Page { epoch: u64, page: usize, result: Result<SearchResponse, String> },
+    Status(Result<StatusResponse, String>),
+}
+
+pub struct Worker {
+    jobs: Sender<Job>,
+    pub replies: Receiver<Reply>,
+}
+
+impl Worker {
+    pub fn spawn(ctx: egui::Context) -> Self {
+        let (jobs, job_rx) = channel::<Job>();
+        let (reply_tx, replies) = channel();
+        std::thread::Builder::new()
+            .name("servico".into())
+            .spawn(move || {
+                let mut svc = Service::default();
+                while let Ok(first) = job_rx.recv() {
+                    let batch: Vec<Job> = std::iter::once(first).chain(job_rx.try_iter()).collect();
+                    for reply in run_batch(&mut svc, batch) {
+                        if reply_tx.send(reply).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            })
+            .expect("thread do serviço");
+        Self { jobs, replies }
+    }
+
+    pub fn send(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+}
+
+/// O que fazer com um lote de pedidos acumulados.
+#[derive(Default)]
+struct Plan {
+    search: Option<(u64, bool, SearchParams)>,
+    pages: Vec<(u64, usize, SearchParams)>,
+    status: bool,
+}
+
+/// Só a última busca vale (as anteriores ficaram obsoletas); páginas apenas se
+/// não houver busca nova; no máximo um status.
+fn plan(batch: Vec<Job>) -> Plan {
+    let mut plan = Plan::default();
+    for job in batch {
+        match job {
+            Job::Search { seq, keep, params } => {
+                // Uma busca nova (keep = false) descartada vence a preservação da seleção.
+                let keep = keep && plan.search.as_ref().is_none_or(|(_, k, _)| *k);
+                plan.search = Some((seq, keep, params));
+            }
+            Job::Page { epoch, page, params } => plan.pages.push((epoch, page, params)),
+            Job::Status => plan.status = true,
+        }
+    }
+    if plan.search.is_some() {
+        plan.pages.clear();
+    }
+    plan
+}
+
+fn run_batch(svc: &mut Service, batch: Vec<Job>) -> Vec<Reply> {
+    let plan = plan(batch);
+    let mut out = Vec::new();
+    if let Some((seq, keep, params)) = plan.search {
+        let result = svc.search(params.clone());
+        out.push(Reply::Search { seq, keep, params, result });
+    }
+    for (epoch, page, params) in plan.pages {
+        out.push(Reply::Page { epoch, page, result: svc.search(params) });
+    }
+    if plan.status {
+        out.push(Reply::Status(svc.status()));
+    }
+    out
+}
+
+// ------------------------------------------------------------ exportação
+
+fn csv_text(value: &str) -> String {
+    let formula = value.trim_start().starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r', '\n']);
+    format!("\"{}{}\"", if formula { "'" } else { "" }, value.replace('"', "\"\""))
+}
+
+/// ms Unix → FILETIME (formato do EFU).
+fn filetime(ms: i64) -> u64 {
+    if ms == 0 {
+        return 0;
+    }
+    ((i128::from(ms) + 11_644_473_600_000) * 10_000).clamp(0, i128::from(u64::MAX)) as u64
+}
+
+/// Exporta todos os resultados para CSV, TXT ou EFU (lista do Everything), pela extensão de `path`.
+/// Bloqueia: chame fora da thread da interface.
+pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
+    // Conexão dedicada: a busca interativa tem seu próprio cache de páginas.
+    let mut svc = Service::default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (txt, efu) = (ext == "txt", ext == "efu");
+    let parent = path.parent().ok_or("Destino da exportação inválido")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::new(file.as_file_mut());
+    // BOM para Excel e Bloco de Notas reconhecerem UTF-8.
+    writer.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+    let mut out = String::from(if txt {
+        ""
+    } else if efu {
+        "Filename,Size,Date Modified,Date Created,Attributes\r\n"
+    } else {
+        "Nome,Pasta,Tamanho,Modificado,Criado\r\n"
+    });
+    let mut offset = 0;
+    let mut snapshot = None;
+    loop {
+        let page = SearchParams { offset, count: MAX_ROWS, snapshot, ..params.clone() };
+        let r = svc.search(page).map_err(|message| {
+            if matches!(message.as_str(), "search_snapshot_expired" | "search_index_changed") {
+                "O índice mudou durante a exportação. Tente novamente.".into()
+            } else {
+                message
+            }
+        })?;
+        snapshot = (!r.snapshot.is_empty()).then_some(r.snapshot);
+        for row in &r.rows {
+            let size = if row.is_dir { String::new() } else { row.size.to_string() };
+            if txt {
+                out.push_str(&row.full_path());
+                out.push_str("\r\n");
+            } else if efu {
+                let q = format!("\"{}\"", row.full_path().replace('"', "\"\""));
+                let line = format!("{q},{size},{},{},{}\r\n", filetime(row.modified), filetime(row.created), row.attrs);
+                out.push_str(&line);
+            } else {
+                let line = format!(
+                    "{},{},{size},{},{}\r\n",
+                    csv_text(&row.name),
+                    csv_text(&row.path),
+                    format::date(row.modified),
+                    format::date(row.created)
+                );
+                out.push_str(&line);
+            }
+        }
+        writer.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+        out.clear();
+        offset += r.rows.len();
+        if r.rows.is_empty() || offset >= r.total {
+            break;
+        }
+    }
+    writer.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| format!("Não foi possível salvar: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_quotes_text_and_disables_formulas() {
+        assert_eq!(csv_text("normal,\"arquivo\""), "\"normal,\"\"arquivo\"\"\"");
+        assert_eq!(csv_text("=1+2.txt"), "\"'=1+2.txt\"");
+        assert_eq!(csv_text(" @arquivo"), "\"' @arquivo\"");
+    }
+
+    fn params() -> SearchParams {
+        serde_json::from_str(r#"{"query":"x"}"#).unwrap()
+    }
+
+    #[test]
+    fn batch_keeps_only_latest_search_and_drops_stale_pages() {
+        let p = plan(vec![
+            Job::Page { epoch: 1, page: 3, params: params() },
+            Job::Search { seq: 1, keep: false, params: params() },
+            Job::Status,
+            Job::Search { seq: 2, keep: true, params: params() },
+            Job::Status,
+        ]);
+        // A busca descartada não preservava a seleção, então a vencedora também não.
+        assert!(matches!(p.search, Some((2, false, _))));
+        assert!(p.pages.is_empty());
+        assert!(p.status);
+    }
+
+    #[test]
+    fn batch_without_search_fetches_all_pages() {
+        let p = plan(vec![
+            Job::Page { epoch: 1, page: 3, params: params() },
+            Job::Page { epoch: 1, page: 4, params: params() },
+        ]);
+        assert!(p.search.is_none());
+        assert_eq!(p.pages.iter().map(|(_, page, _)| *page).collect::<Vec<_>>(), [3, 4]);
+    }
+}

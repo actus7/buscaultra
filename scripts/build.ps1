@@ -1,6 +1,7 @@
 # Gera o instalador do BuscaUltra.
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# Saída: target\release\bundle\nsis\BuscaUltra_<versão>_x64-setup.exe
+# Saída: target\release\bundle\BuscaUltra_<versão>_x64-setup.exe
+# Requer NSIS 3 (makensis no PATH ou em %LOCALAPPDATA%\tauri\NSIS-3.13).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -9,30 +10,28 @@ try {
   $hostLine = rustc -vV | Select-String '^host: '
   if ($LASTEXITCODE -or $hostLine.Line -ne "host: $triple") { throw "Use o toolchain Rust $triple para gerar o instalador x64." }
 
-  Write-Host "==> Testes do núcleo" -ForegroundColor Cyan
-  cargo test --workspace --exclude buscaultra --release --locked
+  $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+  if (-not $makensis) { $makensis = Join-Path $env:LOCALAPPDATA "tauri\NSIS-3.13\makensis.exe" }
+  if (-not (Test-Path $makensis)) { throw "NSIS 3 não encontrado (instale com: winget install NSIS.NSIS)." }
+
+  Write-Host "==> Testes" -ForegroundColor Cyan
+  cargo test --workspace --release --locked
   if ($LASTEXITCODE) { throw "testes falharam" }
 
-  Write-Host "==> Serviço e CLI" -ForegroundColor Cyan
-  cargo build --release --locked -p buscaultra-service -p bu
-  if ($LASTEXITCODE) { throw "build do serviço falhou" }
+  Write-Host "==> Binários" -ForegroundColor Cyan
+  cargo build --release --locked -p buscaultra-service -p bu -p buscaultra
+  if ($LASTEXITCODE) { throw "build falhou" }
 
-  $bin = "app\src-tauri\binaries"
-  New-Item -ItemType Directory -Force $bin | Out-Null
-  Copy-Item target\release\buscaultra-service.exe "$bin\buscaultra-service-$triple.exe" -Force
-  Copy-Item target\release\bu.exe "$bin\bu-$triple.exe" -Force
+  $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+    Where-Object name -eq "buscaultra" | Select-Object -ExpandProperty version
+  $out = "target\release\bundle"
+  New-Item -ItemType Directory -Force $out | Out-Null
+  $setup = Join-Path $root "$out\BuscaUltra_${version}_x64-setup.exe"
 
-  Write-Host "==> Aplicativo + instalador" -ForegroundColor Cyan
-  Set-Location app
-  $tauri = ".\node_modules\.bin\tauri.cmd"
-  if (-not (Test-Path $tauri)) {
-    npm ci
-    if ($LASTEXITCODE) { throw "falha ao instalar dependências da interface" }
-  }
-  & $tauri build -- --locked
-  if ($LASTEXITCODE) { throw "tauri build falhou" }
-  Set-Location $root
-  Get-ChildItem target\release\bundle\nsis\*.exe | ForEach-Object { Write-Host "Instalador: $($_.FullName)" -ForegroundColor Green }
+  Write-Host "==> Instalador" -ForegroundColor Cyan
+  & $makensis /V2 "/DVERSION=$version" "/DSRC=$root\target\release" "/DOUTFILE=$setup" installer\buscaultra.nsi
+  if ($LASTEXITCODE) { throw "makensis falhou" }
+  Write-Host "Instalador: $setup" -ForegroundColor Green
 } finally {
   Pop-Location
 }

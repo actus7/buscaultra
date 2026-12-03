@@ -5,7 +5,7 @@
 Três executáveis:
 
 1. **`buscaultra-service.exe`** — serviço Windows (LocalSystem). Mantém o índice em memória e responde buscas.
-2. **`BuscaUltra.exe`** — aplicativo Tauri 2 sem privilégios. Interface, bandeja, atalho global e ações sobre arquivos.
+2. **`BuscaUltra.exe`** — aplicativo egui/eframe sem privilégios, 100% Rust (sem WebView). Interface, bandeja, atalho global e ações sobre arquivos.
 3. **`bu.exe`** — cliente de linha de comando.
 
 Clientes e serviço conversam pelo named pipe `\\.\pipe\buscaultra` (JSON com prefixo de tamanho u32, ver `crates/core/src/protocol.rs`).
@@ -45,9 +45,16 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 5. `dupe:` agrupa por nome; depois ordena em paralelo (ordem natural para nomes).
 6. O serviço guarda o último resultado por conexão e devolve um identificador para as páginas seguintes. A interface refaz a busca se a conexão ou a geração do índice mudar. A CLI e a exportação informam a interrupção se o índice mudar durante a leitura das páginas.
 
-## Interface (`app/`)
+## Interface (`crates/gui`)
 
-TypeScript sem framework (Vite). Lista virtualizada com pool de linhas reutilizadas; ícones do shell em lote (`SHGetFileInfo`), miniaturas via `IShellItemImageFactory` (as mesmas do Explorer). A interface consulta o status a cada 1,5 s e atualiza os resultados quando o índice muda.
+egui/eframe (OpenGL), chamando o serviço e o shell diretamente, sem ponte de IPC.
+
+- **Lista:** própria e virtualizada. A posição de rolagem fica em linhas `f64`, porque `f32` perde precisão com milhões de linhas. Páginas de 200 linhas são pedidas sob demanda a uma thread de trabalho, que descarta respostas antigas e coalesce buscas (`service.rs`, `results.rs`, `list.rs`).
+- **Ícones e miniaturas:** ícones do shell em lote (`SHGetFileInfo`); miniaturas via `IShellItemImageFactory`, as mesmas do Explorer. Ambos carregam em threads e chegam como texturas RGBA.
+- **Status:** a interface consulta o status a cada 1,5 s, só com a janela visível, e atualiza os resultados quando o índice muda.
+- **Sistema:** bandeja (`tray-icon`), atalho global (`global-hotkey`) e arrastar para o Explorer (`drag`).
+- **Instância única:** o pipe local `\.\pipe\BuscaUltra-ui-<sessão>` faz a trava (`FILE_FLAG_FIRST_PIPE_INSTANCE`) e repassa `--folder`/`--search` de novas execuções.
+- **Preferências:** ficam em `%APPDATA%\BuscaUltra\prefs.json`. "Iniciar com o Windows" usa `HKCU\…\Run` com `--hidden`.
 
 ## Limites conhecidos e próximos passos
 
