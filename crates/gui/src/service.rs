@@ -7,13 +7,18 @@
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, StatusResponse, MAX_ROWS};
 use eframe::egui;
 
 use crate::format;
+
+/// Intervalo de consulta do status com a janela visível.
+const STATUS_EVERY: Duration = Duration::from_millis(1500);
 
 /// Erro devolvido quando o serviço não está rodando.
 pub const UNAVAILABLE: &str = "service_unavailable";
@@ -75,6 +80,7 @@ pub enum Reply {
 pub struct Worker {
     jobs: Sender<Job>,
     status: Sender<()>,
+    status_visible: Arc<AtomicBool>,
     pub replies: Receiver<Reply>,
 }
 
@@ -84,6 +90,8 @@ impl Worker {
         let (status, status_rx) = channel::<()>();
         let (reply_tx, replies) = channel();
         let (status_tx, status_ctx) = (reply_tx.clone(), ctx.clone());
+        let status_visible = Arc::new(AtomicBool::new(true));
+        let visible = status_visible.clone();
         std::thread::Builder::new()
             .name("servico".into())
             .spawn(move || {
@@ -102,26 +110,50 @@ impl Worker {
         std::thread::Builder::new()
             .name("status".into())
             .spawn(move || {
+                // O relógio fica aqui, não na interface: ela só acorda quando o
+                // status muda (com o índice em dia, a janela parada não repinta).
                 let mut svc = Service::default();
-                while status_rx.recv().is_ok() {
-                    // Pedidos acumulados viram um só.
-                    status_rx.try_iter().for_each(drop);
-                    if status_tx.send(Reply::Status(svc.status())).is_err() {
+                let mut last = None;
+                loop {
+                    match status_rx.recv_timeout(STATUS_EVERY) {
+                        Ok(()) => {
+                            // Pedido explícito: responde mesmo sem mudança.
+                            status_rx.try_iter().for_each(drop);
+                            last = None;
+                        }
+                        Err(RecvTimeoutError::Timeout) if !visible.load(Ordering::Relaxed) => continue,
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                    let status = svc.status();
+                    // ponytail: compara pelo Debug (StatusResponse não tem PartialEq).
+                    let key = format!("{status:?}");
+                    if last.as_ref() == Some(&key) {
+                        continue;
+                    }
+                    last = Some(key);
+                    if status_tx.send(Reply::Status(status)).is_err() {
                         return;
                     }
                     status_ctx.request_repaint();
                 }
             })
             .expect("thread do status");
-        Self { jobs, status, replies }
+        Self { jobs, status, status_visible, replies }
     }
 
     pub fn send(&self, job: Job) {
         let _ = self.jobs.send(job);
     }
 
+    /// Pede o status agora (ao mostrar a janela, depois de instalar o serviço…).
     pub fn request_status(&self) {
         let _ = self.status.send(());
+    }
+
+    /// Com a janela oculta o status não é consultado.
+    pub fn set_status_visible(&self, visible: bool) {
+        self.status_visible.store(visible, Ordering::Relaxed);
     }
 }
 

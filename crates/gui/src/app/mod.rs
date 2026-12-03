@@ -26,7 +26,6 @@ use crate::service::{Job, Reply, Worker, UNAVAILABLE};
 use crate::system::{SysEvent, System};
 use crate::{format, shell, theme, widgets};
 
-const STATUS_EVERY: Duration = Duration::from_millis(1500);
 /// Intervalo mínimo entre atualizações automáticas (multiplicado pelo tempo da busca).
 const REFRESH_MIN: Duration = Duration::from_millis(1500);
 const SEARCH_BOX_H: f32 = 36.0;
@@ -81,8 +80,6 @@ pub struct App {
     seq: u64,
     searching: bool,
     status: Option<StatusResponse>,
-    status_pending: bool,
-    last_poll: Option<Instant>,
     last_generation: u64,
     last_elapsed_ms: f64,
     last_refresh: Instant,
@@ -96,6 +93,7 @@ pub struct App {
     /// Tema da moldura do DWM já aplicado (reaplica ao trocar).
     chrome_dark: Option<bool>,
     focused: bool,
+    perf: crate::perf::Perf,
 }
 
 /// Ícone num círculo suave, título, texto e um botão opcional; devolve se foi clicado.
@@ -185,8 +183,6 @@ impl App {
             seq: 0,
             searching: false,
             status: None,
-            status_pending: false,
-            last_poll: None,
             last_generation: 0,
             last_elapsed_ms: 0.0,
             last_refresh: Instant::now(),
@@ -199,7 +195,10 @@ impl App {
             hwnd: window_hwnd(cc),
             chrome_dark: None,
             focused: true,
+            perf: crate::perf::Perf::new(),
         };
+        app.worker.set_status_visible(app.visible);
+        app.worker.request_status();
         if start.hidden {
             // ponytail: o eframe sempre mostra a janela após o 1º quadro (pode piscar
             // por um instante); esconder aqui é o que ele permite.
@@ -356,7 +355,6 @@ impl App {
     }
 
     fn on_status(&mut self, result: Result<StatusResponse, String>) {
-        self.status_pending = false;
         match result {
             Ok(s) => {
                 let was_down = matches!(self.empty, Empty::ServiceDown);
@@ -386,19 +384,6 @@ impl App {
         }
     }
 
-    fn poll_status(&mut self, ctx: &egui::Context) {
-        if !self.visible {
-            return;
-        }
-        let due = self.last_poll.is_none_or(|t| t.elapsed() >= STATUS_EVERY);
-        if due && !self.status_pending {
-            self.status_pending = true;
-            self.last_poll = Some(Instant::now());
-            self.worker.request_status();
-        }
-        ctx.request_repaint_after(STATUS_EVERY);
-    }
-
     fn install_service(&mut self) {
         let result = std::env::current_exe()
             .map_err(|e| e.to_string())
@@ -413,15 +398,16 @@ impl App {
         if let Err(e) = result {
             self.count_text = e;
         }
-        self.last_poll = None;
+        self.worker.request_status();
     }
 
     // ------------------------------------------------------------ janela
 
     fn show(&mut self, ctx: &egui::Context) {
         self.visible = true;
+        self.worker.set_status_visible(true);
         self.focus_search = true;
-        self.last_poll = None;
+        self.worker.request_status();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -429,6 +415,7 @@ impl App {
 
     fn hide(&mut self, ctx: &egui::Context) {
         self.visible = false;
+        self.worker.set_status_visible(false);
         self.save_prefs();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
@@ -674,7 +661,6 @@ impl eframe::App for App {
         self.icons.receive(ctx);
         self.apply_refresh(ctx);
         self.apply_debounce(ctx);
-        self.poll_status(ctx);
         // O usuário pode ter trocado a cor de destaque do Windows enquanto a janela estava atrás.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         if focused && !self.focused {
@@ -693,6 +679,18 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let started = self.perf.start();
+        self.draw(ui, frame);
+        self.perf.end(started);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_prefs();
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.remember_geometry(&ctx);
         self.handle_keys(&ctx);
@@ -746,10 +744,6 @@ impl eframe::App for App {
         self.show_dialog(&ctx);
         self.show_settings(&ctx);
         self.show_toasts(&ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_prefs();
     }
 }
 

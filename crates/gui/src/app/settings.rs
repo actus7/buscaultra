@@ -188,7 +188,7 @@ impl App {
             new_exclude: String::new(),
             agents: agents::list(),
         });
-        self.last_poll = None;
+        self.worker.request_status();
     }
 
     fn save_config_now(&mut self) {

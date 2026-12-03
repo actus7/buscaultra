@@ -16,6 +16,7 @@ mod format;
 mod icons;
 mod instance;
 mod list;
+mod perf;
 mod prefs;
 mod results;
 mod service;

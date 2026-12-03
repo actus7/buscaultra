@@ -112,22 +112,6 @@ struct Cached {
     snapshot: String,
 }
 
-/// Acima disso, refazer a busca porque o índice mudou custaria caro demais.
-const SLOW_SEARCH_MS: f64 = 1000.0;
-
-impl Cached {
-    /// O resultado ainda vale para o índice atual? Buscas lentas (conteúdo em
-    /// pastas grandes) aceitam o índice ter mudado no meio: com a indexação
-    /// rodando em paralelo, a geração muda o tempo todo e nunca terminariam.
-    // ponytail: o id é a posição no MFT; se um arquivo for apagado e outro
-    // reaproveitar o registro durante a busca, a linha mostra o arquivo novo
-    // (visível, e é nele que as ações agem). Guardar o ctime por id se isso
-    // aparecer na prática.
-    fn current(&self, generation: u64) -> bool {
-        self.generation == generation || self.elapsed_ms > SLOW_SEARCH_MS
-    }
-}
-
 struct ClientIdentity;
 
 impl ClientIdentity {
@@ -216,10 +200,16 @@ fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
 }
 
 fn search(mgr: &Manager, raw: isize, p: SearchParams, cache: &mut Option<Cached>) -> Response {
+    // Com snapshot, as páginas seguintes vêm do mesmo resultado mesmo que o
+    // índice tenha mudado: com a indexação em paralelo a geração muda o tempo
+    // todo, e exigir a mesma geração deixava a lista em branco ao rolar. A
+    // interface refaz a busca sozinha quando a geração muda.
     let reuse = cache.as_ref().is_some_and(|c| {
         same_query(&c.params, &p)
-            && c.current(mgr.index.generation())
-            && p.snapshot.as_ref().map_or(p.offset > 0, |snapshot| &c.snapshot == snapshot)
+            && match &p.snapshot {
+                Some(snapshot) => &c.snapshot == snapshot,
+                None => p.offset > 0 && c.generation == mgr.index.generation(),
+            }
     });
     if reuse {
         if let Some(response) = cache.as_ref().and_then(|c| search_page(mgr, &p, c)) {
@@ -247,7 +237,11 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
     let start = p.offset.min(c.ids.len());
     let end = (start + p.count.min(MAX_ROWS)).min(c.ids.len());
     let rows = search::rows(&mgr.index, &c.ids[start..end]);
-    if rows.len() != end - start || !c.current(mgr.index.generation()) {
+    // ponytail: o id é a posição no MFT. Item apagado → a página falha e a busca
+    // é refeita; se outro arquivo reaproveitar o registro, a linha mostra o novo
+    // (visível, e é nele que as ações agem). Guardar o ctime por id se isso
+    // aparecer na prática.
+    if rows.len() != end - start {
         return None;
     }
     Some(Response::Search(SearchResponse {
@@ -322,7 +316,8 @@ mod tests {
         let mut volume = Volume::new("C:", Method::Walk, 0);
         volume.set(1, 0, "a.txt", 0);
         volume.set(2, 0, "b.txt", 0);
-        manager.index.put_volume(Arc::new(RwLock::new(volume)));
+        let volume = Arc::new(RwLock::new(volume));
+        manager.index.put_volume(volume.clone());
         let worker_manager = manager.clone();
         let worker = std::thread::spawn(move || handle_client(worker_manager, server));
         let call = |client: &mut File, request: Request| -> Response {
@@ -345,6 +340,11 @@ mod tests {
         assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "a.txt"));
         params.offset = 1;
         assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "b.txt"));
+        // O índice mudar (indexação em paralelo) não invalida o snapshot...
+        manager.index.bump();
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "b.txt"));
+        // ...mas um item da página ter sumido, sim.
+        volume.write().unwrap().remove(2);
         manager.index.bump();
         assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Error { message } if message == "search_snapshot_expired"));
         params.snapshot = None;
