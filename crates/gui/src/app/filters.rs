@@ -187,14 +187,18 @@ impl App {
             // Menus alinhados à direita se couberem na linha dos chips; senão, na próxima.
             let spacing = ui.spacing().item_spacing.x;
             let selects_w = 2.0 * (SELECT_W + ui.spacing().button_padding.x * 2.0 + ui.spacing().icon_width) + 4.0 * spacing;
+            // A estimativa só decide a linha; a posição vem do layout (encostado na borda).
             let room = ui.max_rect().right() - ui.cursor().min.x;
             if room >= selects_w {
-                ui.add_space(room - selects_w);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
+                    changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
+                });
             } else {
                 ui.end_row();
+                changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
+                changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
             }
-            changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
-            changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
         });
         if changed {
             self.search(false);
