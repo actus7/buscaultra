@@ -34,7 +34,7 @@
   --line-soft: #22222a;
   --text: #ececf1;
   --text-2: #a7a7b4;
-  --text-3: #6f6f7d;
+  --text-3: #8a8a98;
   --hover: rgba(255, 255, 255, 0.045);
   --sel: rgba(123, 108, 255, 0.2);
   --sel-line: rgba(123, 108, 255, 0.55);
@@ -57,7 +57,7 @@
   --line-soft: #ededf2;
   --text: #17171c;
   --text-2: #565663;
-  --text-3: #8d8d9a;
+  --text-3: #6b6b78;
   --hover: rgba(20, 20, 40, 0.04);
   --sel: rgba(109, 91, 255, 0.13);
   --sel-line: rgba(109, 91, 255, 0.5);

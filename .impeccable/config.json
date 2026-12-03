@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "app/src/styles.css"
+        ],
+        "createdAt": "2026-12-03T12:30:10.765Z",
+        "reason": "agent decided: inset 2px bar marks the keyboard cursor row in a full-width list (not a rounded card), standard list-cursor affordance"
+      }
+    ]
+  }
+}
