@@ -5,7 +5,8 @@ Busca instantânea de arquivos para Windows, no estilo do [Everything](https://w
 - **Instantâneo**: lê a MFT do NTFS diretamente — milhões de arquivos indexados em segundos.
 - **Sempre atualizado**: acompanha o USN Journal; arquivos criados, renomeados ou apagados aparecem/somem na hora.
 - **Sintaxe compatível com o Everything** (`*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `content:`, `dupe:`…) **mais apelidos em português** (`dm:hoje`, `pasta:`, `imagem:`, `dc:31/12/2023`…).
-- **Interface moderna**: filtros rápidos por tipo/data/tamanho, painel de detalhes com miniatura do Windows e prévia de texto, tema claro/escuro, favoritos e histórico, destaque do termo buscado.
+- **Interface moderna**: cor de destaque do Windows, tema claro/escuro, seletor "Em:" para buscar só numa pasta (ou arrastar a pasta para a janela), busca por nome ou dentro dos arquivos, filtros rápidos por tipo/data/tamanho, painel de detalhes com miniatura do Windows e prévia de texto, favoritos e histórico, destaque do termo buscado.
+- **Indexação em segundo plano**: a busca funciona enquanto o índice é construído; o progresso aparece só na barra de status.
 - **Integração com o Windows**: arrastar para outros apps, copiar/recortar arquivos, lixeira, renomear, propriedades, "Abrir com", terminal na pasta, executar como administrador, menu "Buscar nesta pasta com BuscaUltra" no Explorer, atalho global (`Ctrl+Alt+Espaço`), bandeja e início com o Windows.
 - **Linha de comando**: `bu.exe` (equivalente ao `es.exe`).
 
@@ -34,6 +35,7 @@ A desinstalação (Configurações › Aplicativos) remove serviço e menu de co
 | Propriedades | `Alt+Enter` |
 | Favoritar busca / exportar | `Ctrl+D` / `Ctrl+E` (CSV, TXT ou EFU) |
 | Painel de detalhes | `Alt+P` |
+| Buscar por nome / dentro dos arquivos | `Alt+T` |
 | Opções: maiúsculas, palavra, caminho, regex | `Alt+C`, `Alt+W`, `Alt+U`, `Alt+R` |
 | Sintaxe | `F1` |
 
