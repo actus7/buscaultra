@@ -10,9 +10,7 @@ use crate::actions::{Action, TextKind};
 use crate::prefs::SavedSearch;
 use crate::theme;
 
-fn item(ui: &mut egui::Ui, label: &str, shortcut: &str) -> bool {
-    ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked()
-}
+use crate::widgets::menu_item as item;
 
 /// O que o menu de contexto pediu (aplicado depois, fora do empréstimo da lista).
 pub(super) enum MenuChoice {

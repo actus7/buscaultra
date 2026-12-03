@@ -1,49 +1,53 @@
-//! Barra de filtros (tipo, data, tamanho), botões de opção da busca, modo
+//! Barra de filtros (escopo, tipos, data, tamanho), opções da busca, modo
 //! Conteúdo e cartão de ajuda.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 
 use super::App;
 use crate::theme;
+use crate::widgets::{capsule, clear_button, pill, segmented, switch};
 
-/// Filtros por tipo: (prefixo na consulta, rótulo, cor do marcador).
-const CHIPS: [(&str, &str, u32); 8] = [
-    ("", "Tudo", 0x8a8a99),
-    ("pasta:", "Pastas", 0xffc857),
-    ("doc:", "Documentos", 0x4ea8ff),
-    ("pic:", "Imagens", 0x3ddc97),
-    ("audio:", "Áudio", 0xff7ab6),
-    ("video:", "Vídeo", 0xb388ff),
-    ("zip:", "Compactados", 0xff9f43),
-    ("exe:", "Executáveis", 0xff6b7a),
+/// Filtros por tipo: (prefixo na consulta, rótulo).
+const CHIPS: [(&str, &str); 8] = [
+    ("", "Tudo"),
+    ("pasta:", "Pastas"),
+    ("doc:", "Documentos"),
+    ("pic:", "Imagens"),
+    ("audio:", "Áudio"),
+    ("video:", "Vídeo"),
+    ("zip:", "Compactados"),
+    ("exe:", "Executáveis"),
 ];
 
+/// (filtro, rótulo); o primeiro é "sem filtro" e dá nome à pílula.
 const DATES: [(&str, &str); 7] = [
-    ("", "qualquer data"),
-    ("dm:hoje", "hoje"),
-    ("dm:ontem", "ontem"),
-    ("dm:ultimos7dias", "últimos 7 dias"),
-    ("dm:ultimos30dias", "últimos 30 dias"),
-    ("dm:esteano", "este ano"),
-    ("dm:<ultimos1anos", "há mais de 1 ano"),
+    ("", "Data"),
+    ("dm:hoje", "Hoje"),
+    ("dm:ontem", "Ontem"),
+    ("dm:ultimos7dias", "Últimos 7 dias"),
+    ("dm:ultimos30dias", "Últimos 30 dias"),
+    ("dm:esteano", "Este ano"),
+    ("dm:<ultimos1anos", "Há mais de 1 ano"),
 ];
 
 const SIZES: [(&str, &str); 6] = [
-    ("", "qualquer tamanho"),
-    ("size:vazio", "vazio"),
+    ("", "Tamanho"),
+    ("size:vazio", "Vazio"),
     ("size:<100kb", "< 100 KB"),
     ("size:100kb..10mb", "100 KB – 10 MB"),
     ("size:10mb..1gb", "10 MB – 1 GB"),
     ("size:>1gb", "> 1 GB"),
 ];
 
-/// Opções da busca: (rótulo, dica, atalho Alt+tecla).
+/// Opções da busca: (rótulo, atalho, tecla Alt+). Só "Aa" vale no modo Conteúdo.
 pub(super) const OPTIONS: [(&str, &str, egui::Key); 4] = [
-    ("Aa", "Diferenciar maiúsculas/minúsculas (Alt+C)", egui::Key::C),
-    ("ab", "Palavra inteira (Alt+W)", egui::Key::W),
-    ("C:\\", "Buscar também no caminho (Alt+U)", egui::Key::U),
-    (".*", "Expressão regular (Alt+R)", egui::Key::R),
+    ("Diferenciar maiúsculas", "Alt+C", egui::Key::C),
+    ("Palavra inteira", "Alt+W", egui::Key::W),
+    ("Buscar também no caminho", "Alt+U", egui::Key::U),
+    ("Expressão regular", "Alt+R", egui::Key::R),
 ];
+
+const OPTIONS_POPUP_W: f32 = 300.0;
 
 const HELP: [(&str, &[(&str, &str)]); 6] = [
     ("Básico", &[
@@ -92,56 +96,110 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
     ]),
 ];
 
-fn hex(c: u32) -> Color32 {
-    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-
-/// Botão alternável no estilo "pílula".
-fn toggle(ui: &mut egui::Ui, on: bool, text: RichText, tip: &str) -> bool {
+/// Pílula com menu de opções; devolve se o valor mudou.
+fn menu_pill(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) -> bool {
     let p = theme::palette(ui.ctx());
-    let fill = if on { p.sel } else { Color32::TRANSPARENT };
-    let stroke = egui::Stroke::new(1.0, if on { p.sel_line } else { Color32::TRANSPARENT });
-    let text = text.color(if on { p.text } else { p.text2 });
-    ui.add(egui::Button::new(text).fill(fill).stroke(stroke).corner_radius(6)).on_hover_text(tip).clicked()
-}
-
-/// Largura de cada menu de data/tamanho.
-const SELECT_W: f32 = 150.0;
-
-fn select(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)]) -> bool {
-    let p = theme::palette(ui.ctx());
-    let current = options.iter().find(|(v, _)| v == value).map_or(options[0].1, |(_, l)| l);
-    let mut changed = false;
-    let text = RichText::new(current).color(if value.is_empty() { p.text2 } else { p.accent });
-    egui::ComboBox::from_id_salt(id).selected_text(text).width(SELECT_W).show_ui(ui, |ui| {
-        for (v, l) in options {
-            changed |= ui.selectable_value(value, (*v).to_string(), *l).changed();
+    let active = !value.is_empty();
+    let label = options.iter().find(|(v, _)| v == value).map_or(options[0].1, |(_, l)| l);
+    let resp = pill(ui, label, active);
+    let mut picked = None;
+    egui::Popup::menu(&resp).width(190.0).show(|ui| {
+        for (i, (v, l)) in options.iter().enumerate() {
+            let text = if i == 0 { format!("Qualquer {}", l.to_lowercase()) } else { (*l).to_string() };
+            let on = v == value;
+            let check = RichText::new(if on { theme::icon::CHECK } else { " " }).font(theme::icon_font(11.0)).color(p.accent);
+            ui.horizontal(|ui| {
+                ui.add_sized([14.0, 22.0], egui::Label::new(check));
+                if ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 22.0))).clicked() {
+                    picked = Some((*v).to_string());
+                }
+            });
         }
     });
-    changed
+    if active && clear_button(ui, "Limpar filtro") {
+        picked = Some(String::new());
+    }
+    match picked {
+        Some(v) if v != *value => {
+            egui::Popup::close_all(ui.ctx());
+            *value = v;
+            true
+        }
+        Some(_) => {
+            egui::Popup::close_all(ui.ctx());
+            false
+        }
+        None => false,
+    }
 }
 
 impl App {
-    /// Botões dentro da caixa de busca: Conteúdo e as quatro opções.
-    pub(super) fn option_toggles(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let label = if compact { theme::icon::DOC.to_string() } else { format!("{}  Conteúdo", theme::icon::DOC) };
-        let content = RichText::new(label).font(egui::FontId::proportional(12.5));
-        if toggle(ui, self.prefs.search_content, content, "Buscar o texto dentro dos arquivos (Alt+T)") {
+    /// `[ Nome | Conteúdo ]` ao lado da caixa de busca (Alt+T alterna).
+    pub(super) fn mode_switch(&mut self, ui: &mut egui::Ui, height: f32) {
+        let mut mode = usize::from(self.prefs.search_content);
+        let resp = segmented(ui, &mut mode, &["Nome", "Conteúdo"], height)
+            .on_hover_text("Buscar pelo nome ou pelo texto dentro dos arquivos (Alt+T)");
+        if resp.changed() {
             self.toggle_content_mode();
         }
-        let opts = &mut self.prefs.options;
-        let flags = [&mut opts.match_case, &mut opts.whole_word, &mut opts.match_path, &mut opts.regex];
-        let mut changed = false;
-        for ((label, tip, _), flag) in OPTIONS.iter().zip(flags) {
-            if toggle(ui, *flag, RichText::new(*label).font(theme::data_font(12.0)), tip) {
-                *flag = !*flag;
-                changed = true;
-            }
+    }
+
+    /// Botão "Opções" dentro da caixa de busca, com as quatro opções num popover.
+    pub(super) fn options_button(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        let o = &self.prefs.options;
+        let active = [o.match_case, o.whole_word, o.match_path, o.regex];
+        let n = if self.prefs.search_content { usize::from(o.match_case) } else { active.iter().filter(|a| **a).count() };
+        let mut job = egui::text::LayoutJob::default();
+        let color = if n > 0 { p.accent } else { p.text3 };
+        RichText::new(theme::icon::OPTIONS).font(theme::icon_font(14.0)).color(color).append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+        if n > 0 {
+            RichText::new(format!(" {n}")).color(color).append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
         }
+        let fill = if n > 0 { p.accent_soft } else { egui::Color32::TRANSPARENT };
+        let resp = ui.add(egui::Button::new(job).fill(fill).corner_radius(8)).on_hover_text("Opções da busca");
+        let mut changed = false;
+        egui::Popup::menu(&resp)
+            .width(OPTIONS_POPUP_W)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| changed = self.options_popover(ui));
         if changed {
             self.save_prefs();
             self.search(false);
         }
+    }
+
+    fn options_popover(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = theme::palette(ui.ctx());
+        let content = self.prefs.search_content;
+        let o = &mut self.prefs.options;
+        let flags = [&mut o.match_case, &mut o.whole_word, &mut o.match_path, &mut o.regex];
+        let mut changed = false;
+        ui.add_space(2.0);
+        for (i, ((label, shortcut, _), flag)) in OPTIONS.iter().zip(flags).enumerate() {
+            // No modo Conteúdo só "Aa" se aplica: as outras se referem ao nome.
+            let enabled = !content || i == 0;
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    ui.label(*label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        changed |= switch(ui, flag).changed();
+                        ui.label(RichText::new(*shortcut).small().color(p.text3));
+                    });
+                });
+            });
+        }
+        if content {
+            ui.add_space(2.0);
+            ui.label(RichText::new("No modo Conteúdo, só a primeira opção se aplica.").small().color(p.text3));
+        }
+        changed
     }
 
     /// Alt+C/W/U/R.
@@ -163,43 +221,23 @@ impl App {
     }
 
     pub(super) fn filter_bar(&mut self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
         let mut changed = false;
         // Quebra em linhas quando a janela é estreita, em vez de sobrepor.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             self.scope_button(ui);
-            ui.add_space(8.0);
-            for (prefix, label, color) in CHIPS {
+            ui.add_space(10.0);
+            for (prefix, label) in CHIPS {
                 let on = self.chip == prefix;
-                let text = RichText::new(format!("●  {label}"));
-                let job = text.color(if on { p.text } else { p.text2 });
-                let fill = if on { p.surface3 } else { p.surface };
-                let stroke = egui::Stroke::new(1.0, if on { hex(color) } else { p.line });
-                let resp = ui.add(egui::Button::new(job).fill(fill).stroke(stroke).corner_radius(12));
-                // Pinta o marcador com a cor do tipo por cima do "●".
-                let dot = egui::pos2(resp.rect.left() + 13.0, resp.rect.center().y);
-                ui.painter().circle_filled(dot, 3.5, hex(color));
-                if resp.clicked() && !on {
+                if capsule(ui, label, on).clicked() && !on {
                     self.chip = prefix.to_string();
                     changed = true;
                 }
             }
-            // Menus alinhados à direita se couberem na linha dos chips; senão, na próxima.
-            let spacing = ui.spacing().item_spacing.x;
-            let selects_w = 2.0 * (SELECT_W + ui.spacing().button_padding.x * 2.0 + ui.spacing().icon_width) + 4.0 * spacing;
-            // A estimativa só decide a linha; a posição vem do layout (encostado na borda).
-            let room = ui.max_rect().right() - ui.cursor().min.x;
-            if room >= selects_w {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
-                    changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
-                });
-            } else {
-                ui.end_row();
-                changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
-                changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
-            }
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            changed |= menu_pill(ui, &mut self.date_filter, &DATES);
+            changed |= menu_pill(ui, &mut self.size_filter, &SIZES);
         });
         if changed {
             self.search(false);
@@ -233,7 +271,7 @@ fn help_card(ui: &mut egui::Ui) -> Option<&'static str> {
             ui.label(RichText::new(title).font(theme::semibold(13.0)).color(p.text));
             egui::Grid::new(title).num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                 for (code, desc) in rows {
-                    let code_text = RichText::new(*code).font(theme::data_font(12.0)).color(p.mark_fg);
+                    let code_text = RichText::new(*code).font(theme::code_font(12.0)).color(p.mark_fg);
                     if title == "Atalhos" {
                         ui.label(code_text);
                     } else if ui.add(egui::Button::new(code_text).fill(p.surface2).small()).on_hover_text("Aplicar").clicked() {

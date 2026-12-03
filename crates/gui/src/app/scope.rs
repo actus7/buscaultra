@@ -6,7 +6,7 @@
 use eframe::egui::{self, RichText};
 
 use super::App;
-use crate::theme;
+use crate::{theme, widgets};
 
 /// Pasta sem aspas, sem `\.` do Explorer e sem barra final (`C:\` → `C:`).
 pub(super) fn normalize(folder: &str) -> Option<String> {
@@ -36,7 +36,12 @@ enum Choice {
 fn entry(ui: &mut egui::Ui, glyph: &str, label: &str, tip: &str, current: bool) -> bool {
     let p = theme::palette(ui.ctx());
     let text = RichText::new(format!("{glyph}   {label}")).color(if current { p.accent } else { p.text });
-    let resp = ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 26.0)));
+    // De cima para baixo e à esquerda: numa linha horizontal o texto ficaria centralizado.
+    let resp = ui
+        .with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 26.0)))
+        })
+        .inner;
     let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
     resp.clicked()
 }
@@ -56,26 +61,18 @@ impl App {
 
     /// Pílula "Em: …" com o menu de locais.
     pub(super) fn scope_button(&mut self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
         let label = match &self.prefs.scope {
             Some(f) => format!("{}  {}", theme::icon::FOLDER, display_name(f)),
             None => format!("{}  Todo o computador", theme::icon::PC),
         };
-        let active = self.prefs.scope.is_some();
-        let text = RichText::new(format!("{label}  {}", theme::icon::CHEVRON)).color(if active { p.accent } else { p.text2 });
-        let fill = if active { p.accent_soft } else { p.surface };
-        let button = egui::Button::new(text).fill(fill).stroke(egui::Stroke::new(1.0, if active { p.accent_line } else { p.line })).corner_radius(14);
-        let resp = ui.add(button);
+        let resp = widgets::pill(ui, &label, self.prefs.scope.is_some());
         let resp = match &self.prefs.scope {
             Some(f) => resp.on_hover_text(format!("Procurando em {f}\nArraste outra pasta para a janela para trocar")),
             None => resp.on_hover_text("Onde procurar. Também dá para arrastar uma pasta para a janela."),
         };
-        if active {
-            let clear = egui::Button::new(RichText::new(theme::icon::CLEAR).font(theme::icon_font(9.0)).color(p.text2)).frame(false);
-            if ui.add(clear).on_hover_text("Procurar em todo o computador").clicked() {
-                self.set_scope(None);
-                return;
-            }
+        if self.prefs.scope.is_some() && widgets::clear_button(ui, "Procurar em todo o computador") {
+            self.set_scope(None);
+            return;
         }
         let mut choice = None;
         egui::Popup::menu(&resp).width(280.0).show(|ui| choice = self.scope_menu(ui));

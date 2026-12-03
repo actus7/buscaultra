@@ -24,14 +24,12 @@ use crate::prefs::Prefs;
 use crate::results::{Results, PAGE};
 use crate::service::{Job, Reply, Worker, UNAVAILABLE};
 use crate::system::{SysEvent, System};
-use crate::{format, shell, theme};
+use crate::{format, shell, theme, widgets};
 
 const STATUS_EVERY: Duration = Duration::from_millis(1500);
 /// Intervalo mínimo entre atualizações automáticas (multiplicado pelo tempo da busca).
 const REFRESH_MIN: Duration = Duration::from_millis(1500);
 const SEARCH_BOX_H: f32 = 36.0;
-/// Abaixo desta largura (caixa de busca), o botão "Conteúdo" mostra só o ícone.
-const COMPACT_SEARCH_W: f32 = 520.0;
 /// Abaixo desta largura, a dica da busca não mostra o exemplo.
 const EXAMPLE_HINT_W: f32 = 820.0;
 /// Espera entre teclas antes de buscar no modo Conteúdo.
@@ -94,6 +92,9 @@ pub struct App {
     visible: bool,
     quitting: bool,
     hwnd: isize,
+    /// Tema da moldura do DWM já aplicado (reaplica ao trocar).
+    chrome_dark: Option<bool>,
+    focused: bool,
 }
 
 /// Filtros da barra mais a pasta do "Em:" (que corta candidatos no serviço).
@@ -120,6 +121,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, icon: &egui::IconData, prefs: Prefs, start: crate::Start) -> Result<Self, String> {
         let ctx = &cc.egui_ctx;
         theme::install_fonts(ctx);
+        theme::load_accent();
         theme::apply(ctx, prefs.theme);
         let mut system = System::new(ctx, icon)?;
         if let Err(e) = system.set_hotkey(&prefs.hotkey) {
@@ -171,6 +173,8 @@ impl App {
             visible: !start.hidden,
             quitting: false,
             hwnd: window_hwnd(cc),
+            chrome_dark: None,
+            focused: true,
         };
         if start.hidden {
             // ponytail: o eframe sempre mostra a janela após o 1º quadro (pode piscar
@@ -432,37 +436,50 @@ impl App {
     // ------------------------------------------------------------ desenho
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let tools_w = 5.0 * 36.0;
-            ui.allocate_ui(egui::vec2(ui.available_width() - tools_w, SEARCH_BOX_H), |ui| self.search_box(ui));
+        // Da direita para a esquerda: ferramentas, modo e, com o resto, a busca.
+        let size = egui::vec2(ui.available_width(), SEARCH_BOX_H);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), |ui| {
             self.tools(ui);
+            ui.add_space(4.0);
+            self.mode_switch(ui, SEARCH_BOX_H);
+            ui.add_space(4.0);
+            ui.allocate_ui(egui::vec2(ui.available_width(), SEARCH_BOX_H), |ui| self.search_box(ui));
         });
     }
 
     fn tool_button(ui: &mut egui::Ui, glyph: &str, tip: &str) -> egui::Response {
         let btn = egui::Button::new(RichText::new(glyph).font(theme::icon_font(15.0)))
-            .min_size(egui::vec2(30.0, SEARCH_BOX_H))
+            .min_size(egui::vec2(32.0, SEARCH_BOX_H))
             .frame(false);
         ui.add(btn).on_hover_text(tip)
     }
 
+    /// Em ordem inversa (o layout é da direita para a esquerda): ⋯ fica na ponta.
     fn tools(&mut self, ui: &mut egui::Ui) {
+        let more = Self::tool_button(ui, theme::icon::MORE, "Mais");
+        let mut pick = None;
+        egui::Popup::menu(&more).width(240.0).show(|ui| {
+            if widgets::menu_item(ui, "Exportar resultados…", "Ctrl+E") {
+                pick = Some(false);
+            }
+            if widgets::menu_item(ui, "Configurações", "Ctrl+,") {
+                pick = Some(true);
+            }
+        });
+        if let Some(settings) = pick {
+            egui::Popup::close_all(ui.ctx());
+            if settings { self.open_settings() } else { self.export() }
+        }
+        if Self::tool_button(ui, theme::icon::PREVIEW, "Painel de detalhes (Alt+P)").clicked() {
+            self.toggle_preview();
+        }
+        self.help_button(ui);
         let fav = Self::tool_button(ui, theme::icon::STAR, "Favoritos e recentes");
         let mut fav_choice = None;
         egui::Popup::menu(&fav).show(|ui| fav_choice = menu::favorites_menu(ui, self));
         if let Some(c) = fav_choice {
             egui::Popup::close_all(ui.ctx());
             self.apply_favorite_choice(c);
-        }
-        self.help_button(ui);
-        if Self::tool_button(ui, theme::icon::EXPORT, "Exportar resultados (Ctrl+E)").clicked() {
-            self.export();
-        }
-        if Self::tool_button(ui, theme::icon::PREVIEW, "Painel de detalhes (Alt+P)").clicked() {
-            self.toggle_preview();
-        }
-        if Self::tool_button(ui, theme::icon::SETTINGS, "Configurações (Ctrl+,)").clicked() {
-            self.open_settings();
         }
     }
 
@@ -478,13 +495,13 @@ impl App {
             .fill(p.surface)
             .stroke(egui::Stroke::new(1.0, border))
             .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(10, 0))
+            .inner_margin(egui::Margin { left: 12, right: 4, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_height(SEARCH_BOX_H);
-                ui.horizontal_centered(|ui| {
+                // Explícito: o pai é da direita para a esquerda e `horizontal` herdaria isso.
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                     ui.label(RichText::new(theme::icon::SEARCH).font(theme::icon_font(15.0)).color(p.text3));
-                    // Estreita: "Conteúdo" vira só o ícone e a dica perde o exemplo (que sairia cortado).
-                    let compact = ui.available_width() < COMPACT_SEARCH_W;
+                    // Estreita: a dica perde o exemplo (que sairia cortado).
                     let example = ui.available_width() >= EXAMPLE_HINT_W;
                     let hint = match (self.prefs.search_content, example) {
                         (true, true) => "Texto dentro dos arquivos…   ex.: senha ext:txt   ou   TODO C:\\projetos",
@@ -494,8 +511,7 @@ impl App {
                     };
                     // Da direita para a esquerda: botões e "limpar" primeiro; o texto fica com o resto.
                     let resp = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        // `horizontal` mantém a ordem dos botões da esquerda para a direita.
-                        ui.horizontal(|ui| self.option_toggles(ui, compact));
+                        self.options_button(ui);
                         if !self.query.is_empty() {
                             let clear = egui::Button::new(RichText::new(theme::icon::CLEAR).font(theme::icon_font(11.0))).frame(false);
                             if ui.add(clear).on_hover_text("Limpar (Esc)").clicked() {
@@ -628,6 +644,13 @@ impl eframe::App for App {
         self.apply_refresh(ctx);
         self.apply_debounce(ctx);
         self.poll_status(ctx);
+        // O usuário pode ter trocado a cor de destaque do Windows enquanto a janela estava atrás.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        if focused && !self.focused {
+            theme::load_accent();
+            theme::apply(ctx, self.prefs.theme);
+        }
+        self.focused = focused;
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.prefs.close_to_tray {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -644,6 +667,11 @@ impl eframe::App for App {
         self.handle_keys(&ctx);
         self.handle_dropped(&ctx);
         let p = theme::palette(&ctx);
+        let dark = ctx.global_style().visuals.dark_mode;
+        if self.chrome_dark != Some(dark) {
+            crate::chrome::apply(self.hwnd, dark, p.bg, p.line, p.text2);
+            self.chrome_dark = Some(dark);
+        }
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
         egui::Panel::top("topo")
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 }))

@@ -197,7 +197,7 @@ impl App {
                     ui.label(RichText::new(&row.name).font(theme::semibold(15.0)).color(p.text));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let open = egui::Button::new(RichText::new("Abrir").color(egui::Color32::WHITE)).fill(p.accent);
+                        let open = egui::Button::new(RichText::new("Abrir").color(p.on_accent)).fill(p.accent);
                         if ui.add(open).clicked() {
                             action = Some(Action::Open { reveal: false });
                         }
@@ -213,7 +213,7 @@ impl App {
                     if let Some(text) = text {
                         ui.add_space(8.0);
                         egui::Frame::new().fill(p.surface2).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).font(theme::data_font(11.5)).color(p.text2)).wrap());
+                            ui.add(egui::Label::new(RichText::new(text).font(theme::code_font(11.5)).color(p.text2)).wrap());
                         });
                     }
                 }

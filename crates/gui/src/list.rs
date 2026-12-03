@@ -117,7 +117,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut ListState, input: ListInput<'_>, menu
     let xs = column_edges(cols, prefs, rows_rect.left(), rows_rect.width());
 
     let mut events = Vec::new();
-    header_ui(ui, p, header, cols, &xs, prefs, &mut events);
+    header_ui(ui, &p, header, cols, &xs, prefs, &mut events);
 
     state.page_rows = ((rows_rect.height() / row_h).floor() as usize).max(1);
     let max_top = results.total.saturating_sub(state.page_rows) as f64;
@@ -131,7 +131,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut ListState, input: ListInput<'_>, menu
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         state.top -= f64::from(dy / row_h);
     }
-    scrollbar(ui, p, body, results.total, state, max_top);
+    scrollbar(ui, &p, body, results.total, state, max_top);
     state.top = state.top.clamp(0.0, max_top);
 
     let first = state.top.floor() as usize;
@@ -160,7 +160,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut ListState, input: ListInput<'_>, menu
             painter.rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, p.sel_line), egui::StrokeKind::Inside);
         }
         if let Some(row) = results.row(i) {
-            row_ui(&painter, p, rect, cols, &xs, row, results, prefs, icon);
+            row_ui(&painter, &p, rect, cols, &xs, row, results, prefs, icon);
         }
     }
     if results.total > 0 {

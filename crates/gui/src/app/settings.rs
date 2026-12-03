@@ -97,7 +97,7 @@ fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut e
 }
 
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    ui.checkbox(on, "").changed()
+    crate::widgets::switch(ui, on).changed()
 }
 
 /// Lista editável (pastas extras, exclusões). Devolve se mudou.
@@ -208,7 +208,7 @@ impl App {
                         }
                     }
                     ui.add_space(ui.available_height() - 34.0);
-                    let done = egui::Button::new(RichText::new("Concluir").color(egui::Color32::WHITE)).fill(p.accent);
+                    let done = egui::Button::new(RichText::new("Concluir").color(p.on_accent)).fill(p.accent);
                     close = ui.add(done).clicked();
                 });
                 ui.separator();

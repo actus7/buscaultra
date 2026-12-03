@@ -10,6 +10,7 @@
 mod actions;
 mod app;
 mod autostart;
+mod chrome;
 mod content;
 mod format;
 mod icons;
@@ -21,6 +22,7 @@ mod service;
 mod shell;
 mod system;
 mod theme;
+mod widgets;
 
 use eframe::egui;
 
