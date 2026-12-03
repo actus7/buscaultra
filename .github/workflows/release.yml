@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Instalador e Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          "C:\Program Files (x86)\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Versão da tag confere com o Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+            Where-Object name -eq "buscaultra" | Select-Object -ExpandProperty version
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} difere da versão $version" }
+      - name: Build do instalador
+        shell: pwsh
+        run: ./scripts/build.ps1
+      - name: Notas da versão (CHANGELOG)
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($version))\]").LineNumber
+          if (-not $start) { throw "CHANGELOG.md sem a seção $version" }
+          $rest = $lines[$start..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern "^## \[").LineNumber | Select-Object -First 1
+          $body = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $setup = "BuscaUltra_${version}_x64-setup.exe"
+          $footer = @(
+            "",
+            "## Instalação",
+            "",
+            "1. Baixe ``$setup`` abaixo e execute. Ele pede permissão de administrador uma vez, para instalar o serviço de indexação.",
+            "2. O instalador ainda não tem assinatura digital. Se o Windows SmartScreen avisar, clique em **Mais informações › Executar assim mesmo**.",
+            "3. Para conferir o download: ``(Get-FileHash .\$setup).Hash`` deve ser igual ao valor em ``SHA256SUMS.txt``.",
+            "",
+            "Gratuito para uso pessoal e não comercial ([PolyForm Noncommercial 1.0.0](https://github.com/actus7/buscaultra/blob/main/LICENSE))."
+          )
+          @($body) + $footer | Set-Content -Encoding utf8 target/release-notes.md
+      - name: Publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $bundle = "target/release/bundle"
+          gh release create "${{ github.ref_name }}" `
+            "$bundle/BuscaUltra_$("${{ github.ref_name }}".TrimStart('v'))_x64-setup.exe" `
+            "$bundle/SHA256SUMS.txt" `
+            "$bundle/THIRD_PARTY_LICENSES.html" `
+            --title "BuscaUltra ${{ github.ref_name }}" `
+            --notes-file target/release-notes.md

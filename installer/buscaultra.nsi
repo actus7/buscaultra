@@ -1,5 +1,5 @@
 ﻿; Instalador do BuscaUltra (NSIS 3, Unicode). Gerado por scripts\build.ps1:
-;   makensis /DVERSION=1.0.0 /DSRC=<pasta dos .exe> /DOUTFILE=<saída> installer\buscaultra.nsi
+;   makensis /DVERSION=1.1.0 /DSRC=<pasta dos .exe> /DLICENSES=<THIRD_PARTY_LICENSES.html> /DOUTFILE=<saída> installer\buscaultra.nsi
 ; Usa a mesma chave de desinstalação e pasta da antiga versão Tauri, então
 ; instalar por cima atualiza sem duplicar a entrada em "Aplicativos".
 
@@ -14,11 +14,16 @@ RequestExecutionLevel admin
 !ifndef SRC
   !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe e buscaultra-service.exe>"
 !endif
+!ifndef LICENSES
+  !error "Passe /DLICENSES=<THIRD_PARTY_LICENSES.html gerado pelo cargo about>"
+!endif
 !ifndef OUTFILE
   !define OUTFILE "BuscaUltra_${VERSION}_x64-setup.exe"
 !endif
 
 !define PRODUCT "BuscaUltra"
+!define PUBLISHER "Alex Schmitt"
+!define REPO "https://github.com/actus7/buscaultra"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define DIRKEY "Software\${PRODUCT}\${PRODUCT}"
 
@@ -31,7 +36,8 @@ VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "Instalador do ${PRODUCT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "MIT"
+VIAddVersionKey "CompanyName" "${PUBLISHER}"
+VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER} · PolyForm Noncommercial 1.0.0"
 
 !include "MUI2.nsh"
 !define MUI_ICON "..\crates\gui\icons\icon.ico"
@@ -42,6 +48,8 @@ VIAddVersionKey "LegalCopyright" "MIT"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunApp
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_LICENSEPAGE_TEXT_TOP "O BuscaUltra é gratuito para uso pessoal e não comercial."
+!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -75,6 +83,8 @@ Section "BuscaUltra" SecMain
   File "${SRC}\BuscaUltra.exe"
   File "${SRC}\bu.exe"
   File "${SRC}\buscaultra-service.exe"
+  File "/oname=LICENSE.txt" "..\LICENSE"
+  File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\BuscaUltra.lnk" "$INSTDIR\BuscaUltra.exe"
 
@@ -82,7 +92,9 @@ Section "BuscaUltra" SecMain
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" '"$INSTDIR\BuscaUltra.exe"'
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "${PRODUCT}"
+  WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "${PUBLISHER}"
+  WriteRegStr HKLM "${UNINSTKEY}" "URLInfoAbout" "${REPO}"
+  WriteRegStr HKLM "${UNINSTKEY}" "HelpLink" "${REPO}/issues"
   WriteRegStr HKLM "${UNINSTKEY}" "InstallLocation" '"$INSTDIR"'
   WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${UNINSTKEY}" "MainBinaryName" "BuscaUltra.exe"
@@ -156,6 +168,8 @@ Section "Uninstall"
   Delete "$INSTDIR\BuscaUltra.exe"
   Delete "$INSTDIR\bu.exe"
   Delete "$INSTDIR\buscaultra-service.exe"
+  Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\THIRD_PARTY_LICENSES.html"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTKEY}"

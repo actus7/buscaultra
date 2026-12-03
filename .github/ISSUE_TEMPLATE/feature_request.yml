@@ -1,0 +1,37 @@
+name: Sugerir uma funcionalidade
+description: Uma ideia ou melhoria para o BuscaUltra
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Conte primeiro o problema que você quer resolver. A solução proposta vem depois.
+  - type: checkboxes
+    id: pesquisa
+    attributes:
+      label: Verificações
+      options:
+        - label: Procurei issues parecidas e não encontrei a mesma ideia
+          required: true
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qual problema você quer resolver?
+      description: Descreva a situação do dia a dia em que a falta disso atrapalha.
+    validations:
+      required: true
+  - type: textarea
+    id: solucao
+    attributes:
+      label: Como você imagina a solução?
+      description: Não precisa ser detalhada. Exemplos de uso ajudam.
+    validations:
+      required: false
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas que você considerou
+      description: Outras formas de resolver, inclusive usar outra ferramenta.
+    validations:
+      required: false

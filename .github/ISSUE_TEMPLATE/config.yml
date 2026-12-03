@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerabilidade de segurança
+    url: https://github.com/actus7/buscaultra/security/advisories/new
+    about: Não abra issue pública para vulnerabilidades. Use o relato privado do GitHub.
+  - name: Dúvidas e discussões gerais
+    url: https://github.com/actus7/buscaultra/discussions
+    about: Perguntas de uso que não são bugs. Se a aba Discussions não estiver ativa, abra uma issue de sugestão.

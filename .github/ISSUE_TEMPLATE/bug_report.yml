@@ -1,0 +1,67 @@
+name: Relatar bug
+description: Algo não funciona como deveria no BuscaUltra
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar. Quanto mais detalhes, mais fácil de reproduzir.
+        Não use esta issue para vulnerabilidades de segurança. Use o relato privado descrito no SECURITY.md.
+  - type: checkboxes
+    id: pesquisa
+    attributes:
+      label: Verificações
+      options:
+        - label: Procurei issues parecidas e não encontrei a mesma coisa
+          required: true
+  - type: input
+    id: versao-buscaultra
+    attributes:
+      label: Versão do BuscaUltra
+      description: Aparece em Configurações ou na saída de `bu --version`.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: versao-windows
+    attributes:
+      label: Versão do Windows
+      description: Por exemplo, Windows 11 23H2, build 22631.
+      placeholder: "Windows 11 23H2 (22631)"
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      description: Numere os passos, do início até o problema.
+      placeholder: |
+        1. Abrir a interface
+        2. Buscar por "..."
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: O que você esperava
+    validations:
+      required: true
+  - type: textarea
+    id: obtido
+    attributes:
+      label: O que aconteceu
+      description: Descreva o comportamento real. Se houver mensagem de erro ou captura de tela, inclua aqui.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (opcional)
+      description: |
+        O log fica em `%ProgramData%\BuscaUltra`. Cole apenas o trecho relevante.
+        Revise antes de colar e remova nomes de arquivos ou caminhos pessoais.
+      render: text
+    validations:
+      required: false

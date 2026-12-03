@@ -239,6 +239,15 @@ fn locked_banner(ui: &mut egui::Ui) -> bool {
     clicked
 }
 
+/// Largura aproximada da linha de links do Sobre, para centralizá-la.
+const ABOUT_LINKS_W: f32 = 290.0;
+
+/// `THIRD_PARTY_LICENSES.html` instalado ao lado do executável.
+fn third_party_licenses() -> Option<String> {
+    let path = std::env::current_exe().ok()?.with_file_name("THIRD_PARTY_LICENSES.html");
+    path.exists().then(|| path.to_string_lossy().into_owned())
+}
+
 /// "NTFS · tempo real · 4.430.060 itens" sob o nome da unidade.
 fn volume_hint(v: Option<&VolumeStatus>) -> String {
     let Some(v) = v else { return "Fora do índice".into() };
@@ -757,6 +766,26 @@ impl App {
             }
             value(ui, "Linha de comando", "bu.exe <consulta>");
             value(ui, "Agentes de IA", "bu.exe mcp");
+        });
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("© 2026 Alex Schmitt · uso não comercial (PolyForm Noncommercial 1.0.0)").small().color(p.text3));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                // Centraliza a linha de links (o `horizontal` alinha à esquerda).
+                ui.add_space(((ui.available_width() - ABOUT_LINKS_W) / 2.0).max(0.0));
+                ui.hyperlink_to("Código-fonte", env!("CARGO_PKG_REPOSITORY"));
+                ui.label(RichText::new("·").color(p.text3));
+                ui.hyperlink_to("Licença", format!("{}/blob/main/LICENSE", env!("CARGO_PKG_REPOSITORY")));
+                if let Some(path) = third_party_licenses() {
+                    ui.label(RichText::new("·").color(p.text3));
+                    if ui.link("Licenças de terceiros").clicked() {
+                        if let Err(e) = shell::open(&path) {
+                            self.toast_error(e);
+                        }
+                    }
+                }
+            });
         });
     }
 }

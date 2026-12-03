@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "bu"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "buscaultra-core",
  "jiff",
@@ -459,7 +459,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buscaultra"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "buscaultra-core",
  "drag",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-content"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "memchr",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "buscaultra-content",
  "jiff",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-service"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "buscaultra-content",
  "buscaultra-core",

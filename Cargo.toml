@@ -3,10 +3,15 @@ members = ["crates/content", "crates/core", "crates/service", "crates/cli", "cra
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-license = "MIT"
-authors = ["BuscaUltra"]
+rust-version = "1.91"
+license = "PolyForm-Noncommercial-1.0.0"
+authors = ["Alex Schmitt"]
+repository = "https://github.com/actus7/buscaultra"
+homepage = "https://github.com/actus7/buscaultra"
+readme = "README.md"
+publish = false
 
 [workspace.dependencies]
 buscaultra-core = { path = "crates/core" }
