@@ -22,6 +22,10 @@ const MULTI_LIMIT: usize = 5000;
 const THUMB: i32 = 256;
 const TEXT_MAX_BYTES: u64 = 8 << 20;
 const TEXT_MAX_CHARS: usize = 20_000;
+/// Sem texto a destacar, basta o começo do arquivo.
+const TEXT_HEAD_BYTES: u64 = 32 * 1024;
+/// Linhas mostradas antes da primeira ocorrência.
+const CONTEXT_LINES: usize = 3;
 pub(super) const MIN_W: f32 = 300.0;
 pub(super) const MAX_W: f32 = 640.0;
 
@@ -42,18 +46,19 @@ const ATTRS: [(u32, &str); 7] = [
 ];
 
 enum Job {
-    Single { token: u64, path: String, text: bool },
+    /// `find`: texto procurado (modo Conteúdo), em minúsculas.
+    Single { token: u64, path: String, text: bool, find: Option<String> },
     Multi { token: u64, source: RowSource },
 }
 
 enum Loaded {
-    Single { token: u64, thumb: Option<shell::Rgba>, text: Option<String> },
+    Single { token: u64, thumb: Option<shell::Rgba>, text: Option<Excerpt> },
     Multi { token: u64, files: usize, bytes: u64 },
 }
 
 enum Shown {
     Nothing,
-    Single { row: Row, thumb: Option<egui::TextureHandle>, text: Option<String> },
+    Single { row: Row, thumb: Option<egui::TextureHandle>, text: Option<Excerpt> },
     Multi { count: usize, files: Option<(usize, u64)> },
 }
 
@@ -71,11 +76,39 @@ fn wants_text(row: &Row) -> bool {
     !row.is_dir && row.size < TEXT_MAX_BYTES && (ext.is_empty() || TEXT_EXT.contains(&ext.as_str()))
 }
 
+/// Trecho do arquivo mostrado na prévia, com as ocorrências já localizadas.
+struct Excerpt {
+    text: String,
+    /// Trechos `[início, fim)` (bytes de `text`) a destacar.
+    marks: Vec<(usize, usize)>,
+    /// Linha do arquivo em que `text` começa (1 = início).
+    first_line: usize,
+    /// Ocorrências no arquivo inteiro (lido até `TEXT_MAX_BYTES`).
+    total: usize,
+}
+
+/// Recorte de até `TEXT_MAX_CHARS` caracteres começando `CONTEXT_LINES` linhas
+/// antes da primeira ocorrência de `find` (ou no início, se não houver).
+fn excerpt(text: &str, find: Option<&str>) -> Excerpt {
+    let all = find.map(|f| format::marks(text, &[f.to_string()])).unwrap_or_default();
+    let start = all.first().map_or(0, |&(s, _)| {
+        text[..s].char_indices().rev().filter(|&(_, c)| c == '\n').nth(CONTEXT_LINES).map_or(0, |(i, _)| i + 1)
+    });
+    let end = text[start..].char_indices().nth(TEXT_MAX_CHARS).map_or(text.len(), |(i, _)| start + i);
+    Excerpt {
+        text: text[start..end].to_string(),
+        marks: all.iter().filter(|&&(s, e)| s >= start && e <= end).map(|&(s, e)| (s - start, e - start)).collect(),
+        first_line: text[..start].matches('\n').count() + 1,
+        total: all.len(),
+    }
+}
+
 fn load(job: Job) -> Loaded {
     match job {
-        Job::Single { token, path, text } => {
+        Job::Single { token, path, text, find } => {
             let thumb = shell::thumbnail(&path, THUMB);
-            let text = if text { shell::text_preview(&path).map(|t| t.chars().take(TEXT_MAX_CHARS).collect()) } else { None };
+            let limit = if find.is_some() { TEXT_MAX_BYTES } else { TEXT_HEAD_BYTES };
+            let text = if text { shell::text_preview(&path, limit).map(|t| excerpt(&t, find.as_deref())) } else { None };
             Loaded::Single { token, thumb, text }
         }
         Job::Multi { token, source } => {
@@ -114,8 +147,14 @@ impl App {
         let selected = &self.results.selected;
         let count = selected.len();
         let single = (count == 1).then(|| selected.first().and_then(|&i| self.results.row(i))).flatten();
+        // Modo Conteúdo: o texto procurado vai para a prévia (e muda a assinatura).
+        let find = self
+            .prefs
+            .search_content
+            .then(|| crate::content::to_content_query(&self.query).phrase.to_lowercase())
+            .filter(|f| !f.is_empty());
         let signature = match single {
-            Some(r) => format!("{}|{}|{}|{}|{}", r.full_path(), r.size, r.modified, r.created, r.attrs),
+            Some(r) => format!("{}|{}|{}|{}|{}|{find:?}", r.full_path(), r.size, r.modified, r.created, r.attrs),
             None if count == 1 => "carregando".into(),
             None => format!("n{count}|{}|{:?}|{:?}", self.results.epoch, selected.first(), selected.last()),
         };
@@ -126,7 +165,7 @@ impl App {
             let token = pv.token;
             match single {
                 Some(row) => {
-                    let job = Job::Single { token, path: row.full_path(), text: wants_text(row) };
+                    let job = Job::Single { token, path: row.full_path(), text: wants_text(row), find };
                     pv.shown = Shown::Single { row: row.clone(), thumb: None, text: None };
                     pv.due = Some((Instant::now() + SINGLE_DELAY, job));
                 }
@@ -212,12 +251,16 @@ impl App {
                         }
                     });
                     ui.add_space(14.0);
+                    // Achou o texto procurado: o trecho vem antes dos metadados.
+                    let found = text.as_ref().filter(|ex| ex.total > 0);
+                    if let Some(ex) = found {
+                        text_box(ui, ex);
+                        ui.add_space(14.0);
+                    }
                     details(ui, row);
-                    if let Some(text) = text {
+                    if let Some(ex) = text.as_ref().filter(|_| found.is_none()) {
                         ui.add_space(8.0);
-                        egui::Frame::new().fill(p.surface2).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).font(theme::code_font(11.5)).color(p.text2)).wrap());
-                        });
+                        text_box(ui, ex);
                     }
                 }
             }
@@ -275,5 +318,53 @@ fn details(ui: &mut egui::Ui, row: &Row) {
             let text = RichText::new(value).color(p.text);
             ui.add(egui::Label::new(if data { text.font(theme::data_font(12.0)) } else { text }).wrap());
         });
+    }
+}
+
+/// Prévia de texto com as ocorrências destacadas.
+fn text_box(ui: &mut egui::Ui, ex: &Excerpt) {
+    let p = theme::palette(ui.ctx());
+    if ex.total > 0 {
+        let n = if ex.total == 1 { "1 ocorrência".to_string() } else { format!("{} ocorrências", format::count(ex.total)) };
+        let from = if ex.first_line > 1 { format!(" · a partir da linha {}", format::count(ex.first_line)) } else { String::new() };
+        ui.label(RichText::new(format!("{n}{from}")).small().color(p.text3));
+        ui.add_space(2.0);
+    }
+    let font = theme::code_font(11.5);
+    let plain = egui::TextFormat { font_id: font.clone(), color: p.text2, ..Default::default() };
+    let mark = egui::TextFormat { font_id: font, color: p.mark_fg, background: p.mark_bg, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    let mut pos = 0;
+    for &(s, e) in &ex.marks {
+        job.append(&ex.text[pos..s], 0.0, plain.clone());
+        job.append(&ex.text[s..e], 0.0, mark.clone());
+        pos = e;
+    }
+    job.append(&ex.text[pos..], 0.0, plain);
+    egui::Frame::new().fill(p.surface2).corner_radius(6).inner_margin(8).show(ui, |ui| {
+        ui.add(egui::Label::new(job).wrap());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excerpt_starts_a_few_lines_before_first_match() {
+        let text: String = (1..=50).map(|i| if i == 40 { "x IdealDev y\n".to_string() } else { format!("linha {i}\n") }).collect();
+        let ex = excerpt(&text, Some("idealdev"));
+        assert_eq!(ex.first_line, 37);
+        assert!(ex.text.starts_with("linha 37\n"));
+        assert_eq!(ex.total, 1);
+        let (s, e) = ex.marks[0];
+        assert_eq!(&ex.text[s..e], "IdealDev");
+    }
+
+    #[test]
+    fn excerpt_without_match_shows_the_beginning() {
+        let ex = excerpt("a\nb\n", Some("zzz"));
+        assert_eq!((ex.first_line, ex.total, ex.text.as_str()), (1, 0, "a\nb\n"));
+        assert_eq!(excerpt("a\nb", None).marks, []);
     }
 }

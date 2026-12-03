@@ -347,11 +347,12 @@ pub fn thumbnail(path: &str, size: i32) -> Option<Rgba> {
 }
 
 /// Prévia de texto (primeiros 32 KB) se o arquivo parecer texto.
-pub fn text_preview(path: &str) -> Option<String> {
+/// Lê até `max_bytes` como texto (UTF-8 ou UTF-16 com BOM); binário → `None`.
+pub fn text_preview(path: &str, max_bytes: u64) -> Option<String> {
     use std::io::Read;
     let f = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
-    f.take(32 * 1024).read_to_end(&mut buf).ok()?;
+    f.take(max_bytes).read_to_end(&mut buf).ok()?;
     if buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF]) {
         let units: Vec<u16> = buf[2..].chunks_exact(2).map(|c| {
             if buf[0] == 0xFF { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }

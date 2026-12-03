@@ -11,6 +11,8 @@ pub struct ContentQuery {
     pub query: String,
     /// Há algum filtro digitado que restringe os arquivos lidos.
     pub has_filter: bool,
+    /// Texto procurado dentro dos arquivos (sem os filtros), para destacar na prévia.
+    pub phrase: String,
 }
 
 struct Patterns {
@@ -56,7 +58,7 @@ pub fn to_content_query(text: &str) -> ContentQuery {
     } else {
         std::iter::once(format!("content:\"{}\"", phrase.replace('"', "\"\""))).chain(filters.iter().cloned()).collect::<Vec<_>>().join(" ")
     };
-    ContentQuery { query, has_filter: !filters.is_empty() }
+    ContentQuery { query, has_filter: !filters.is_empty(), phrase: phrase.to_string() }
 }
 
 #[cfg(test)]
