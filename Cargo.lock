@@ -475,7 +475,7 @@ dependencies = [
  "tray-icon",
  "windows 0.61.3",
  "windows-registry",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -506,7 +506,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -520,7 +520,7 @@ dependencies = [
  "rayon",
  "roaring",
  "windows-service",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3187,7 +3187,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
