@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
+Code navigation for AI agents.
+
+### Added
+- MCP tools that let an agent map a project and trace what a change touches, in any project on the disk and with nothing to index:
+  - `project_overview`: file types, manifests, folder tree with counts, largest and most recently changed files.
+  - `find_symbol`: where something is defined, with `file:line`, kind and signature.
+  - `find_references`: every use of an identifier, with the kind (`call`, `implementation`, `use`) and the function or class that contains it.
+  - `impact`: blast radius, as a tree of callers.
+  - `file_outline`: skeleton of a file, with line ranges.
+  - `grep`: matching lines with context, for text or regex.
+  - `recent_changes`: files changed since a moment.
+- Parsing with tree-sitter for Rust, TypeScript, TSX, JavaScript, Python, C#, Go and Java. The content index picks the candidate files first, so only a handful are parsed.
+- `search_files` accepts `project`, which skips what `.gitignore` ignores.
+
+### Changed
+- `bu.exe` grows from 1.4 MB to about 16 MB because of the embedded grammars.
+
 ## [1.1.0] - 2026-12-03
 
 First public release.
@@ -41,5 +60,6 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/actus7/buscaultra/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/actus7/buscaultra/releases/tag/v1.1.0

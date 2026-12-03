@@ -17,6 +17,7 @@ use std::io::Write;
 use std::time::Duration;
 
 mod mcp;
+mod tools;
 
 use buscaultra_core::agents;
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams};

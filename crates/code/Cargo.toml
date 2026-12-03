@@ -1,0 +1,25 @@
+[package]
+name = "buscaultra-code"
+description = "BuscaUltra code navigation: tree-sitter tags, .gitignore rules and line search."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+buscaultra-content.workspace = true
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-c-sharp = "0.24"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+ignore = "0.4"
+regex = "1"
+regex-syntax = "0.8"
+memchr = "2"

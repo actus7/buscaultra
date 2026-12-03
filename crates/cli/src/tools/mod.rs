@@ -1,0 +1,267 @@
+//! Ferramentas de código do `bu mcp`: o serviço acha os candidatos (nome,
+//! pasta e trigramas de conteúdo, sempre em dia pelo USN Journal) e este
+//! processo, que roda como o próprio usuário, lê e analisa só esses arquivos.
+
+pub mod project;
+pub mod symbols;
+pub mod text;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use buscaultra_code::ignore::{self, Rules};
+use buscaultra_core::protocol::{Client, Request, Response, SearchParams, MAX_ROWS};
+use buscaultra_core::query::SearchOptions;
+use buscaultra_core::search::{Row, SortField};
+use serde_json::Value;
+
+/// Extensões com análise sintática (as do `buscaultra_code::lang`).
+pub const CODE_EXT: &str = "ext:rs;ts;mts;cts;tsx;js;mjs;cjs;jsx;py;pyi;cs;go;java";
+/// Teto de pastas ignoradas que viram exclusão na própria consulta.
+const MAX_EXCLUSIONS: usize = 200;
+
+pub fn connect() -> Result<Client, String> {
+    Client::connect(Duration::from_secs(3))
+        .map_err(|e| format!("Serviço BuscaUltra indisponível ({e}). Abra o BuscaUltra ou reinstale o serviço."))
+}
+
+pub fn flag(args: &Value, key: &str) -> Result<bool, String> {
+    flag_or(args, key, false)
+}
+
+pub fn flag_or(args: &Value, key: &str, default: bool) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value.as_bool().ok_or_else(|| format!("{key} precisa ser um booleano")),
+    }
+}
+
+pub fn text_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(v) => v.as_str().map(str::trim).ok_or_else(|| format!("{key} precisa ser um texto")),
+    }
+}
+
+pub fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    Some(text_arg(args, key)?).filter(|s| !s.is_empty()).ok_or_else(|| format!("informe {key}"))
+}
+
+pub fn number(args: &Value, key: &str, default: usize, range: std::ops::RangeInclusive<usize>) -> Result<usize, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_u64().map(|n| n as usize).filter(|n| range.contains(n)).ok_or_else(|| {
+            format!("{key} precisa ser um inteiro entre {} e {}", range.start(), range.end())
+        }),
+    }
+}
+
+/// `folder` e `content` viram o filtro da busca (mesma sintaxe que a interface usa).
+pub fn filter_of(folder: &str, content: &str) -> Result<Option<String>, String> {
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(format!("content:\"{}\"", content.replace('"', "\"\"")));
+    }
+    if !folder.is_empty() {
+        if folder.contains('"') {
+            return Err("folder não pode conter aspas".into());
+        }
+        // Barra final: casa com o que está DENTRO da pasta, não com "projetos-antigos".
+        parts.push(format!("\"{}\\\"", folder.trim_end_matches(['\\', '/'])));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join(" ")))
+}
+
+/// "2026-12-03 15:08" no fuso local.
+pub fn local_time(ms: i64, seconds: bool) -> String {
+    let fmt = if seconds { "%Y-%m-%d %H:%M:%S" } else { "%Y-%m-%d %H:%M" };
+    jiff::Timestamp::from_millisecond(ms)
+        .ok()
+        .filter(|_| ms != 0)
+        .map(|d| d.to_zoned(jiff::tz::TimeZone::system()).strftime(fmt).to_string())
+        .unwrap_or_default()
+}
+
+/// Uma busca no serviço, página por página na mesma conexão (o serviço guarda o
+/// resultado e só fatia). `keep` decide cada linha; devolver `false` em `more` para.
+pub struct Query<'a> {
+    pub query: String,
+    pub filter: Option<String>,
+    pub sort: SortField,
+    pub descending: bool,
+    pub cap: usize,
+    pub more: &'a dyn Fn(&Row) -> bool,
+}
+
+impl Query<'_> {
+    pub fn new(query: impl Into<String>, filter: Option<String>) -> Self {
+        Query { query: query.into(), filter, sort: SortField::Path, descending: false, cap: 20_000, more: &|_| true }
+    }
+
+    /// Linhas e total que o serviço encontrou.
+    pub fn run(&self, client: &mut Client) -> Result<(Vec<Row>, usize), String> {
+        let mut rows = Vec::new();
+        let mut total;
+        loop {
+            let params = SearchParams {
+                query: self.query.clone(),
+                filter_query: self.filter.clone(),
+                options: SearchOptions::default(),
+                sort: self.sort,
+                descending: self.descending,
+                offset: rows.len(),
+                count: MAX_ROWS.min(self.cap - rows.len()),
+                snapshot: None,
+                cancel_key: None,
+            };
+            let page = match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
+                Response::Search(page) => page,
+                Response::Error { message } => return Err(format!("Consulta inválida: {message}")),
+                _ => return Err("Resposta inesperada do serviço".into()),
+            };
+            total = page.total;
+            let got = page.rows.len();
+            for row in page.rows {
+                if !(self.more)(&row) {
+                    return Ok((rows, total));
+                }
+                rows.push(row);
+            }
+            if got == 0 || rows.len() >= total || rows.len() >= self.cap {
+                return Ok((rows, total));
+            }
+        }
+    }
+}
+
+/// Pasta que o agente informou, a raiz do repositório e as regras do `.gitignore`.
+pub struct Project {
+    /// Raiz (com `.git`); os caminhos da saída são relativos a ela.
+    pub root: String,
+    /// Onde buscar (a pasta informada, dentro da raiz).
+    pub scope: String,
+    pub rules: Rules,
+    /// Pastas ignoradas mais altas: excluídas já na consulta ao serviço.
+    pub exclusions: String,
+}
+
+impl Project {
+    /// Como [`Project::load`], reaproveitando por alguns segundos (agentes fazem várias chamadas seguidas).
+    pub fn open(client: &mut Client, path: &str, gitignore: bool) -> Result<Arc<Self>, String> {
+        type Cached = (String, bool, Instant, Arc<Project>);
+        static LAST: Mutex<Option<Cached>> = Mutex::new(None);
+        const FRESH: Duration = Duration::from_secs(30);
+        let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((p, g, at, project)) = last.as_ref() {
+            if p == path && *g == gitignore && at.elapsed() < FRESH {
+                return Ok(project.clone());
+            }
+        }
+        let project = Arc::new(Self::load(client, path, gitignore)?);
+        *last = Some((path.to_owned(), gitignore, Instant::now(), project.clone()));
+        Ok(project)
+    }
+
+    /// `path`: pasta (ou arquivo) absoluta. Com `gitignore`, aplica as regras do repositório.
+    fn load(client: &mut Client, path: &str, gitignore: bool) -> Result<Self, String> {
+        let p = Path::new(path.trim().trim_matches('"'));
+        if !p.is_absolute() {
+            return Err(format!("project precisa ser um caminho absoluto (recebido: {path})"));
+        }
+        let scope: PathBuf = if p.is_file() { p.parent().unwrap_or(p).to_path_buf() } else { p.to_path_buf() };
+        if !scope.is_dir() {
+            return Err(format!("pasta não encontrada: {}", scope.display()));
+        }
+        let root = ignore::project_root(&scope);
+        let (root_s, scope_s) = (root.to_string_lossy().into_owned(), scope.to_string_lossy().into_owned());
+        if !gitignore {
+            return Ok(Project { root: root_s, scope: scope_s, rules: Rules::none(), exclusions: String::new() });
+        }
+        let (found, _) = Query::new("\".gitignore\" arquivo:", filter_of(&root_s, "")?).run(client)?;
+        let files = found.iter().filter(|r| r.name.eq_ignore_ascii_case(".gitignore")).map(|r| PathBuf::from(r.full_path()));
+        let rules = Rules::new(&root, files);
+        // Pastas ignoradas cujo pai não é ignorado: viram `!"pasta\"` na consulta.
+        let (dirs, _) = Query { cap: 100_000, ..Query::new("pasta:", filter_of(&scope_s, "")?) }.run(client)?;
+        let mut tops: Vec<String> = Vec::new();
+        for d in &dirs {
+            let full = d.full_path();
+            if rules.ignored(&full, true) && !tops.iter().any(|t| ignore::relative(&full, t).is_some()) {
+                tops.push(full);
+            }
+        }
+        tops.sort_by_key(String::len);
+        let exclusions = tops.iter().take(MAX_EXCLUSIONS).filter(|t| !t.contains('"')).map(|t| format!(" !\"{t}\\\"")).collect();
+        Ok(Project { root: root_s, scope: scope_s, rules, exclusions })
+    }
+
+    /// Caminho relativo à raiz (para a saída).
+    pub fn rel<'a>(&self, full: &'a str) -> &'a str {
+        ignore::relative(full, &self.root).filter(|r| !r.is_empty()).unwrap_or(full)
+    }
+
+    /// Arquivos do escopo que casam com `extra` (sintaxe do BuscaUltra) e, se
+    /// houver, contêm `content`; sem os ignorados. Devolve também se cortou no teto.
+    pub fn files(&self, client: &mut Client, extra: &str, content: &str, sort: SortField, cap: usize) -> Result<(Vec<Row>, bool), String> {
+        let mut q = Query::new(format!("arquivo: {extra}{}", self.exclusions), filter_of(&self.scope, content)?);
+        q.sort = sort;
+        q.cap = cap;
+        let (rows, total) = q.run(client)?;
+        let cut = total > rows.len();
+        Ok((rows.into_iter().filter(|r| !self.rules.ignored(&r.full_path(), false)).collect(), cut))
+    }
+}
+
+impl Project {
+    /// Arquivos alterados desde `from_ms`, do mais recente ao mais antigo.
+    pub fn recent(&self, client: &mut Client, from_ms: i64, max: usize) -> Result<Vec<Row>, String> {
+        let newer = |r: &Row| r.modified >= from_ms;
+        let mut q = Query::new(format!("arquivo:{}", self.exclusions), filter_of(&self.scope, "")?);
+        q.sort = SortField::Modified;
+        q.descending = true;
+        q.cap = 100_000;
+        q.more = &newer;
+        let (rows, _) = q.run(client)?;
+        Ok(rows.into_iter().filter(|r| !self.rules.ignored(&r.full_path(), false)).take(max).collect())
+    }
+}
+
+/// Aplica `f` a cada item em paralelo (threads da máquina), mantendo a ordem.
+pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(items.len().max(1));
+    let chunk = items.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items.chunks(chunk).map(|c| s.spawn(|| c.iter().map(&f).collect::<Vec<R>>())).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_and_content_become_the_filter() {
+        assert_eq!(filter_of("", "").unwrap(), None);
+        assert_eq!(filter_of(r"C:\Users\ana\", "").unwrap().as_deref(), Some(r#""C:\Users\ana\""#));
+        assert_eq!(filter_of(r"C:\Users\ana", r#"diz "oi""#).unwrap().as_deref(), Some(r#"content:"diz ""oi""" "C:\Users\ana\""#));
+        assert!(filter_of(r#"C:\a"b"#, "").is_err());
+    }
+
+    #[test]
+    fn parallel_map_keeps_order() {
+        let v: Vec<usize> = (0..1000).collect();
+        assert_eq!(par_map(&v, |x| x * 2), v.iter().map(|x| x * 2).collect::<Vec<_>>());
+        assert!(par_map(&Vec::<usize>::new(), |x| *x).is_empty());
+    }
+
+    #[test]
+    fn numbers_are_validated() {
+        let args = serde_json::json!({ "n": 5, "big": 99, "s": "x" });
+        assert_eq!(number(&args, "n", 1, 1..=10), Ok(5));
+        assert_eq!(number(&args, "missing", 7, 1..=10), Ok(7));
+        assert!(number(&args, "big", 1, 1..=10).is_err());
+        assert!(number(&args, "s", 1, 1..=10).is_err());
+        assert!(required(&args, "missing").is_err());
+    }
+}

@@ -4,22 +4,21 @@
 //! ferramenta abre uma conexão nova com o serviço (sobrevive a reinícios dele).
 
 use std::io::{BufRead, Read, Write};
-use std::time::Duration;
 
 use buscaultra_core::index::Method;
-use buscaultra_core::protocol::{Client, Request, Response, SearchParams, StatusResponse, VolumeState, VolumeStatus, MAX_ROWS};
+use buscaultra_core::protocol::{Request, Response, SearchParams, StatusResponse, VolumeState, VolumeStatus, MAX_ROWS};
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::SortField;
 use serde_json::{json, Value};
+
+use crate::tools::{self, connect, filter_of, flag, flag_or, text_arg, Project};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_RESULTS: usize = 100;
 const MAX_RESULTS: usize = 1000;
 const MAX_MESSAGE_BYTES: u64 = 1 << 20;
 
-const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos e pastas dos discos NTFS do Windows (MFT + USN Journal) \
-e responde em milissegundos. Prefira search_files a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) \
-para localizar arquivos por nome, extensão, pasta, tamanho ou data.";
+const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos dos discos NTFS (MFT + USN Journal, sempre em dia) e o conteúdo dos arquivos de texto. Para código, as ferramentas analisam com tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java) só os arquivos que o índice aponta: respostas precisas em qualquer projeto, sem indexar nada. Fluxo para mudar um sistema: project_overview (mapa) -> find_symbol (onde está definido) -> find_references (quem usa) ou impact (raio de impacto) -> file_outline (esqueleto antes de ler o arquivo inteiro) -> grep (texto com linhas) -> editar -> recent_changes (conferir o que mudou). Prefira estas ferramentas a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) ou a ler arquivos inteiros. project é um caminho absoluto; .gitignore é respeitado.";
 
 const QUERY_HELP: &str = "Consulta na sintaxe do BuscaUltra. Exemplos: \
 `relatorio final` (nome contém as duas palavras), `foto | imagem` (OU), `!temp` (NÃO), `*.pdf` ou `ext:pdf;docx` (extensão), \
@@ -98,6 +97,13 @@ fn handle(msg: &Value) -> Option<Value> {
             let result = match name {
                 "search_files" => search_files(&args),
                 "index_status" => index_status(),
+                "project_overview" => tools::project::project_overview(&args),
+                "find_symbol" => tools::symbols::find_symbol(&args),
+                "find_references" => tools::symbols::find_references(&args),
+                "impact" => tools::symbols::impact(&args),
+                "file_outline" => tools::symbols::file_outline(&args),
+                "grep" => tools::text::grep(&args),
+                "recent_changes" => tools::project::recent_changes(&args),
                 _ => return Some(error(id, -32602, &format!("ferramenta desconhecida: {name}"))),
             };
             ok(id, match result {
@@ -118,6 +124,9 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn tools() -> Value {
+    let project = json!({ "type": "string", "description": "Pasta do projeto (caminho absoluto); uma subpasta restringe a busca a ela." });
+    let gitignore = json!({ "type": "boolean", "default": true, "description": "Pular o que o .gitignore ignora." });
+    let read_only = json!({ "readOnlyHint": true, "openWorldHint": false });
     json!([
         {
             "name": "search_files",
@@ -130,6 +139,7 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
                     "query": { "type": "string", "description": "Consulta de nome/caminho (veja a descrição da ferramenta). Pode ficar vazia se usar folder ou content." },
                     "folder": { "type": "string", "description": "Só itens dentro desta pasta (e subpastas), ex.: C:\\Users\\ana\\Documentos." },
                     "content": { "type": "string", "description": "Texto que precisa aparecer DENTRO dos arquivos (mais lento; combine com folder ou extensão)." },
+                    "project": { "type": "string", "description": "Como folder, mas pula o que o .gitignore do repositório ignora." },
                     "max_results": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "default": DEFAULT_RESULTS },
                     "sort": { "type": "string", "enum": ["name", "path", "size", "extension", "modified", "created"], "default": "name" },
                     "descending": { "type": "boolean", "default": false, "description": "Ordem decrescente (ex.: sort=modified + descending=true para os mais recentes)." },
@@ -142,6 +152,102 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
         {
+            "name": "project_overview",
+            "title": "Mapa do projeto",
+            "description": "Mapa de um projeto em milissegundos, só pelo índice: tipos de arquivo, manifestos (Cargo.toml, package.json, *.csproj...), \
+estrutura de pastas em 2 níveis com contagens, maiores e alterados por último. Comece por aqui num projeto desconhecido.",
+            "inputSchema": { "type": "object", "required": ["project"], "properties": {
+                "project": project,
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "find_symbol",
+            "title": "Onde está definido",
+            "description": "Definições (função, método, classe, interface, módulo...) com arquivo:linha, tipo e assinatura, via tree-sitter. \
+Rust, TypeScript/TSX, JavaScript, Python, C#, Go e Java.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Nome exato (diferencia maiúsculas) ou com * (ex.: run_*, *Service)." },
+                "project": project,
+                "kind": { "type": "string", "description": "Filtra pelo tipo: function, method, class, interface, module, macro, constant..." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "find_references",
+            "title": "Quem usa",
+            "description": "Todas as ocorrências de um identificador no projeto, agrupadas por arquivo, com a linha, o tipo (call, implementation, use) \
+e a função/classe que contém cada uma. Ignora comentários e textos no código; em arquivos sem análise (Markdown, JSON, YAML, TOML...) \
+lista as linhas como \"texto\". Use antes de alterar ou renomear algo.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Identificador exato." },
+                "project": project,
+                "code_only": { "type": "boolean", "default": false, "description": "Só arquivos de código (sem docs e configurações)." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "impact",
+            "title": "Raio de impacto",
+            "description": "Quem é afetado ao mudar um símbolo: quem o usa, quem usa esses, e assim por diante (por nome, sem resolver tipos). \
+Mostra a árvore de chamadores com arquivo:linha.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Identificador exato." },
+                "project": project,
+                "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+                "max_nodes": { "type": "integer", "minimum": 5, "maximum": 500, "default": 80 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "file_outline",
+            "title": "Esqueleto do arquivo",
+            "description": "Definições de um arquivo de código, aninhadas, com linhas de início e fim e assinatura. Custa uma fração de ler o arquivo; \
+use para decidir que trecho ler.",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Caminho absoluto do arquivo." }
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "grep",
+            "title": "Buscar texto com linhas",
+            "description": "Linhas que contêm um texto ou regex em todos os arquivos de texto do projeto, com número da linha e contexto. \
+O índice de conteúdo escolhe os arquivos antes de ler: rápido mesmo em projetos grandes.",
+            "inputSchema": { "type": "object", "required": ["pattern", "project"], "properties": {
+                "pattern": { "type": "string" },
+                "project": project,
+                "regex": { "type": "boolean", "default": false },
+                "case_sensitive": { "type": "boolean", "default": false },
+                "whole_word": { "type": "boolean", "default": false },
+                "context": { "type": "integer", "minimum": 0, "maximum": 5, "default": 0, "description": "Linhas antes e depois." },
+                "ext": { "type": "string", "description": "Só estas extensões, ex.: \"rs;ts\"." },
+                "max_matches": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100 },
+                "max_per_file": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "recent_changes",
+            "title": "O que mudou",
+            "description": "Arquivos do projeto alterados desde um momento, do mais recente ao mais antigo (pelo USN Journal, em tempo real). \
+Use depois de editar ou de um build para conferir tudo o que foi tocado.",
+            "inputSchema": { "type": "object", "required": ["project"], "properties": {
+                "project": project,
+                "since": { "type": "string", "default": "1h", "description": "Relativo (30m, 2h, 1d) ou data/hora ISO (2026-12-03T15:00)." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
             "name": "index_status",
             "title": "Estado do índice",
             "description": "Volumes indexados, método (MFT em tempo real ou varredura), estado e número de itens. Use se uma busca parecer incompleta.",
@@ -151,45 +257,21 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
     ])
 }
 
-fn connect() -> Result<Client, String> {
-    Client::connect(Duration::from_secs(3))
-        .map_err(|e| format!("Serviço BuscaUltra indisponível ({e}). Abra o BuscaUltra ou reinstale o serviço."))
-}
-
-fn flag(args: &Value, key: &str) -> Result<bool, String> {
-    match args.get(key) {
-        Some(value) => value.as_bool().ok_or_else(|| format!("{key} precisa ser um booleano")),
-        None => Ok(false),
-    }
-}
-
-fn text_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(""),
-        Some(v) => v.as_str().map(str::trim).ok_or_else(|| format!("{key} precisa ser um texto")),
-    }
-}
-
-/// `folder` e `content` viram o filtro da busca (mesma sintaxe que a interface usa).
-fn filter_of(folder: &str, content: &str) -> Result<Option<String>, String> {
-    let mut parts = Vec::new();
-    if !content.is_empty() {
-        parts.push(format!("content:\"{}\"", content.replace('"', "\"\"")));
-    }
-    if !folder.is_empty() {
-        if folder.contains('"') {
-            return Err("folder não pode conter aspas".into());
-        }
-        // Barra final: casa com o que está DENTRO da pasta, não com "projetos-antigos".
-        parts.push(format!("\"{}\\\"", folder.trim_end_matches(['\\', '/'])));
-    }
-    Ok((!parts.is_empty()).then(|| parts.join(" ")))
-}
-
 fn search_files(args: &Value) -> Result<String, String> {
-    let query = text_arg(args, "query")?;
-    let filter_query = filter_of(text_arg(args, "folder")?, text_arg(args, "content")?)?;
-    if query.is_empty() && filter_query.is_none() {
+    let mut client = connect()?;
+    let project = match text_arg(args, "project")? {
+        "" => None,
+        p => Some(Project::open(&mut client, p, flag_or(args, "respect_gitignore", true)?)?),
+    };
+    let regex = flag(args, "regex")?;
+    let folder = project.as_ref().map_or(text_arg(args, "folder")?, |p| p.scope.as_str());
+    let query = match &project {
+        // Regex: a consulta inteira é a expressão; as exclusões ficam para o filtro depois.
+        Some(p) if !regex => format!("{}{}", text_arg(args, "query")?, p.exclusions),
+        _ => text_arg(args, "query")?.to_owned(),
+    };
+    let filter_query = filter_of(folder, text_arg(args, "content")?)?;
+    if query.trim().is_empty() && filter_query.is_none() {
         return Err("informe query, folder ou content".into());
     }
     let limit = match args.get("max_results") {
@@ -202,13 +284,13 @@ fn search_files(args: &Value) -> Result<String, String> {
         None => SortField::Name,
     };
     let params = SearchParams {
-        query: query.to_owned(),
+        query,
         filter_query,
         options: SearchOptions {
             match_case: flag(args, "match_case")?,
             whole_word: flag(args, "whole_word")?,
             match_path: flag(args, "match_path")?,
-            regex: flag(args, "regex")?,
+            regex,
         },
         sort,
         descending: flag(args, "descending")?,
@@ -217,8 +299,11 @@ fn search_files(args: &Value) -> Result<String, String> {
         snapshot: None,
         cancel_key: None,
     };
-    match connect()?.call(&Request::Search(params)).map_err(|e| e.to_string())? {
-        Response::Search(page) => {
+    match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
+        Response::Search(mut page) => {
+            if let Some(p) = &project {
+                page.rows.retain(|r| !p.rules.ignored(&r.full_path(), r.is_dir));
+            }
             let mut text = if page.total > page.rows.len() {
                 format!("{} resultados (mostrando {}; refine a consulta ou aumente max_results)\n", page.total, page.rows.len())
             } else {
@@ -226,10 +311,7 @@ fn search_files(args: &Value) -> Result<String, String> {
             };
             for r in &page.rows {
                 let size = if r.is_dir { "<pasta>".to_owned() } else { r.size.to_string() };
-                let date = jiff::Timestamp::from_millisecond(r.modified).ok()
-                    .filter(|_| r.modified != 0)
-                    .map(|d| d.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
-                    .unwrap_or_default();
+                let date = tools::local_time(r.modified, false);
                 text.push_str(&format!("{}\t{size}\t{date}\n", r.full_path()));
             }
             Ok(text)
@@ -290,19 +372,11 @@ mod tests {
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["search_files", "index_status"]);
+        assert_eq!(names, ["search_files", "project_overview", "find_symbol", "find_references", "impact", "file_outline", "grep", "recent_changes", "index_status"]);
         let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nada"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
         let missing = handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_files","arguments":{}}})).unwrap();
         assert_eq!(missing["result"]["isError"], true);
-    }
-
-    #[test]
-    fn folder_and_content_become_the_filter() {
-        assert_eq!(filter_of("", "").unwrap(), None);
-        assert_eq!(filter_of(r"C:\Users\ana\", "").unwrap().as_deref(), Some(r#""C:\Users\ana\""#));
-        assert_eq!(filter_of(r"C:\Users\ana", r#"diz "oi""#).unwrap().as_deref(), Some(r#"content:"diz ""oi""" "C:\Users\ana\""#));
-        assert!(filter_of(r#"C:\a"b"#, "").is_err());
     }
 
     #[test]

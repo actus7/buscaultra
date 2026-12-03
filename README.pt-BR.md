@@ -46,7 +46,7 @@ A busca do Windows varre pastas e depende de um índice que nunca está completo
 | 🔄 **Sempre em dia** | Arquivo criado, renomeado ou apagado aparece ou some na hora, sem reindexar. |
 | 🔎 **Dentro dos arquivos** | Modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia. |
 | 🧭 **Sintaxe poderosa** | `*.pdf`, `size:>1gb`, `dm:hoje`, `ext:`, `regex:`, `dupe:`… com apelidos em português. |
-| 🤖 **Feito para agentes de IA** | Servidor MCP pronto: Claude, Cursor, Codex e outros acham arquivos sem varrer o disco. |
+| 🤖 **Feito para agentes de IA** | Servidor MCP com navegação de código: definições, referências, raio de impacto e grep com linhas, em qualquer projeto do disco, sem indexar nada. |
 | 🦀 **100% Rust** | Serviço, interface, linha de comando e servidor MCP: tudo em Rust. Sem navegador embutido, sem runtime. |
 | 🚀 **Atualiza sozinho** | Avisa quando sai versão nova: um clique em **Atualizar** e pronto. |
 
@@ -118,12 +118,35 @@ bu --status                   estado do índice
 
 ## Agentes de IA (MCP)
 
-O `bu.exe mcp` é um servidor [MCP](https://modelcontextprotocol.io) (stdio). Com ele, um agente de IA encontra arquivos pelo índice em milissegundos, em vez de varrer pastas com `find` ou `dir /s`.
+O `bu.exe mcp` é um servidor [MCP](https://modelcontextprotocol.io) (stdio) que permite a um agente de IA mapear um projeto e rastrear o que uma mudança afeta, sem varrer pastas nem ler arquivos inteiros.
+
+Como funciona: o serviço já conhece todos os arquivos do disco (MFT + USN Journal) e os trigramas de todo arquivo de texto, sempre em dia. Uma consulta reduz o projeto, em milissegundos, aos poucos arquivos que podem conter um nome, e só esses passam pelo [tree-sitter](https://tree-sitter.github.io/) (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java). As respostas são precisas desde a primeira chamada, em qualquer projeto do disco, sem etapa de indexação e sem resultado velho depois de uma edição. O `.gitignore` é respeitado.
 
 | Ferramenta | O que faz |
 |---|---|
-| `search_files` | Busca por nome (`query`), dentro de uma pasta (`folder`) e por texto dentro dos arquivos (`content`), com ordenação e limite. |
+| `project_overview` | Mapa do projeto: tipos de arquivo, manifestos (`Cargo.toml`, `package.json`, `*.csproj`…), árvore de pastas com contagens, maiores e alterados por último. |
+| `find_symbol` | Onde algo é definido: `arquivo:linha`, tipo e assinatura. Aceita `*` (`run_*`). |
+| `find_references` | Todos os usos de um identificador, agrupados por arquivo, com o tipo (`call`, `implementation`, `use`) e a função ou classe que contém cada um. Ignora comentários e textos; Markdown, JSON, YAML e TOML aparecem como linhas de texto. |
+| `impact` | Raio de impacto: quem usa o símbolo, quem usa esses, e assim por diante, em árvore de `arquivo:linha`. |
+| `file_outline` | Esqueleto de um arquivo (definições aninhadas com intervalo de linhas), uma fração do custo de lê-lo. |
+| `grep` | Linhas que casam com um texto ou regex, com contexto, em qualquer arquivo de texto do projeto. |
+| `recent_changes` | Arquivos alterados desde um momento (`30m`, `2h`, data ISO), do mais recente ao mais antigo. |
+| `search_files` | Busca por nome (`query`), dentro de uma pasta ou projeto e por texto dentro dos arquivos (`content`). |
 | `index_status` | Unidades indexadas, quantidade de itens e progresso do índice de conteúdo. |
+
+Uma mudança típica: `project_overview` → `find_symbol` → `find_references` ou `impact` → `file_outline` → editar → `recent_changes` para conferir tudo o que foi tocado.
+
+```text
+find_references  name=run_elevated  project=E:\projetos\buscaultra
+
+3 referência(s) de "run_elevated" em 3 arquivo(s); definido em crates\gui\src\shell.rs:74
+crates\gui\src\app\mod.rs
+  410 call em method install_service: shell::run_elevated(&svc.to_string_lossy(), "install")
+crates\gui\src\app\settings.rs
+  546 call em method elevate: .and_then(|exe| shell::run_elevated(&exe.to_string_lossy(), …));
+crates\gui\src\update.rs
+  152 call em function install: … crate::shell::run_elevated(&path.to_string_lossy(), "/S /RELAUNCH"));
+```
 
 O instalador detecta os agentes do computador (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, Codex CLI) e oferece a integração. Depois, ligue ou desligue em **Configurações › Agentes de IA** ou com `bu agents`. Para outros agentes:
 
@@ -179,6 +202,7 @@ flowchart LR
 | `crates/core` | índice, leitor de MFT, USN Journal, varredura, linguagem de busca, protocolo IPC |
 | `crates/content` | índice de conteúdo (trigramas, segmentos mapeados em memória) |
 | `crates/service` | serviço do Windows: gerência de volumes e servidor do pipe |
+| `crates/code` | navegação de código: definições e referências com tree-sitter, regras do `.gitignore`, busca de linhas |
 | `crates/cli` | `bu.exe` e o servidor MCP |
 | `crates/gui` | aplicativo desktop em egui/eframe |
 | `installer`, `scripts` | instalador NSIS e build |

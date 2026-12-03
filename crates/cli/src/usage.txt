@@ -9,7 +9,7 @@ bu [opções] <consulta...>
   --size        mostra tamanho e data
   --status      mostra o estado do índice
 
-bu mcp                     servidor MCP (stdio) para agentes de IA
+bu mcp                     servidor MCP (stdio) para agentes de IA: arquivos e navegação de código
 bu agents [list]           agentes de IA detectados e onde o MCP está instalado
 bu agents install <ids|--detected|--all>
 bu agents uninstall <ids|--all>

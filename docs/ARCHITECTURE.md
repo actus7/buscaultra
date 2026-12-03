@@ -8,7 +8,7 @@ Three executables:
 
 1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory and answers searches.
 2. **`BuscaUltra.exe`**: unprivileged egui/eframe app, 100% Rust (no WebView). Interface, tray icon, global hotkey and file actions.
-3. **`bu.exe`**: command-line client. `bu mcp` runs an MCP server for AI agents.
+3. **`bu.exe`**: command-line client. `bu mcp` runs an MCP server for AI agents, with file search and code navigation.
 
 Clients and the service talk over the named pipe `\\.\pipe\buscaultra` (JSON with a u32 length prefix; see `crates/core/src/protocol.rs`).
 
@@ -53,6 +53,17 @@ The parser works on any `Read + Seek`, so it is tested against a real NTFS image
 4. `content:` runs last, only on candidates. It reads the files while impersonating the pipe client, so access checks use the user's rights.
 5. `dupe:` groups results by name, then sorts in parallel (natural order for names).
 6. The service keeps the last result per connection and returns an identifier for the next pages. The interface runs the search again if the connection or the index generation changes. The CLI and export report an interruption if the index changes while pages are being read.
+
+## Code navigation (`crates/code`, `cli::tools`)
+
+The MCP tools for code run inside `bu.exe`, as the user who started the agent; the service and the IPC protocol are unchanged.
+
+1. **Project.** The folder the agent passes is resolved up to the repository root (the folder with `.git`). The `.gitignore` files are found through the name index (no folder walk) and matched with the `ignore` crate (from ripgrep), case-insensitive as on Windows. The highest ignored folders become `!"folder\"` exclusions in the query itself, so the service never returns `target\` or `node_modules\`. The opened project is reused for 30 seconds, because agents make several calls in a row.
+2. **Candidates.** A name becomes `content:"name"` in a normal search: the content index (trigrams) narrows the project down to the few files that can contain it, and the service confirms by reading them with the permissions of whoever searched.
+3. **Parsing.** Only those files are read (`grep::read_text`: UTF-8/UTF-16, binary and minified files skipped) and parsed with tree-sitter, in parallel. Definitions come from the `tags.scm` query shipped with each grammar (the same one GitHub code navigation uses). References are every whole-word occurrence that the syntax tree says is code, not a comment or a string. The tree also tells calls apart from other uses (`a::f()`, `obj.f()`, `new F()`) and finds the function that contains each one.
+4. **Impact.** `impact` repeats the reference search from the functions that contain each use. A method is only followed in files that also mention its class, which cuts most namesakes. The link is by name, without type resolution.
+
+Languages: Rust, TypeScript, TSX, JavaScript, Python, C#, Go and Java. Other text files (Markdown, JSON, YAML, TOML…) take part in `find_references` and `grep` as plain lines.
 
 ## Interface (`crates/gui`)
 

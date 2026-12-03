@@ -73,7 +73,8 @@
 
   <section id="agentes" class="agents">
     <h2>Feito para agentes de IA</h2>
-    <p>O BuscaUltra vem com um servidor MCP. Claude, Cursor, Codex, Gemini CLI e outros agentes acham arquivos pelo índice em milissegundos, em vez de varrer pastas. O instalador detecta seus agentes e faz a conexão para você.</p>
+    <p>O BuscaUltra vem com um servidor MCP com navegação de código. Claude, Cursor, Codex, Gemini CLI e outros agentes mapeiam um projeto, acham onde algo é definido, todos os lugares que o usam e o raio de impacto de uma mudança, em qualquer projeto do disco, sem indexar nada. O índice escolhe os poucos arquivos que importam e o tree-sitter analisa só esses. O instalador detecta seus agentes e faz a conexão para você.</p>
+    <p class="tools"><code>project_overview</code> <code>find_symbol</code> <code>find_references</code> <code>impact</code> <code>file_outline</code> <code>grep</code> <code>recent_changes</code> <code>search_files</code></p>
 <pre><code>{
   "mcpServers": {
     "buscaultra": {

@@ -8,7 +8,7 @@ Três executáveis:
 
 1. **`buscaultra-service.exe`**: serviço Windows (LocalSystem). Mantém o índice em memória e responde buscas.
 2. **`BuscaUltra.exe`**: aplicativo egui/eframe sem privilégios, 100% Rust (sem WebView). Interface, bandeja, atalho global e ações sobre arquivos.
-3. **`bu.exe`**: cliente de linha de comando. `bu mcp` executa um servidor MCP para agentes de IA.
+3. **`bu.exe`**: cliente de linha de comando. `bu mcp` executa um servidor MCP para agentes de IA, com busca de arquivos e navegação de código.
 
 Clientes e serviço conversam pelo named pipe `\\.\pipe\buscaultra` (JSON com prefixo de tamanho u32, ver `crates/core/src/protocol.rs`).
 
@@ -53,6 +53,17 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 4. `content:` é aplicado por último (só nos candidatos), lendo os arquivos personificando o cliente do pipe, então as permissões são as de quem buscou.
 5. `dupe:` agrupa por nome; depois ordena em paralelo (ordem natural para nomes).
 6. O serviço guarda o último resultado por conexão e devolve um identificador para as páginas seguintes. A interface refaz a busca se a conexão ou a geração do índice mudar. A CLI e a exportação informam a interrupção se o índice mudar durante a leitura das páginas.
+
+## Navegação de código (`crates/code`, `cli::tools`)
+
+As ferramentas de código do MCP rodam dentro do `bu.exe`, como o usuário que abriu o agente; o serviço e o protocolo IPC não mudam.
+
+1. **Projeto.** A pasta que o agente informa é resolvida até a raiz do repositório (a pasta com `.git`). Os `.gitignore` são achados pelo índice de nomes (sem varrer pastas) e casados com o crate `ignore` (do ripgrep), sem diferenciar maiúsculas, como no Windows. As pastas ignoradas mais altas viram exclusões `!"pasta\"` na própria consulta, então o serviço nunca devolve `target\` ou `node_modules\`. O projeto aberto é reaproveitado por 30 segundos, porque agentes fazem várias chamadas seguidas.
+2. **Candidatos.** Um nome vira `content:"nome"` numa busca comum: o índice de conteúdo (trigramas) reduz o projeto aos poucos arquivos que podem contê-lo, e o serviço confirma lendo-os com as permissões de quem buscou.
+3. **Análise.** Só esses arquivos são lidos (`grep::read_text`: UTF-8/UTF-16, binários e minificados ficam de fora) e analisados com tree-sitter, em paralelo. As definições vêm do `tags.scm` de cada gramática (o mesmo da navegação de código do GitHub). As referências são todas as ocorrências da palavra inteira que a árvore sintática diz serem código, e não comentário ou texto. A árvore também separa chamadas de outros usos (`a::f()`, `obj.f()`, `new F()`) e acha a função que contém cada uma.
+4. **Impacto.** O `impact` repete a busca de referências a partir das funções que contêm cada uso. Um método só é seguido em arquivos que também citam a classe dele, o que corta a maior parte dos homônimos. A ligação é por nome, sem resolver tipos.
+
+Linguagens: Rust, TypeScript, TSX, JavaScript, Python, C#, Go e Java. Os demais arquivos de texto (Markdown, JSON, YAML, TOML…) entram em `find_references` e `grep` como linhas simples.
 
 ## Interface (`crates/gui`)
 
