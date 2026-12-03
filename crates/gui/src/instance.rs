@@ -27,6 +27,10 @@ use crate::system::SysEvent;
 const MAX_MESSAGE: u64 = 64 * 1024;
 const QUERY_PREFIX: &str = "q:";
 const FOLDER_PREFIX: &str = "f:";
+/// Pede à instância atual que feche (a versão administrador vai assumir).
+const QUIT_MESSAGE: &str = "x:";
+/// Quanto a versão administrador espera a anterior fechar.
+const TAKE_OVER_TRIES: u32 = 100;
 
 /// O que a linha de comando pede ao abrir.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,8 +102,27 @@ pub fn claim(launch: Option<&Launch>) -> Result<Listener, ()> {
     Err(())
 }
 
+/// Fecha a instância que estiver rodando e assume o lugar dela
+/// (reabertura como administrador). `None` se ela não fechar a tempo.
+pub fn take_over() -> Option<Listener> {
+    let name = pipe_name();
+    let path = String::from_utf16_lossy(&name[..name.len() - 1]);
+    for _ in 0..TAKE_OVER_TRIES {
+        if let Some(h) = create(&name, true) {
+            return Some(Listener(h));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = f.write_all(QUIT_MESSAGE.as_bytes());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
 fn parse(message: &str) -> SysEvent {
-    if let Some(q) = message.strip_prefix(QUERY_PREFIX) {
+    if message == QUIT_MESSAGE {
+        SysEvent::Quit
+    } else if let Some(q) = message.strip_prefix(QUERY_PREFIX) {
         SysEvent::SetQuery(q.to_string())
     } else if let Some(f) = message.strip_prefix(FOLDER_PREFIX) {
         SysEvent::SetScope(f.to_string())
@@ -169,6 +192,7 @@ mod tests {
     fn messages_become_events() {
         assert_eq!(parse(""), SysEvent::Show);
         assert_eq!(parse(&Launch::Search("relatorio".into()).message()), SysEvent::SetQuery("relatorio".into()));
+        assert_eq!(parse(QUIT_MESSAGE), SysEvent::Quit);
         assert_eq!(parse(&Launch::Folder(r"C:\.".into()).message()), SysEvent::SetScope(r"C:\.".into()));
     }
 }

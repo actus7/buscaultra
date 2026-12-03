@@ -20,7 +20,7 @@ const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos e pastas dos dis
 e responde em milissegundos. Prefira search_files a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) \
 para localizar arquivos por nome, extensão, pasta, tamanho ou data.";
 
-const QUERY_HELP: &str = "Consulta na sintaxe do BuscaUltra (compatível com o Everything). Exemplos: \
+const QUERY_HELP: &str = "Consulta na sintaxe do BuscaUltra. Exemplos: \
 `relatorio final` (nome contém as duas palavras), `foto | imagem` (OU), `!temp` (NÃO), `*.pdf` ou `ext:pdf;docx` (extensão), \
 `\"nota fiscal\"` (texto exato), `C:\\Users\\ projeto` (texto com \\ casa com o caminho), `parent:C:\\Downloads` (só filhos diretos), \
 `path:backup` (procura no caminho também), `pasta:` / `arquivo:` (só pastas / só arquivos), `size:>100mb`, `size:1mb..10mb`, \

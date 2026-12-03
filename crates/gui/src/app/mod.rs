@@ -199,6 +199,9 @@ impl App {
         };
         app.worker.set_status_visible(app.visible);
         app.worker.request_status();
+        if let Some(tab) = start.settings_tab {
+            app.open_settings_at(tab);
+        }
         if start.hidden {
             // ponytail: o eframe sempre mostra a janela após o 1º quadro (pode piscar
             // por um instante); esconder aqui é o que ele permite.

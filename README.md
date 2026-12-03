@@ -1,10 +1,10 @@
 # BuscaUltra
 
-Busca instantânea de arquivos para Windows, no estilo do [Everything](https://www.voidtools.com/), com uma interface moderna.
+Busca instantânea de arquivos para Windows, com uma interface moderna.
 
 - **Instantâneo**: lê a MFT do NTFS diretamente — milhões de arquivos indexados em segundos.
 - **Sempre atualizado**: acompanha o USN Journal; arquivos criados, renomeados ou apagados aparecem/somem na hora.
-- **Sintaxe compatível com o Everything** (`*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `content:`, `dupe:`…) **mais apelidos em português** (`dm:hoje`, `pasta:`, `imagem:`, `dc:31/12/2023`…).
+- **Sintaxe de busca poderosa** (`*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `content:`, `dupe:`…) **mais apelidos em português** (`dm:hoje`, `pasta:`, `imagem:`, `dc:31/12/2023`…).
 - **Interface moderna**: cor de destaque do Windows, tema claro/escuro, seletor "Em:" para buscar só numa pasta (ou arrastar a pasta para a janela), busca por nome ou dentro dos arquivos, filtros rápidos por tipo/data/tamanho, painel de detalhes com miniatura do Windows e prévia de texto, favoritos e histórico, destaque do termo buscado.
 - **Indexação em segundo plano**: a busca funciona enquanto o índice é construído; o progresso aparece só na barra de status.
 - **Integração com o Windows**: arrastar para outros apps, copiar/recortar arquivos, lixeira, renomear, propriedades, "Abrir com", terminal na pasta, executar como administrador, menu "Buscar nesta pasta com BuscaUltra" no Explorer, atalho global (`Ctrl+Alt+Espaço`), bandeja e início com o Windows.
@@ -102,7 +102,7 @@ Execute `cargo test --workspace --locked` para testar o núcleo, o pipe e a CLI.
 - Para alterar a configuração do índice ou reindexar, saia do BuscaUltra pela bandeja e abra o aplicativo como administrador. Atualize aplicativo, CLI e serviço juntos ao instalar uma nova versão.
 - Ações sobre arquivos (abrir, excluir, renomear, copiar) são executadas pelo aplicativo com as permissões do usuário logado.
 - `content:` lê arquivos **personificando o usuário do pipe**, então ninguém lê conteúdo de arquivos aos quais não tem acesso.
-- Como no Everything, **nomes** de arquivos de todo o volume ficam visíveis para qualquer usuário local.
+- Como em todo indexador do NTFS, **nomes** de arquivos de todo o volume ficam visíveis para qualquer usuário local.
 
 ## Licença
 

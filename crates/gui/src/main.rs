@@ -33,12 +33,16 @@ pub struct Start {
     /// `--hidden` (inicialização com o Windows): só a bandeja.
     pub hidden: bool,
     pub listener: instance::Listener,
+    /// `--elevated <aba>`: reaberto como administrador para editar o índice.
+    pub settings_tab: Option<usize>,
 }
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let launch = instance::launch_from_args(&args);
-    let Ok(listener) = instance::claim(launch.as_ref()) else {
+    let settings_tab = args.iter().position(|a| a == "--elevated").map(|i| args.get(i + 1).and_then(|t| t.parse().ok()).unwrap_or(0));
+    let listener = if settings_tab.is_some() { instance::take_over().ok_or(()) } else { instance::claim(launch.as_ref()) };
+    let Ok(listener) = listener else {
         return Ok(());
     };
     let hidden = launch.is_none() && args.iter().any(|a| a == "--hidden");
@@ -61,6 +65,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BuscaUltra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener })?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab })?))),
     )
 }

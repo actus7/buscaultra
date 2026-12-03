@@ -212,7 +212,7 @@ fn filetime(ms: i64) -> u64 {
     ((i128::from(ms) + 11_644_473_600_000) * 10_000).clamp(0, i128::from(u64::MAX)) as u64
 }
 
-/// Exporta todos os resultados para CSV, TXT ou EFU (lista do Everything), pela extensão de `path`.
+/// Exporta todos os resultados para CSV, TXT ou EFU (lista de arquivos), pela extensão de `path`.
 /// Bloqueia: chame fora da thread da interface.
 pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
     // Conexão dedicada: a busca interativa tem seu próprio cache de páginas.

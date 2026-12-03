@@ -1,13 +1,12 @@
 //! # buscaultra-core
 //!
-//! Núcleo do BuscaUltra, um buscador de arquivos instantâneo para Windows no
-//! estilo do Everything:
+//! Núcleo do BuscaUltra, um buscador de arquivos instantâneo para Windows:
 //!
 //! - [`index`]: índice em memória (tabela plana por volume, nomes numa arena)
 //! - [`mft`]: leitura direta da MFT do NTFS
 //! - [`usn`]: atualização em tempo real via USN Journal
 //! - [`walker`]: varredura para volumes não-NTFS / pastas extras
-//! - [`query`]: linguagem de busca (compatível com o Everything)
+//! - [`query`]: linguagem de busca
 //! - [`search`]: execução paralela, ordenação, conteúdo e duplicados
 //! - [`protocol`]: IPC por named pipe entre serviço e clientes
 //! - [`agents`]: registro do servidor MCP nos agentes de IA

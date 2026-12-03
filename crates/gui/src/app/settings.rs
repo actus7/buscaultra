@@ -7,15 +7,17 @@ use std::time::{Duration, Instant};
 
 use buscaultra_core::agents::{self, AgentInfo};
 use buscaultra_core::config::ServiceConfig;
-use buscaultra_core::protocol::{Request, Response, VolumeState};
+use buscaultra_core::protocol::{Request, Response, VolumeState, VolumeStatus};
 use eframe::egui::{self, RichText};
 
 use super::App;
 use crate::actions::Outcome;
 use crate::prefs::{Density, Theme};
 use crate::service::Service;
-use crate::{autostart, format, theme};
+use crate::{autostart, format, shell, theme};
 
+/// Largura reservada ao controle à direita de cada linha.
+const CONTROL_W: f32 = 200.0;
 /// Espera depois da última mudança antes de enviar a configuração ao serviço.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 
@@ -99,7 +101,8 @@ fn group<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R
     r
 }
 
-fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
+/// Linha de cartão: título, dica opcional (desenhada por `hint`) e controle à direita.
+fn row(ui: &mut egui::Ui, title: &str, hint: Option<impl FnOnce(&mut egui::Ui)>, control: impl FnOnce(&mut egui::Ui)) {
     let p = theme::palette(ui.ctx());
     // Traço entre linhas do mesmo cartão (não antes da primeira).
     if ui.cursor().top() > ui.min_rect().top() + 1.0 {
@@ -107,67 +110,151 @@ fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut e
         ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, p.line));
     }
     // Medido fora: dentro do `vertical` a largura disponível já é zero.
-    let text_w = (ui.available_width() - 200.0).max(120.0);
+    let text_w = (ui.available_width() - CONTROL_W).max(120.0);
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(text_w);
-            ui.label(RichText::new(title).color(p.text));
-            if !hint.is_empty() {
-                ui.label(RichText::new(hint).small().color(p.text3));
+        let title = RichText::new(title).color(p.text);
+        match hint {
+            Some(hint) => {
+                ui.vertical(|ui| {
+                    ui.set_width(text_w);
+                    ui.label(title);
+                    hint(ui);
+                });
             }
-        });
+            // Direto na linha: fica centrado na altura do controle.
+            None => {
+                let used = ui.label(title).rect.width();
+                ui.add_space((text_w - used).max(0.0));
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
     ui.add_space(4.0);
+}
+
+fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
+    let p = theme::palette(ui.ctx());
+    let hint = (!hint.is_empty()).then_some(|ui: &mut egui::Ui| {
+        ui.label(RichText::new(hint).small().color(p.text3));
+    });
+    row(ui, title, hint, control);
+}
+
+/// Valor só de leitura à direita de uma linha.
+fn value(ui: &mut egui::Ui, title: &str, text: &str) {
+    let p = theme::palette(ui.ctx());
+    field(ui, title, "", |ui| {
+        ui.label(RichText::new(text).font(theme::data_font(12.5)).color(p.text2));
+    });
 }
 
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     crate::widgets::switch(ui, on).changed()
 }
 
-/// Lista editável (pastas extras, exclusões). Devolve se mudou.
-fn editable_list(ui: &mut egui::Ui, id: &str, items: &mut Vec<String>, input: &mut String, placeholder: &str) -> bool {
+/// Botão só com ícone, sem moldura até passar o mouse.
+fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
+    let p = theme::palette(ui.ctx());
+    let text = RichText::new(icon).font(theme::icon_font(12.0)).color(p.text2);
+    ui.add(egui::Button::new(text).frame_when_inactive(false).min_size(egui::vec2(26.0, 26.0))).on_hover_text(tip).clicked()
+}
+
+/// Lista editável dentro de um cartão (pastas extras, exclusões). Devolve se mudou.
+fn editable_list(ui: &mut egui::Ui, id: &str, items: &mut Vec<String>, input: &mut String, placeholder: &str, empty: &str) -> bool {
     let p = theme::palette(ui.ctx());
     let mut changed = false;
     if items.is_empty() {
-        ui.label(RichText::new("Nenhum item").color(p.text3));
+        ui.label(RichText::new(empty).color(p.text3));
+        ui.add_space(8.0);
     }
     let mut remove = None;
     for (i, it) in items.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(it).font(theme::data_font(12.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Remover").clicked() {
-                    remove = Some(i);
-                }
-            });
+        row(ui, it, None::<fn(&mut egui::Ui)>, |ui| {
+            if icon_button(ui, theme::icon::DELETE, "Remover") {
+                remove = Some(i);
+            }
         });
     }
     if let Some(i) = remove {
         items.remove(i);
         changed = true;
     }
+    if !items.is_empty() {
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 1.0, egui::Stroke::new(1.0, p.line));
+        ui.add_space(6.0);
+    }
+    let (mut add, mut enter) = (false, false);
     ui.horizontal(|ui| {
-        let resp = ui.add(egui::TextEdit::singleline(input).id_salt(id).hint_text(placeholder).desired_width(300.0));
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Procurar…").clicked() {
-            if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                *input = f.display().to_string();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add = ui.add_enabled(!input.trim().is_empty(), egui::Button::new("Adicionar")).clicked();
+            if ui.button("Procurar…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                    *input = f.display().to_string();
+                }
             }
-        }
-        if ui.button("Adicionar").clicked() || enter {
-            let t = input.trim().to_string();
-            if !t.is_empty() && !items.contains(&t) {
-                items.push(t);
-                changed = true;
-            }
-            input.clear();
-        }
+            let edit = egui::TextEdit::singleline(input).id_salt(id).hint_text(placeholder).desired_width(ui.available_width());
+            let resp = ui.add(edit);
+            enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
     });
+    ui.add_space(6.0);
+    let t = input.trim().to_string();
+    if (add || enter) && !t.is_empty() {
+        if !items.contains(&t) {
+            items.push(t);
+            changed = true;
+        }
+        input.clear();
+    }
     changed
 }
 
+/// Faixa das abas do índice para quem não é administrador. Devolve se pediu para desbloquear.
+fn locked_banner(ui: &mut egui::Ui) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut clicked = false;
+    egui::Frame::new().fill(p.accent_soft).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(theme::icon::LOCK).font(theme::icon_font(16.0)).color(p.accent));
+            ui.add_space(6.0);
+            let text_w = (ui.available_width() - CONTROL_W).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_width(text_w);
+                ui.label(RichText::new("Somente administradores alteram o índice").color(p.text));
+                ui.label(RichText::new("Ele é compartilhado por todos os usuários deste computador.").small().color(p.text2));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let button = egui::Button::new(RichText::new("Desbloquear…").color(p.on_accent)).fill(p.accent).min_size(egui::vec2(0.0, 28.0));
+                clicked = ui.add(button).on_hover_text("Reabre o BuscaUltra como administrador").clicked();
+            });
+        });
+    });
+    ui.add_space(12.0);
+    clicked
+}
+
+/// "NTFS · tempo real · 4.430.060 itens" sob o nome da unidade.
+fn volume_hint(v: Option<&VolumeStatus>) -> String {
+    let Some(v) = v else { return "Fora do índice".into() };
+    let method = if v.method == buscaultra_core::index::Method::Mft { "tempo real" } else { "varredura" };
+    let state = match v.state {
+        VolumeState::Ready => format!("{} itens", format::count(v.entries)),
+        VolumeState::Scanning => "indexando…".into(),
+        VolumeState::Error => format!("erro: {}", v.error.clone().unwrap_or_default()),
+    };
+    [v.filesystem.as_str(), method, state.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 impl App {
+    /// Abre direto numa aba (índice de `TABS`), ao voltar como administrador.
+    pub(super) fn open_settings_at(&mut self, tab: usize) {
+        self.open_settings();
+        if let (Some(s), Some((t, _))) = (self.settings.as_mut(), TABS.get(tab)) {
+            s.tab = *t;
+        }
+    }
+
     pub(super) fn open_settings(&mut self) {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -205,6 +292,7 @@ impl App {
     }
 
     pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
+        const CLOSE_SIZE: f32 = 28.0;
         let Some(mut s) = self.settings.take() else { return };
         if let Some(rx) = &s.loading {
             if let Ok(cfg) = rx.try_recv() {
@@ -232,9 +320,6 @@ impl App {
                             s.capturing_hotkey = false;
                         }
                     }
-                    ui.add_space(ui.available_height() - 34.0);
-                    let done = egui::Button::new(RichText::new("Concluir").color(p.on_accent)).fill(p.accent);
-                    close = ui.add(done).clicked();
                 });
                 ui.separator();
                 // `vertical`: senão o conteúdo herda o layout horizontal da linha.
@@ -249,6 +334,12 @@ impl App {
                     }
                 }));
             });
+            // Tudo é aplicado na hora: só falta fechar (✕, Esc ou clique fora).
+            let r = ui.min_rect();
+            let at = egui::Rect::from_min_size(egui::pos2(r.right() - CLOSE_SIZE, r.top()), egui::vec2(CLOSE_SIZE, CLOSE_SIZE));
+            let icon = RichText::new(theme::icon::CLEAR).font(theme::icon_font(11.0)).color(p.text2);
+            let button = egui::Button::new(icon).frame_when_inactive(false).corner_radius(6);
+            close = ui.put(at, button).on_hover_text("Fechar (Esc)").clicked();
         });
         let esc = !s.capturing_hotkey && modal.should_close();
         let due = s.save_at.is_some_and(|t| Instant::now() >= t);
@@ -398,16 +489,22 @@ impl App {
                 true
             }
             Some(None) => {
-                ui.label(RichText::new("O serviço de indexação não está disponível. Instale/inicie o serviço para alterar estas opções.").color(p.text2));
+                ui.label(RichText::new("O serviço de indexação não está disponível. Instale ou inicie o serviço para alterar estas opções.").color(p.text2));
                 true
             }
             Some(Some(_)) => false,
         }
     }
 
-    fn admin_hint(ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
-        ui.label(RichText::new("Para alterar o índice, saia do aplicativo pela bandeja e abra o BuscaUltra como administrador.").color(p.text2));
+    /// Reabre como administrador nesta aba (a instância nova fecha esta).
+    fn elevate(&mut self, tab: Tab) {
+        let i = TABS.iter().position(|(t, _)| *t == tab).unwrap_or(0);
+        let result = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| shell::run_elevated(&exe.to_string_lossy(), &format!("--elevated {i}")));
+        if result.is_err() {
+            self.toast_error("Permissão de administrador não concedida".to_string());
+        }
     }
 
     fn index_tab(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
@@ -421,41 +518,58 @@ impl App {
             ui.add(egui::Spinner::new());
             return;
         };
-        volume_grid(ui, &status);
-        ui.add_space(10.0);
-        if !status.can_manage_index {
-            Self::admin_hint(ui);
-            return;
+        let manage = status.can_manage_index;
+        if !manage && locked_banner(ui) {
+            self.elevate(Tab::Index);
         }
         if !status.elevated {
-            ui.label(RichText::new("O serviço está sem privilégio de administrador: usando varredura (mais lenta). Reinstale o serviço para usar a MFT.").color(p.warn));
+            ui.label(RichText::new("O serviço está sem privilégio de administrador e usa varredura (mais lenta). Reinstale o serviço para usar a MFT.").color(p.warn));
+            ui.add_space(8.0);
         }
         let Some(Some(cfg)) = &mut s.config else { return };
         let mut changed = false;
+        let mut rescan = false;
         let mut drives: Vec<String> =
             status.volumes.iter().map(|v| v.root.clone()).filter(|r| r.len() == 2 && r.ends_with(':')).chain(cfg.excluded_drives.iter().cloned()).collect();
         drives.sort();
         drives.dedup();
-        group(ui, "Unidades", |ui| {
-        for d in drives {
-            let mut on = !cfg.excluded_drives.contains(&d);
-            field(ui, &format!("Indexar {d}"), "", |ui| {
-                if switch(ui, &mut on) {
-                    if on { cfg.excluded_drives.retain(|x| x != &d) } else { cfg.excluded_drives.push(d.clone()) }
-                    changed = true;
+        ui.add_enabled_ui(manage, |ui| {
+            group(ui, "Unidades", |ui| {
+                for d in drives {
+                    let vol = status.volumes.iter().find(|v| v.root == d);
+                    let title = match vol.map(|v| v.label.as_str()).filter(|l| !l.is_empty()) {
+                        Some(label) => format!("{d}  {label}"),
+                        None => d.clone(),
+                    };
+                    let mut on = !cfg.excluded_drives.contains(&d);
+                    field(ui, &title, &volume_hint(vol), |ui| {
+                        if switch(ui, &mut on) {
+                            if on { cfg.excluded_drives.retain(|x| x != &d) } else { cfg.excluded_drives.push(d.clone()) }
+                            changed = true;
+                        }
+                    });
                 }
+                field(ui, "Unidades removíveis", "Pendrives e HDs externos", |ui| changed |= switch(ui, &mut cfg.include_removable));
+            });
+        });
+        if let Some(c) = &status.content {
+            group(ui, "Conteúdo dos arquivos", |ui| {
+                value(ui, "Arquivos indexados", &format::count(c.indexed as usize));
+                if c.pending > 0 {
+                    value(ui, "Na fila", &format::count(c.pending as usize));
+                }
+                value(ui, "Espaço em disco", &format::size(c.bytes_on_disk));
             });
         }
-        field(ui, "Unidades removíveis", "Pendrives e HDs externos", |ui| changed |= switch(ui, &mut cfg.include_removable));
-        });
-        ui.label(RichText::new("Pastas extras").font(theme::semibold(13.0)));
-        ui.label(RichText::new("Pastas de rede ou fora das unidades indexadas (ex.: \\\\nas\\fotos).").small().color(p.text3));
-        changed |= editable_list(ui, "pastas-extras", &mut cfg.folders, &mut s.new_folder, "\\\\servidor\\compartilhamento");
-        ui.add_space(10.0);
-        let mut rescan = false;
-        group(ui, "", |ui| {
-            field(ui, "Reindexar", "Normalmente não é necessário: o índice se atualiza sozinho.", |ui| {
-                rescan = ui.button("Reindexar tudo agora").clicked();
+        ui.add_enabled_ui(manage, |ui| {
+            group(ui, "Pastas extras", |ui| {
+                let empty = "Nenhuma. Use para pastas de rede ou fora das unidades (ex.: \\\\nas\\fotos).";
+                changed |= editable_list(ui, "pastas-extras", &mut cfg.folders, &mut s.new_folder, "\\\\servidor\\compartilhamento", empty);
+            });
+            group(ui, "Manutenção", |ui| {
+                field(ui, "Reindexar", "Normalmente não é necessário: o índice se atualiza sozinho.", |ui| {
+                    rescan = ui.button("Reindexar tudo").clicked();
+                });
             });
         });
         if changed {
@@ -481,19 +595,23 @@ impl App {
         if Self::service_missing(ui, s) {
             return;
         }
-        if !self.status.as_ref().is_some_and(|st| st.can_manage_index) {
-            Self::admin_hint(ui);
-            return;
+        let manage = self.status.as_ref().is_some_and(|st| st.can_manage_index);
+        if !manage && locked_banner(ui) {
+            self.elevate(Tab::Exclusions);
         }
         let Some(Some(cfg)) = &mut s.config else { return };
         let mut changed = false;
-        group(ui, "Atributos", |ui| {
-            field(ui, "Ocultar arquivos ocultos", "Atributo H", |ui| changed |= switch(ui, &mut cfg.exclude_hidden));
-            field(ui, "Ocultar arquivos de sistema", "Atributo S", |ui| changed |= switch(ui, &mut cfg.exclude_system));
+        ui.add_enabled_ui(manage, |ui| {
+            group(ui, "Atributos", |ui| {
+                field(ui, "Ocultar arquivos ocultos", "Atributo H", |ui| changed |= switch(ui, &mut cfg.exclude_hidden));
+                field(ui, "Ocultar arquivos de sistema", "Atributo S", |ui| changed |= switch(ui, &mut cfg.exclude_system));
+            });
+            group(ui, "Pastas ignoradas", |ui| {
+                ui.label(RichText::new("Tudo dentro delas some dos resultados. Aceita curingas: *\\node_modules, *\\.git, C:\\Windows\\WinSxS").small().color(p.text3));
+                ui.add_space(8.0);
+                changed |= editable_list(ui, "exclusoes", &mut cfg.exclude_paths, &mut s.new_exclude, "*\\node_modules", "Nenhuma pasta ignorada.");
+            });
         });
-        ui.label(RichText::new("Pastas ignoradas").font(theme::semibold(13.0)));
-        ui.label(RichText::new("Tudo dentro delas some dos resultados. Aceita curingas: *\\node_modules, *\\.git, C:\\Windows\\WinSxS").small().color(p.text3));
-        changed |= editable_list(ui, "exclusoes", &mut cfg.exclude_paths, &mut s.new_exclude, "*\\node_modules");
         if changed {
             s.save_at = Some(Instant::now() + SAVE_DELAY);
         }
@@ -503,37 +621,52 @@ impl App {
         let p = theme::palette(ui.ctx());
         ui.heading("Agentes de IA");
         ui.add_space(4.0);
-        ui.label(RichText::new("Conecta o BuscaUltra aos seus agentes de IA pelo protocolo MCP. Eles passam a achar arquivos pelo índice em milissegundos, em vez de varrer pastas. A configuração é global (vale para todos os projetos).").color(p.text2));
-        ui.add_space(8.0);
-        let detected: Vec<String> = s.agents.iter().filter(|a| a.detected && !a.installed).map(|a| a.id.clone()).collect();
-        let installed: Vec<String> = s.agents.iter().filter(|a| a.installed).map(|a| a.id.clone()).collect();
+        ui.label(RichText::new("Conecta o BuscaUltra aos seus agentes de IA pelo protocolo MCP: eles acham arquivos pelo índice em milissegundos, em vez de varrer pastas. Vale para todos os projetos.").color(p.text2));
+        ui.add_space(10.0);
+        let (found, missing): (Vec<&AgentInfo>, Vec<&AgentInfo>) = s.agents.iter().partition(|a| a.detected || a.installed);
+        let pending: Vec<String> = found.iter().filter(|a| !a.installed).map(|a| a.id.clone()).collect();
+        let installed: Vec<String> = found.iter().filter(|a| a.installed).map(|a| a.id.clone()).collect();
         let mut apply: Option<(Vec<String>, bool)> = None;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!detected.is_empty(), egui::Button::new(format!("Instalar em todos os detectados ({})", detected.len()))).clicked() {
-                apply = Some((detected.clone(), true));
+        group(ui, "Neste computador", |ui| {
+            if found.is_empty() {
+                ui.label(RichText::new("Nenhum agente encontrado.").color(p.text3));
+                ui.add_space(6.0);
             }
-            if ui.add_enabled(!installed.is_empty(), egui::Button::new("Remover de todos")).clicked() {
-                apply = Some((installed.clone(), false));
-            }
-        });
-        ui.add_space(8.0);
-        for a in &s.agents {
-            let hint = if a.detected { a.config_path.clone() } else { "Não encontrado neste computador".into() };
-            let mut on = a.installed;
-            field(ui, &a.name, &hint, |ui| {
-                if a.detected || a.installed {
+            for a in &found {
+                let mut on = a.installed;
+                let path = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(RichText::new(&a.config_path).small().color(p.text3)).truncate());
+                };
+                row(ui, &a.name, Some(path), |ui| {
                     if switch(ui, &mut on) {
                         apply = Some((vec![a.id.clone()], on));
                     }
-                } else {
-                    ui.label(RichText::new("—").color(p.text3));
+                });
+            }
+        });
+        if pending.len() > 1 || installed.len() > 1 {
+            ui.horizontal(|ui| {
+                if pending.len() > 1 && ui.button(format!("Ativar em todos ({})", pending.len())).clicked() {
+                    apply = Some((pending.clone(), true));
+                }
+                if installed.len() > 1 && ui.button("Desativar em todos").clicked() {
+                    apply = Some((installed.clone(), false));
                 }
             });
+            ui.add_space(10.0);
         }
-        ui.add_space(6.0);
-        ui.label(RichText::new("Outros agentes").font(theme::semibold(13.0)));
-        ui.label(RichText::new("Para agentes que não estão na lista, cole esta configuração no arquivo de servidores MCP dele (comando: bu.exe mcp).").small().color(p.text3));
-        if ui.button("Copiar configuração JSON").clicked() {
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|a| a.name.as_str()).collect();
+            ui.label(RichText::new(format!("Não encontrados: {}", names.join(", "))).small().color(p.text3));
+            ui.add_space(10.0);
+        }
+        let mut copy = false;
+        group(ui, "Outros agentes", |ui| {
+            field(ui, "Configuração manual", "Cole no arquivo de servidores MCP do agente (comando: bu.exe mcp).", |ui| {
+                copy = ui.button(format!("{}  Copiar JSON", theme::icon::COPY)).clicked();
+            });
+        });
+        if copy {
             match bu_exe() {
                 Ok(exe) => {
                     ui.ctx().copy_text(agents::snippet(&exe));
@@ -562,7 +695,7 @@ impl App {
             })
             .collect();
         if failures.len() < ids.len() {
-            self.toast(if enabled { "MCP instalado. Reinicie o agente para ele aparecer." } else { "MCP removido" });
+            self.toast(if enabled { "MCP ativado. Reinicie o agente para ele aparecer." } else { "MCP desativado" });
         }
         for f in failures {
             self.toast_error(f);
@@ -573,16 +706,25 @@ impl App {
     fn about_tab(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         ui.heading("Sobre");
-        ui.add_space(10.0);
-        ui.add(egui::Image::new(&self.logo).max_width(72.0));
-        let version = self.status.as_ref().map(|s| format!(" v{}", s.version)).unwrap_or_else(|| format!(" v{}", env!("CARGO_PKG_VERSION")));
-        ui.label(RichText::new(format!("BuscaUltra{version}")).font(theme::semibold(16.0)));
-        ui.label(RichText::new("Busca instantânea de arquivos para Windows. Lê a MFT do NTFS e acompanha o USN Journal em tempo real, como o Everything — com uma interface moderna.").color(p.text2));
-        if let Some(s) = &self.status {
-            let indexed = format!("{} itens indexados em {} local(is).", format::count(s.total), s.volumes.len());
-            ui.label(RichText::new(indexed).color(p.text2));
-        }
-        ui.label(RichText::new("Linha de comando: bu.exe <consulta>  (veja bu --help)").color(p.text3));
+        ui.add_space(8.0);
+        let version = self.status.as_ref().map_or(env!("CARGO_PKG_VERSION").to_string(), |s| s.version.clone());
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Image::new(&self.logo).max_width(80.0));
+            ui.add_space(8.0);
+            ui.label(RichText::new("BuscaUltra").font(theme::semibold(18.0)).color(p.text));
+            ui.label(RichText::new(format!("Versão {version}")).color(p.text3));
+            ui.add_space(6.0);
+            ui.label(RichText::new("Busca instantânea de arquivos para Windows, em tempo real.").color(p.text2));
+        });
+        ui.add_space(16.0);
+        group(ui, "", |ui| {
+            if let Some(s) = &self.status {
+                value(ui, "Itens indexados", &format::count(s.total));
+                value(ui, "Unidades e pastas", &format::count(s.volumes.len()));
+            }
+            value(ui, "Linha de comando", "bu.exe <consulta>");
+            value(ui, "Agentes de IA", "bu.exe mcp");
+        });
     }
 }
 

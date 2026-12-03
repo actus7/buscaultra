@@ -39,6 +39,8 @@ pub mod icon {
     pub const CHECK: &str = "\u{E73E}";
     pub const ERROR: &str = "\u{E783}";
     pub const COPY: &str = "\u{E8C8}";
+    pub const LOCK: &str = "\u{E72E}";
+    pub const DELETE: &str = "\u{E74D}";
 }
 
 #[derive(Clone, Copy)]
@@ -247,10 +249,14 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 // ------------------------------------------------------------ estilo
 
+const DISABLED_ALPHA: f32 = 0.65;
+
 fn visuals(p: &Palette, dark: bool) -> egui::Visuals {
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let radius = CornerRadius::same(8);
     v.panel_fill = p.bg;
+    // Desabilitado continua legível (as abas do índice sem administrador).
+    v.disabled_alpha = DISABLED_ALPHA;
     v.window_fill = p.surface;
     v.extreme_bg_color = p.surface; // caixas de texto
     v.faint_bg_color = p.bg2;

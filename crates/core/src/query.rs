@@ -1,4 +1,4 @@
-//! Linguagem de busca (compatível com a sintaxe do Everything 1.4, com apelidos em português).
+//! Linguagem de busca (com apelidos em português).
 //!
 //! Resumo:
 //! - espaço = E, `|` ou `OR` = OU, `!` ou `NOT` = NÃO, `< >` = agrupamento, `"..."` = texto literal
@@ -334,7 +334,7 @@ fn word_to_node(word: &str, quoted: bool, opts: &SearchOptions) -> Result<Option
                 "file" | "files" | "arquivo" | "arquivos" => m.folder = Some(false),
                 "folder" | "folders" | "pasta" | "pastas" => m.folder = Some(true),
                 _ => {
-                    // Nome desconhecido (ex.: `http://x`) vira texto literal, como no Everything.
+                    // Nome desconhecido (ex.: `http://x`) vira texto literal.
                     if let Some(f) = function_leaf(&name, value, &m)? {
                         func = Some(f);
                         rest = "";
@@ -412,7 +412,7 @@ fn function_leaf(name: &str, value: &str, m: &Mods) -> Result<Option<Leaf>, Pars
     Ok(Some(leaf))
 }
 
-/// Extensões dos filtros rápidos (iguais aos do Everything + algumas modernas).
+/// Extensões dos filtros rápidos (incluindo formatos modernos).
 pub fn macro_exts(name: &str) -> Option<&'static str> {
     Some(match name {
         "audio" | "musica" => "aac;ac3;aif;aifc;aiff;amr;ape;au;cda;dts;fla;flac;it;m1a;m2a;m3u;m4a;mid;midi;mka;mod;mp2;mp3;mpa;ogg;opus;ra;rmi;spc;snd;umx;voc;wav;wma;wv;xm",
@@ -476,7 +476,7 @@ fn parse_num(v: &str) -> Option<(u64, u64)> {
     Some((n, n))
 }
 
-/// Tamanhos: `123`, `10kb`, `1.5mb`, `2g`, e palavras do Everything (`empty`, `tiny`, ...).
+/// Tamanhos: `123`, `10kb`, `1.5mb`, `2g`, e palavras (`empty`, `tiny`, ...).
 pub fn parse_size(v: &str) -> Option<(u64, u64)> {
     const K: u64 = 1024;
     let v = v.to_ascii_lowercase();

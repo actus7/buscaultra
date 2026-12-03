@@ -55,7 +55,7 @@ Use `content:` e `dupe:` como filtros combinados com E, fora de alternativas ou 
 
 Dentro de um termo entre aspas, digite duas aspas para procurar uma aspa literal. Por exemplo, `content:"chave = ""valor"""` procura `chave = "valor"`.
 
-Tamanhos aceitam `b`, `kb`, `mb`, `gb`, `tb` (base 1024) e decimais (`1,5gb`). Palavras de tamanho do Everything: `empty`, `tiny` (≤10 KB), `small` (≤100 KB), `medium` (≤1 MB), `large` (≤16 MB), `huge` (≤128 MB), `gigantic`.
+Tamanhos aceitam `b`, `kb`, `mb`, `gb`, `tb` (base 1024) e decimais (`1,5gb`). Palavras de tamanho: `empty`, `tiny` (≤10 KB), `small` (≤100 KB), `medium` (≤1 MB), `large` (≤16 MB), `huge` (≤128 MB), `gigantic`.
 
 ## Tipos (macros)
 

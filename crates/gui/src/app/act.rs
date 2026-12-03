@@ -132,7 +132,7 @@ impl App {
         let Some(path) = rfd::FileDialog::new()
             .set_file_name("resultados.csv")
             .add_filter("CSV", &["csv"])
-            .add_filter("Lista do Everything (EFU)", &["efu"])
+            .add_filter("Lista de arquivos (EFU)", &["efu"])
             .add_filter("Texto (um caminho por linha)", &["txt"])
             .save_file()
         else {

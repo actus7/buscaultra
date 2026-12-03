@@ -1,6 +1,6 @@
 [package]
 name = "bu"
-description = "BuscaUltra na linha de comando (equivalente ao es.exe do Everything)."
+description = "BuscaUltra na linha de comando."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
