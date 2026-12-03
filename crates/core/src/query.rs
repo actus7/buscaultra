@@ -420,7 +420,7 @@ pub fn macro_exts(name: &str) -> Option<&'static str> {
         "doc" | "documento" | "documentos" => "c;chm;cpp;cs;csv;cxx;doc;docm;docx;dot;dotm;dotx;epub;go;h;hpp;htm;html;hxx;ini;java;js;json;log;lua;md;mht;mhtml;odp;ods;odt;pdf;php;potm;potx;ppam;pps;ppsm;ppsx;ppt;pptm;pptx;py;rb;rs;rtf;sql;toml;ts;tsx;txt;vsd;vsdx;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml;yaml;yml",
         "exe" | "executavel" | "executaveis" | "programa" => "appx;appxbundle;bat;cmd;com;exe;msi;msix;msixbundle;msp;msu;ps1;scr;vbs",
         "pic" | "imagem" | "imagens" | "foto" => "ani;avif;bmp;cr2;cr3;dng;gif;heic;heif;ico;jfif;jpe;jpeg;jpg;nef;pcx;png;psd;raw;svg;tga;tif;tiff;webp;wmf",
-        "video" | "videos" => "3g2;3gp;3gp2;3gpp;amv;asf;avi;bik;divx;drc;dv;evo;f4v;flv;h264;hevc;ifo;m1v;m2p;m2t;m2ts;m2v;m4v;mkv;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpv2;mts;mxf;ogm;ogv;qt;rm;rmvb;swf;ts;vob;webm;wmv",
+        "video" | "videos" => "3g2;3gp;3gp2;3gpp;amv;asf;avi;bik;divx;drc;dv;evo;f4v;flv;h264;hevc;ifo;m1v;m2p;m2t;m2ts;m2v;m4v;mkv;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpv2;mts;mxf;ogm;ogv;qt;rm;rmvb;swf;vob;webm;wmv",
         _ => return None,
     })
 }
@@ -642,6 +642,14 @@ pub fn highlights(node: &Option<Node>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ts_is_typescript_not_video() {
+        let has = |m: &str, ext: &str| macro_exts(m).is_some_and(|l| l.split(';').any(|e| e == ext));
+        assert!(has("doc", "ts"));
+        assert!(!has("video", "ts"));
+        assert!(has("video", "m2ts") && has("video", "mts"));
+    }
 
     fn p(q: &str) -> Option<Node> {
         parse(q, &SearchOptions::default()).unwrap()
