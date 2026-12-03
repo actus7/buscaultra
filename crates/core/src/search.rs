@@ -341,11 +341,12 @@ pub fn execute_with_filter(
     let t0 = Instant::now();
     let main = query::parse(query, opts)?;
     let filters = filter.map(|filter| query::parse(filter, &SearchOptions::default())).transpose()?.flatten();
+    // Só o que foi digitado é destacado: o escopo ("Em:") marcaria todas as linhas.
+    let highlights = query::highlights(&main);
     let node = match (main, filters) {
         (Some(main), Some(filters)) => Some(Node::And(vec![main, filters])),
         (main, filters) => main.or(filters),
     };
-    let highlights = query::highlights(&node);
     let mut needs = Needs::default();
     let matcher = match &node {
         Some(n) => compile(n, &mut needs, true)?,
@@ -790,6 +791,16 @@ mod tests {
             SortField::Name, false, &content_filter_plain).unwrap();
         assert_eq!(rows(&i, &result.ids)[0].name, "Relatório Final.PDF");
         assert_eq!(result.ids.len(), 1);
+    }
+
+    #[test]
+    fn folder_filter_is_not_highlighted() {
+        let i = idx();
+        let result = execute_with_filter(&i, "musica", Some(r#""C:\Users\Ana\""#), &SearchOptions::default(),
+            SortField::Name, false, &content_filter_plain).unwrap();
+        assert_eq!(result.ids.len(), 2);
+        assert!(result.highlights.iter().all(|h| !h.contains("ana")), "{:?}", result.highlights);
+        assert!(result.highlights.iter().any(|h| h == "musica"), "{:?}", result.highlights);
     }
 
     #[test]
