@@ -47,6 +47,7 @@ A busca do Windows varre pastas e depende de um índice que nunca está completo
 | 🔎 **Dentro dos arquivos** | Modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia. |
 | 🧭 **Sintaxe poderosa** | `*.pdf`, `size:>1gb`, `dm:hoje`, `ext:`, `regex:`, `dupe:`… com apelidos em português. |
 | 🤖 **Feito para agentes de IA** | Servidor MCP com navegação de código: definições, referências, raio de impacto e grep com linhas, em qualquer projeto do disco, sem indexar nada. |
+| 🗺️ **Veja o que ocupa o disco** | Modo Espaço: treemap com relevo de qualquer unidade, na hora e ao vivo, direto do índice. Sem varredura. |
 | 🦀 **100% Rust** | Serviço, interface, linha de comando e servidor MCP: tudo em Rust. Sem navegador embutido, sem runtime. |
 | 🚀 **Atualiza sozinho** | Avisa quando sai versão nova: um clique em **Atualizar** e pronto. |
 
@@ -68,6 +69,20 @@ A busca do Windows varre pastas e depende de um índice que nunca está completo
 </p>
 
 No modo **Conteúdo** (`Alt+T`), o BuscaUltra procura o texto dentro dos arquivos. Um índice de conteúdo construído em segundo plano acelera a busca, e o que ainda não foi indexado é lido na hora, em paralelo, com as permissões de quem está buscando.
+
+### Veja o que ocupa o disco
+
+<p align="center">
+  <img src="docs/assets/space.png" alt="Modo Espaço: treemap com relevo de uma unidade, com as pastas por tamanho à esquerda e os totais por tipo embaixo" width="88%">
+</p>
+
+O modo **Espaço** mostra qualquer unidade como um treemap: cada arquivo é um bloco do tamanho que ocupa, com a cor do tipo e um relevo 3D "almofadado" que faz as pastas aparecerem como saliências dentro de saliências.
+
+- Abre em fração de segundo, sem varredura: os totais das pastas vêm do índice que já está na memória.
+- Atualiza sozinho enquanto arquivos são criados ou apagados (USN Journal).
+- Árvore de pastas por tamanho, totais por tipo (vídeos, imagens, compactados, sistema…) e capacidade da unidade.
+- Duplo clique numa pasta entra nela; as migalhas e o Backspace voltam. Digitar na busca destaca no mapa os arquivos e pastas que casam.
+- Botão direito com as ações de sempre: abrir, mostrar na pasta, copiar caminho, Lixeira.
 
 ### Tema claro e escuro, do jeito do Windows
 

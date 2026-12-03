@@ -23,6 +23,8 @@ pub struct Toast {
 
 pub enum Dialog {
     Confirm { title: String, text: String, ok: String, danger: bool, action: Action, indices: Vec<usize> },
+    /// Como `Confirm`, sobre itens fora da lista (modo Espaço).
+    ConfirmRows { title: String, text: String, ok: String, danger: bool, action: Action, rows: Vec<buscaultra_core::search::Row> },
     /// `stem` = caracteres selecionados ao abrir (nome sem extensão).
     Rename { index: usize, original: String, name: String, stem: usize, fresh: bool },
     SaveFavorite { name: String, fresh: bool },
@@ -103,7 +105,7 @@ impl App {
             ui.set_width(DIALOG_W);
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             match &mut dialog {
-                Dialog::Confirm { title, text, ok, danger, .. } => {
+                Dialog::Confirm { title, text, ok, danger, .. } | Dialog::ConfirmRows { title, text, ok, danger, .. } => {
                     ui.horizontal(|ui| {
                         if *danger {
                             ui.label(RichText::new(theme::icon::WARN).font(theme::icon_font(16.0)).color(p.danger));
@@ -152,6 +154,7 @@ impl App {
     fn confirm(&mut self, dialog: Dialog) {
         match dialog {
             Dialog::Confirm { action, indices, .. } => self.run_action(action, indices),
+            Dialog::ConfirmRows { action, rows, .. } => self.run_rows(action, rows),
             Dialog::Rename { index, original, name, .. } => {
                 let name = name.trim().to_string();
                 if !name.is_empty() && name != original {

@@ -65,6 +65,13 @@ As ferramentas de código do MCP rodam dentro do `bu.exe`, como o usuário que a
 
 Linguagens: Rust, TypeScript, TSX, JavaScript, Python, C#, Go e Java. Os demais arquivos de texto (Markdown, JSON, YAML, TOML…) entram em `find_references` e `grep` como linhas simples.
 
+## Espaço em disco (`core::space`, `service::space`, `gui::treemap`)
+
+1. **Totais.** O índice só guarda o pai de cada entrada. O `Sizes::build` calcula a profundidade de cada entrada (com memo), percorre as entradas da mais funda para a mais rasa somando cada uma no pai e monta os filhos de cada pasta num vetor CSR ordenado por tamanho (uma ordenação paralela de pares `(pai, tamanho)`). A categoria de cada arquivo (vídeo, imagem, compactado, sistema…) é calculada uma vez, em paralelo. Cerca de 0,4 s para 6,8 milhões de entradas; o resultado fica em cache por volume, é refeito no máximo a cada 2 s enquanto o índice muda e é descartado depois de 5 minutos sem uso.
+2. **Pedido.** O `Request::Space { path, budget }` responde com a árvore abaixo de uma pasta, expandindo sempre a maior pasta ainda fechada (fila de prioridade) até `budget` nós (20 mil). O que não cabe vira um nó "N itens menores". Os totais exatos por categoria vêm junto.
+3. **Treemap.** A interface distribui a árvore com o algoritmo *squarified* (Bruls, Huizing e van Wijk) e aplica o relevo de *cushion treemaps* (van Wijk e van de Wetering): cada nível soma uma parábola em x e em y, e cada pixel é iluminado por uma luz oblíqua. A imagem é calculada na CPU só quando os dados ou o tamanho mudam e exibida como textura; rótulos, destaque do mouse e seleção são desenhados por cima.
+4. **Ao vivo.** No modo Espaço, quando a consulta de status traz uma `generation` nova, a interface pede de novo (no máximo a cada 2 s), mantendo a pasta, a seleção e a árvore aberta.
+
 ## Interface (`crates/gui`)
 
 egui/eframe (OpenGL, backend `glow`), chamando o serviço e o shell diretamente, sem ponte de IPC.

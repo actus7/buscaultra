@@ -8,6 +8,7 @@ mod menu;
 mod preview;
 mod scope;
 mod settings;
+mod space;
 mod status;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -73,6 +74,7 @@ pub struct App {
     search_at: Option<Instant>,
     index_retries: u8,
     preview: preview::Preview,
+    space: space::SpaceView,
     open_help: bool,
     settings: Option<settings::Settings>,
     logo: egui::TextureHandle,
@@ -180,6 +182,7 @@ impl App {
             search_at: None,
             index_retries: 0,
             preview: preview::Preview::new(ctx),
+            space: space::SpaceView::default(),
             open_help: false,
             settings: None,
             logo: ctx.load_texture(
@@ -290,6 +293,13 @@ impl App {
     /// `keep` = atualização (mesma busca, preserva seleção e rolagem).
     fn search(&mut self, keep: bool) {
         self.search_at = None;
+        // No modo Espaço o texto só destaca itens no mapa; F5 e mudanças atualizam o mapa.
+        if self.space_mode() {
+            if keep {
+                self.space_refresh();
+            }
+            return;
+        }
         if !keep {
             self.seq += 1;
             self.search_error = None;
@@ -377,7 +387,9 @@ impl App {
                 let was_down = matches!(self.empty, Empty::ServiceDown);
                 let min_gap = REFRESH_MIN.max(Duration::from_secs_f64(self.last_elapsed_ms * 6.0 / 1000.0));
                 let changed = s.generation != self.last_generation;
+                let generation = s.generation;
                 self.status = Some(s);
+                self.space_live(generation);
                 if was_down {
                     self.search(false);
                 } else if changed
@@ -720,6 +732,7 @@ impl eframe::App for App {
                     }
                 }
                 Reply::Status(result) => self.on_status(result),
+                Reply::Space { seq, result } => self.on_space(seq, result),
             }
         }
         while let Ok(outcome) = self.outcomes.try_recv() {
@@ -773,12 +786,23 @@ impl App {
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 }))
             .show(ui, |ui| {
                 self.top_bar(ui);
-                ui.add_space(6.0);
-                self.filter_bar(ui);
+                if !self.space_mode() {
+                    ui.add_space(6.0);
+                    self.filter_bar(ui);
+                }
             });
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(12, 5)))
             .show(ui, |ui| self.status_bar(ui));
+        if self.space_mode() {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(12, 8)))
+                .show(ui, |ui| self.space_view(ui));
+            self.show_dialog(&ctx);
+            self.show_settings(&ctx);
+            self.show_toasts(&ctx);
+            return;
+        }
         if self.prefs.show_preview {
             self.update_preview(&ctx);
             let panel = egui::Panel::right("previa")

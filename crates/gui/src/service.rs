@@ -12,7 +12,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, StatusResponse, MAX_ROWS};
+use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, SpaceResponse, SPACE_BUDGET, StatusResponse, MAX_ROWS};
 pub use buscaultra_core::protocol::SEARCH_CANCELLED;
 use eframe::egui;
 
@@ -70,12 +70,15 @@ pub enum Job {
     /// `seq` identifica a busca; `keep` = atualização que preserva a seleção.
     Search { seq: u64, keep: bool, params: SearchParams },
     Page { epoch: u64, page: usize, params: SearchParams },
+    /// Árvore de espaço de uma unidade ou pasta (modo Espaço).
+    Space { seq: u64, path: String },
 }
 
 pub enum Reply {
     Search { seq: u64, keep: bool, params: SearchParams, result: Result<SearchResponse, String> },
     Page { epoch: u64, page: usize, result: Result<SearchResponse, String> },
     Status(Result<StatusResponse, String>),
+    Space { seq: u64, result: Result<SpaceResponse, String> },
 }
 
 pub struct Worker {
@@ -179,6 +182,8 @@ impl Worker {
 struct Plan {
     search: Option<(u64, bool, SearchParams)>,
     pages: Vec<(u64, usize, SearchParams)>,
+    /// Só o último pedido de espaço vale.
+    space: Option<(u64, String)>,
 }
 
 /// Só a última busca vale (as anteriores ficaram obsoletas); páginas apenas se
@@ -193,6 +198,7 @@ fn plan(batch: Vec<Job>) -> Plan {
                 plan.search = Some((seq, keep, params));
             }
             Job::Page { epoch, page, params } => plan.pages.push((epoch, page, params)),
+            Job::Space { seq, path } => plan.space = Some((seq, path)),
         }
     }
     if plan.search.is_some() {
@@ -218,6 +224,14 @@ fn run_batch(svc: &mut Service, batch: Vec<Job>, cancel_key: u64, busy: &AtomicB
     }
     for (epoch, page, params) in plan.pages {
         out.push(Reply::Page { epoch, page, result: svc.search(params) });
+    }
+    if let Some((seq, path)) = plan.space {
+        let result = match svc.call(Request::Space { path, budget: SPACE_BUDGET }) {
+            Ok(Response::Space(s)) => Ok(s),
+            Ok(_) => Err("resposta inesperada".into()),
+            Err(e) => Err(e),
+        };
+        out.push(Reply::Space { seq, result });
     }
     out
 }

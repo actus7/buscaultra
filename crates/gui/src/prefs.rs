@@ -63,6 +63,10 @@ pub struct Prefs {
     pub show_preview: bool,
     /// Busca o texto digitado dentro dos arquivos (`content:`).
     pub search_content: bool,
+    /// Modo Espaço (mapa de uso de disco) no lugar da lista.
+    pub space_mode: bool,
+    /// Última unidade vista no modo Espaço.
+    pub space_root: Option<String>,
     pub preview_width: f32,
     pub show_created: bool,
     pub options: SearchOptions,
@@ -92,6 +96,8 @@ impl Default for Prefs {
             esc_hides: true,
             show_preview: true,
             search_content: false,
+            space_mode: false,
+            space_root: None,
             preview_width: 300.0,
             show_created: false,
             options: SearchOptions::default(),

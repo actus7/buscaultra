@@ -50,6 +50,28 @@ fn default_count() -> usize {
     100
 }
 
+/// Itens por resposta de espaço (o treemap agrupa o resto).
+pub const SPACE_BUDGET: usize = 20_000;
+pub const MAX_SPACE_BUDGET: usize = 100_000;
+
+fn default_space_budget() -> usize {
+    SPACE_BUDGET
+}
+
+/// Árvore de espaço a partir de uma pasta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceResponse {
+    /// Caminho completo da pasta em foco.
+    pub path: String,
+    pub root: crate::space::SpaceNode,
+    pub categories: Vec<crate::space::CategoryTotal>,
+    /// Tamanho e espaço livre da unidade (0 se desconhecido).
+    pub capacity: u64,
+    pub free: u64,
+    pub generation: u64,
+    pub elapsed_ms: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
@@ -57,6 +79,12 @@ pub enum Request {
     /// Interrompe a busca de conteúdo em andamento com esta `cancel_key`.
     Cancel { key: u64 },
     Status,
+    /// Uso de espaço a partir de uma unidade (`C:`) ou pasta, com no máximo `budget` itens.
+    Space {
+        path: String,
+        #[serde(default = "default_space_budget")]
+        budget: usize,
+    },
     GetConfig,
     SetConfig { config: ServiceConfig },
     Rescan,
@@ -123,6 +151,7 @@ pub struct ContentStatus {
 pub enum Response {
     Search(SearchResponse),
     Status(StatusResponse),
+    Space(SpaceResponse),
     Config { config: ServiceConfig },
     Ok,
     Error { message: String },

@@ -440,8 +440,9 @@ pub fn execute_with_filter(
     Ok(Outcome { ids, highlights, generation, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
+/// O item fica de fora pelas exclusões (ocultos, sistema, pastas excluídas)?
 #[inline]
-fn hidden(i: u32, e: &Entry, f: &Filters, dirs: Option<&DirCache>) -> bool {
+pub fn hidden(i: u32, e: &Entry, f: &Filters, dirs: Option<&DirCache>) -> bool {
     (f.exclude_hidden && e.attrs & ATTR_HIDDEN != 0)
         || (f.exclude_system && e.attrs & ATTR_SYSTEM != 0)
         || dirs.is_some_and(|d| d.excluded(if e.is_dir() { i } else { e.parent }))

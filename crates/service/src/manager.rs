@@ -86,6 +86,7 @@ impl Manager {
         std::thread::spawn(move || name_order_loop(&index));
         loop {
             self.refresh();
+            crate::space::evict_idle();
             std::thread::sleep(Duration::from_secs(4));
         }
     }

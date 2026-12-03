@@ -23,6 +23,7 @@ mod service;
 mod shell;
 mod system;
 mod theme;
+mod treemap;
 mod update;
 mod widgets;
 

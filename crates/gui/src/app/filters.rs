@@ -136,11 +136,20 @@ fn menu_pill(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) ->
 impl App {
     /// `[ Nome | Conteúdo ]` ao lado da caixa de busca (Alt+T alterna).
     pub(super) fn mode_switch(&mut self, ui: &mut egui::Ui, height: f32) {
-        let mut mode = usize::from(self.prefs.search_content);
-        let resp = segmented(ui, &mut mode, &["Nome", "Conteúdo"], height)
-            .on_hover_text("Buscar pelo nome ou pelo texto dentro dos arquivos (Alt+T)");
+        let mut mode = if self.prefs.space_mode { 2 } else { usize::from(self.prefs.search_content) };
+        let resp = segmented(ui, &mut mode, &["Nome", "Conteúdo", "Espaço"], height)
+            .on_hover_text("Buscar pelo nome, pelo texto dentro dos arquivos (Alt+T) ou ver o que ocupa espaço no disco");
         if resp.changed() {
-            self.toggle_content_mode();
+            if mode == 2 {
+                self.set_space_mode(true);
+            } else {
+                self.prefs.space_mode = false;
+                if self.prefs.search_content != (mode == 1) {
+                    self.toggle_content_mode();
+                } else {
+                    self.set_space_mode(false);
+                }
+            }
         }
     }
 
@@ -214,6 +223,7 @@ impl App {
     }
 
     pub(super) fn toggle_content_mode(&mut self) {
+        self.prefs.space_mode = false;
         self.prefs.search_content = !self.prefs.search_content;
         self.save_prefs();
         self.focus_search = true;

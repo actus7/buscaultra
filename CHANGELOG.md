@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-03
+
+### Added
+- **Space mode** (`Nome | Conteúdo | Espaço`): any drive or folder as a shaded treemap, sized by file size and colored by type, with a 3D cushion relief.
+  - Opens with no scan: folder totals come from the in-memory index (about 0.4 s for 6.8 million items, then cached).
+  - Updates live while files change, at most every 2 seconds.
+  - Folder tree sorted by size, totals by type, drive capacity, breadcrumb and Back (Backspace).
+  - Double-click a folder to zoom in; typing in the search box highlights matching files and folders on the map.
+  - Right-click actions: open, show in folder, copy, copy path, Recycle Bin, delete.
+- Service request `Space` with the tree below a folder (largest items first, within a node budget) and totals by category.
+
 ## [1.2.0] - 2026-12-03
 
 Code navigation for AI agents.
@@ -60,6 +71,7 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/actus7/buscaultra/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/actus7/buscaultra/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/actus7/buscaultra/releases/tag/v1.1.0

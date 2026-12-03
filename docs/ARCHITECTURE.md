@@ -65,6 +65,13 @@ The MCP tools for code run inside `bu.exe`, as the user who started the agent; t
 
 Languages: Rust, TypeScript, TSX, JavaScript, Python, C#, Go and Java. Other text files (Markdown, JSON, YAML, TOML…) take part in `find_references` and `grep` as plain lines.
 
+## Disk space (`core::space`, `service::space`, `gui::treemap`)
+
+1. **Totals.** The index only stores each entry's parent. `Sizes::build` computes each entry's depth (memoized), walks the entries from the deepest to the shallowest adding each one to its parent, and builds every folder's children as a CSR array sorted by size (one parallel sort of `(parent, size)` pairs). The category of each file (video, image, archive, system…) is computed once, in parallel. Around 0.4 s for 6.8 million entries; the result is cached per volume, rebuilt at most every 2 s while the index changes, and dropped after 5 minutes without use.
+2. **Request.** `Request::Space { path, budget }` answers with the tree below a folder, always expanding the largest folder still closed (priority queue) until `budget` nodes (20,000). What does not fit becomes an "N smaller items" node. Exact totals by category come with it.
+3. **Treemap.** The GUI lays the tree out with the *squarified* algorithm (Bruls, Huizing and van Wijk) and shades it as a *cushion treemap* (van Wijk and van de Wetering): each level adds a parabola in x and y, and each pixel is lit by an oblique light. The image is computed on the CPU only when the data or the size changes and shown as a texture; labels, hover and selection are drawn on top.
+4. **Live.** In Space mode, when the status poll brings a new `generation`, the GUI asks again (at most every 2 s), keeping the folder, the selection and the expanded tree.
+
 ## Interface (`crates/gui`)
 
 egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly, with no IPC bridge.

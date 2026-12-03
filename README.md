@@ -50,6 +50,7 @@ Windows Search walks folders and relies on an index that is never quite complete
 | 🔎 **Inside files** | Content mode searches text in documents and code, with the match highlighted in the preview. |
 | 🧭 **Powerful syntax** | `*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `dupe:`… plus Portuguese aliases. |
 | 🤖 **Made for AI agents** | Built-in MCP server with code navigation: definitions, references, blast radius and grep with line numbers, in any project on disk, with nothing to index. |
+| 🗺️ **See what fills your disk** | Space mode: a shaded treemap of any drive, instantly and live, straight from the index. No scan. |
 | 🦀 **100% Rust** | Service, interface, command line and MCP server: all Rust. No embedded browser, no runtime. |
 | 🚀 **Updates itself** | Tells you when a new version is out: one click on **Atualizar** (Update) and you're done. |
 
@@ -71,6 +72,20 @@ Windows Search walks folders and relies on an index that is never quite complete
 </p>
 
 In **Content** mode (`Alt+T`), BuscaUltra looks for text inside files. A content index built in the background speeds it up, and anything not indexed yet is read on demand, in parallel, with the permissions of the person searching.
+
+### See what fills your disk
+
+<p align="center">
+  <img src="docs/assets/space.png" alt="Space mode: a shaded treemap of a drive, with folders sorted by size on the left and totals by file type at the bottom" width="88%">
+</p>
+
+**Space** mode shows any drive as a treemap: every file is a block sized by its size, colored by type, with a 3D cushion relief so folders stand out as bumps inside bumps.
+
+- Opens in a fraction of a second, with no scan: the folder totals come from the index that is already in memory.
+- Updates by itself while files are created or deleted (USN Journal).
+- Folder tree sorted by size, totals by type (videos, images, archives, system…) and drive capacity.
+- Double-click a folder to zoom in; the breadcrumb and Backspace go back. Typing in the search box highlights matching files and folders on the map.
+- Right-click for the usual actions: open, show in folder, copy path, Recycle Bin.
 
 ### Light and dark, the Windows way
 

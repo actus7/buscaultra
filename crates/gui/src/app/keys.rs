@@ -33,6 +33,9 @@ impl App {
         }
         self.global_keys(ctx);
         let search_focused = ctx.memory(|m| m.has_focus(self.search_id));
+        if self.space_mode() {
+            return;
+        }
         if search_focused {
             self.search_keys(ctx);
         } else if self.list.focused {

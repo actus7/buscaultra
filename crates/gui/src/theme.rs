@@ -30,6 +30,8 @@ pub mod icon {
     pub const DRIVE: &str = "\u{EDA2}";
     pub const CHEVRON: &str = "\u{E70D}";
     pub const CHEVRON_UP: &str = "\u{E70E}";
+    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
+    pub const BACK: &str = "\u{E72B}";
     pub const PIN: &str = "\u{E718}";
     pub const UNPIN: &str = "\u{E77A}";
     pub const FOLDER_OPEN: &str = "\u{E838}";

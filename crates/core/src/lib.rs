@@ -8,6 +8,7 @@
 //! - [`walker`]: varredura para volumes não-NTFS / pastas extras
 //! - [`query`]: linguagem de busca
 //! - [`search`]: execução paralela, ordenação, conteúdo e duplicados
+//! - [`space`]: uso de espaço por pasta (treemap)
 //! - [`protocol`]: IPC por named pipe entre serviço e clientes
 //! - [`agents`]: registro do servidor MCP nos agentes de IA
 //! - [`config`]: configuração do serviço
@@ -19,6 +20,7 @@ pub mod mft;
 pub mod protocol;
 pub mod query;
 pub mod search;
+pub mod space;
 #[cfg(windows)]
 pub mod usn;
 pub mod walker;

@@ -19,6 +19,7 @@ mod data_dir;
 mod manager;
 mod pipe;
 mod server;
+mod space;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;

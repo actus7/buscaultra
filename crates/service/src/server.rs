@@ -171,6 +171,10 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 Response::Ok
             }
             Request::Status => Response::Status(mgr.status(is_admin(raw))),
+            Request::Space { path, budget } => match crate::space::space(&mgr.index, &path, budget) {
+                Ok(s) => Response::Space(s),
+                Err(message) => Response::Error { message },
+            },
             Request::GetConfig => Response::Config { config: mgr.config() },
             Request::SetConfig { config } => match mgr.set_config(config) {
                 Ok(()) => Response::Ok,
