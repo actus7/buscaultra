@@ -12,10 +12,18 @@ const ATTRS: [number, string][] = [
 ];
 
 let token = 0;
+let shownKey = "";
 
 export type PreviewAction = "open" | "reveal" | "copy";
 
 export function renderPreview(pane: HTMLElement, rows: Row[], onAction: (a: PreviewAction) => void): void {
+  // O polling refaz a busca a cada mudança do índice e dispara onSelectionChange;
+  // sem esta checagem o painel inteiro era recriado (e piscava) mesmo com o mesmo item.
+  const key = rows.length === 1
+    ? `${fullPath(rows[0])}|${rows[0].size}|${rows[0].modified}|${rows[0].attrs}`
+    : `n${rows.length}|${rows.reduce((s, r) => s + (r.is_dir ? 0 : r.size), 0)}`;
+  if (key === shownKey && pane.childElementCount) return;
+  shownKey = key;
   const my = ++token;
   if (rows.length !== 1) {
     pane.replaceChildren(

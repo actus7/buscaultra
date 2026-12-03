@@ -325,11 +325,13 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
   overflow: auto;
 }
 .preview .thumb {
-  height: 190px; border-radius: var(--radius-m);
-  background: var(--surface-2) center / contain no-repeat;
-  display: grid; place-items: center;
+  flex: none; height: 190px; padding: 10px; overflow: hidden;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  display: flex; align-items: center; justify-content: center;
   border: 1px solid var(--line-soft);
 }
+/* flex com altura definida: max-height % resolve (no grid a linha auto deixava a imagem vazar) */
 .preview .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
 .preview h3 { margin: 0; font: 600 15px var(--font-display); word-break: break-word; user-select: text; }
 .preview dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 12px; }
