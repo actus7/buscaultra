@@ -28,7 +28,7 @@ tempfile = "3"
 regex = "1"
 rfd = "0.17"
 drag = "2.1"
-windows-registry = "0.6"
+windows-registry = "0.101"
 
 [dependencies.windows-sys]
 version = "0.59"
