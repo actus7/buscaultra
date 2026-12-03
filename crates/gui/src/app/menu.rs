@@ -145,8 +145,7 @@ impl App {
                 self.date_filter = fav.date;
                 self.size_filter = fav.size;
                 self.prefs.search_content = fav.search_content;
-                self.focus_search = true;
-                self.search(false);
+                self.set_scope(fav.scope.as_deref());
             }
             FavChoice::Remove(name) => {
                 self.prefs.remove_favorite(&name);

@@ -391,25 +391,7 @@ impl App {
             ui.add(egui::Spinner::new());
             return;
         };
-        egui::Grid::new("volumes").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
-            for h in ["Unidade", "Sistema", "Método", "Estado", "Itens"] {
-                ui.label(RichText::new(h).font(theme::semibold(12.0)).color(p.text2));
-            }
-            ui.end_row();
-            for v in &status.volumes {
-                let name = if v.label.is_empty() { v.root.clone() } else { format!("{} ({})", v.root, v.label) };
-                ui.label(RichText::new(name).font(theme::data_font(12.0)));
-                ui.label(if v.filesystem.is_empty() { "—" } else { v.filesystem.as_str() });
-                ui.label(if v.method == buscaultra_core::index::Method::Mft { "MFT + USN (tempo real)" } else { "Varredura + monitor" });
-                ui.label(match v.state {
-                    VolumeState::Ready => "Pronto".to_string(),
-                    VolumeState::Scanning => "Indexando…".into(),
-                    VolumeState::Error => format!("Erro: {}", v.error.clone().unwrap_or_default()),
-                });
-                ui.label(RichText::new(format::count(v.entries)).font(theme::data_font(12.0)));
-                ui.end_row();
-            }
-        });
+        volume_grid(ui, &status);
         ui.add_space(10.0);
         if !status.can_manage_index {
             Self::admin_hint(ui);
@@ -568,6 +550,30 @@ impl App {
         }
         ui.label(RichText::new("Linha de comando: bu.exe <consulta>  (veja bu --help)").color(p.text3));
     }
+}
+
+/// Tabela das unidades indexadas (Configurações e barra de status).
+pub(super) fn volume_grid(ui: &mut egui::Ui, status: &buscaultra_core::protocol::StatusResponse) {
+    let p = theme::palette(ui.ctx());
+    egui::Grid::new("volumes").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
+        for h in ["Unidade", "Sistema", "Método", "Estado", "Itens"] {
+            ui.label(RichText::new(h).font(theme::semibold(12.0)).color(p.text2));
+        }
+        ui.end_row();
+        for v in &status.volumes {
+            let name = if v.label.is_empty() { v.root.clone() } else { format!("{} ({})", v.root, v.label) };
+            ui.label(RichText::new(name).font(theme::data_font(12.0)));
+            ui.label(if v.filesystem.is_empty() { "—" } else { v.filesystem.as_str() });
+            ui.label(if v.method == buscaultra_core::index::Method::Mft { "MFT + USN (tempo real)" } else { "Varredura + monitor" });
+            ui.label(match v.state {
+                VolumeState::Ready => "Pronto".to_string(),
+                VolumeState::Scanning => "Indexando…".into(),
+                VolumeState::Error => format!("Erro: {}", v.error.clone().unwrap_or_default()),
+            });
+            ui.label(RichText::new(format::count(v.entries)).font(theme::data_font(12.0)));
+            ui.end_row();
+        }
+    });
 }
 
 #[cfg(test)]

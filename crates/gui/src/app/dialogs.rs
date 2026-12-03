@@ -150,6 +150,7 @@ impl App {
                     date: self.date_filter.clone(),
                     size: self.size_filter.clone(),
                     search_content: self.prefs.search_content,
+                    scope: self.prefs.scope.clone(),
                 };
                 self.prefs.add_favorite(fav);
                 self.save_prefs();

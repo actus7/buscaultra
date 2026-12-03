@@ -112,6 +112,22 @@ struct Cached {
     snapshot: String,
 }
 
+/// Acima disso, refazer a busca porque o índice mudou custaria caro demais.
+const SLOW_SEARCH_MS: f64 = 1000.0;
+
+impl Cached {
+    /// O resultado ainda vale para o índice atual? Buscas lentas (conteúdo em
+    /// pastas grandes) aceitam o índice ter mudado no meio: com a indexação
+    /// rodando em paralelo, a geração muda o tempo todo e nunca terminariam.
+    // ponytail: o id é a posição no MFT; se um arquivo for apagado e outro
+    // reaproveitar o registro durante a busca, a linha mostra o arquivo novo
+    // (visível, e é nele que as ações agem). Guardar o ctime por id se isso
+    // aparecer na prática.
+    fn current(&self, generation: u64) -> bool {
+        self.generation == generation || self.elapsed_ms > SLOW_SEARCH_MS
+    }
+}
+
 struct ClientIdentity;
 
 impl ClientIdentity {
@@ -202,7 +218,7 @@ fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
 fn search(mgr: &Manager, raw: isize, p: SearchParams, cache: &mut Option<Cached>) -> Response {
     let reuse = cache.as_ref().is_some_and(|c| {
         same_query(&c.params, &p)
-            && c.generation == mgr.index.generation()
+            && c.current(mgr.index.generation())
             && p.snapshot.as_ref().map_or(p.offset > 0, |snapshot| &c.snapshot == snapshot)
     });
     if reuse {
@@ -231,7 +247,7 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
     let start = p.offset.min(c.ids.len());
     let end = (start + p.count.min(MAX_ROWS)).min(c.ids.len());
     let rows = search::rows(&mgr.index, &c.ids[start..end]);
-    if rows.len() != end - start || c.generation != mgr.index.generation() {
+    if rows.len() != end - start || !c.current(mgr.index.generation()) {
         return None;
     }
     Some(Response::Search(SearchResponse {

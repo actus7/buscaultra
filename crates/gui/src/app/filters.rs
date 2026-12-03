@@ -1,7 +1,6 @@
 //! Barra de filtros (tipo, data, tamanho), botões de opção da busca, modo
-//! Conteúdo, banner de indexação e cartão de ajuda.
+//! Conteúdo e cartão de ajuda.
 
-use buscaultra_core::protocol::VolumeState;
 use eframe::egui::{self, Color32, RichText};
 
 use super::App;
@@ -169,6 +168,8 @@ impl App {
         // Quebra em linhas quando a janela é estreita, em vez de sobrepor.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            self.scope_button(ui);
+            ui.add_space(8.0);
             for (prefix, label, color) in CHIPS {
                 let on = self.chip == prefix;
                 let text = RichText::new(format!("●  {label}"));
@@ -219,38 +220,6 @@ impl App {
             self.query = if q.is_empty() { first.to_string() } else { format!("{q} {first}") };
             self.focus_search = true;
             self.search(false);
-        }
-    }
-
-    /// Indexando / serviço sem privilégio. Devolve se algo foi desenhado.
-    pub(super) fn banner(&mut self, ui: &mut egui::Ui) {
-        let Some(s) = &self.status else { return };
-        let p = theme::palette(ui.ctx());
-        let scanning: Vec<&str> = s.volumes.iter().filter(|v| v.state == VolumeState::Scanning).map(|v| v.root.as_str()).collect();
-        let not_elevated = !s.elevated && !s.volumes.is_empty();
-        if scanning.is_empty() && !not_elevated {
-            return;
-        }
-        let (fill, color) = if scanning.is_empty() { (p.surface2, p.warn) } else { (p.surface2, p.accent) };
-        let mut fix = false;
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
-            .corner_radius(8)
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if scanning.is_empty() {
-                        ui.label(RichText::new("Serviço sem privilégio de administrador: usando varredura lenta em vez da MFT.").color(p.warn));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| fix = ui.button("Corrigir").clicked());
-                    } else {
-                        ui.add(egui::Spinner::new().color(p.accent));
-                        ui.label(format!("Indexando {}…", scanning.join(", ")));
-                    }
-                });
-            });
-        if fix {
-            self.install_service();
         }
     }
 }

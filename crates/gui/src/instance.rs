@@ -26,6 +26,24 @@ use crate::system::SysEvent;
 /// Mensagens maiores que isso são cortadas (uma consulta nunca chega perto).
 const MAX_MESSAGE: u64 = 64 * 1024;
 const QUERY_PREFIX: &str = "q:";
+const FOLDER_PREFIX: &str = "f:";
+
+/// O que a linha de comando pede ao abrir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// Menu "Buscar nesta pasta" do Explorer: vira o escopo "Em:".
+    Folder(String),
+    Search(String),
+}
+
+impl Launch {
+    fn message(&self) -> String {
+        match self {
+            Launch::Folder(f) => format!("{FOLDER_PREFIX}{f}"),
+            Launch::Search(q) => format!("{QUERY_PREFIX}{q}"),
+        }
+    }
+}
 
 /// Instância do pipe já criada (handle como `isize` para cruzar threads).
 pub struct Listener(isize);
@@ -58,14 +76,14 @@ fn create(name: &[u16], first: bool) -> Option<isize> {
     (h != INVALID_HANDLE_VALUE).then_some(h as isize)
 }
 
-/// `Ok` = somos a primeira instância. `Err(())` = outra já roda e recebeu `query`.
-pub fn claim(query: Option<&str>) -> Result<Listener, ()> {
+/// `Ok` = somos a primeira instância. `Err(())` = outra já roda e recebeu `launch`.
+pub fn claim(launch: Option<&Launch>) -> Result<Listener, ()> {
     let name = pipe_name();
     if let Some(h) = create(&name, true) {
         return Ok(Listener(h));
     }
     let path = String::from_utf16_lossy(&name[..name.len() - 1]);
-    let message = query.map(|q| format!("{QUERY_PREFIX}{q}")).unwrap_or_default();
+    let message = launch.map(Launch::message).unwrap_or_default();
     // A outra instância precisa poder trazer a janela para frente.
     // SAFETY: sem pré-condições.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
@@ -81,9 +99,12 @@ pub fn claim(query: Option<&str>) -> Result<Listener, ()> {
 }
 
 fn parse(message: &str) -> SysEvent {
-    match message.strip_prefix(QUERY_PREFIX) {
-        Some(q) => SysEvent::SetQuery(q.to_string()),
-        None => SysEvent::Show,
+    if let Some(q) = message.strip_prefix(QUERY_PREFIX) {
+        SysEvent::SetQuery(q.to_string())
+    } else if let Some(f) = message.strip_prefix(FOLDER_PREFIX) {
+        SysEvent::SetScope(f.to_string())
+    } else {
+        SysEvent::Show
     }
 }
 
@@ -116,25 +137,21 @@ impl Listener {
     }
 }
 
-/// `--folder <pasta>` (menu do Explorer) ou `--search <texto>`.
-pub fn query_from_args(args: &[String]) -> Option<String> {
+/// `--folder <pasta>` (menu do Explorer) ou `--search <texto>`; vale o último.
+pub fn launch_from_args(args: &[String]) -> Option<Launch> {
     let mut it = args.iter().skip(1);
-    let mut query = None;
+    let mut launch = None;
     while let Some(a) = it.next() {
         let next = match a.as_str() {
-            "--folder" => it.next().map(|f| {
-                let f = f.trim_matches('"');
-                let f = f.strip_suffix("\\.").unwrap_or(f).trim_end_matches('\\');
-                format!("\"{f}\\\" ")
-            }),
-            "--search" => it.next().cloned(),
+            "--folder" => it.next().map(|f| Launch::Folder(f.clone())),
+            "--search" => it.next().map(|q| Launch::Search(q.clone())),
             _ => None,
         };
         if next.is_some() {
-            query = next;
+            launch = next;
         }
     }
-    query
+    launch
 }
 
 #[cfg(test)]
@@ -142,16 +159,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explorer_arguments_keep_drive_and_folder_boundaries() {
-        for (path, expected) in [(r"C:\\.", "\"C:\\\" "), (r"E:\Teste A\.", "\"E:\\Teste A\\\" ")] {
-            let args = ["BuscaUltra.exe".into(), "--folder".into(), path.into()];
-            assert_eq!(query_from_args(&args).as_deref(), Some(expected));
-        }
+    fn last_launch_argument_wins() {
+        let args: Vec<String> = ["BuscaUltra.exe", "--search", "x", "--folder", r"E:\Teste A\."].map(String::from).into();
+        assert_eq!(launch_from_args(&args), Some(Launch::Folder(r"E:\Teste A\.".into())));
+        assert_eq!(launch_from_args(&["BuscaUltra.exe".into(), "--hidden".into()]), None);
     }
 
     #[test]
     fn messages_become_events() {
         assert_eq!(parse(""), SysEvent::Show);
-        assert_eq!(parse("q:\"C:\\\" "), SysEvent::SetQuery("\"C:\\\" ".into()));
+        assert_eq!(parse(&Launch::Search("relatorio".into()).message()), SysEvent::SetQuery("relatorio".into()));
+        assert_eq!(parse(&Launch::Folder(r"C:\.".into()).message()), SysEvent::SetScope(r"C:\.".into()));
     }
 }

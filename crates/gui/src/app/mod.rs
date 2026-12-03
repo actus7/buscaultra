@@ -6,13 +6,15 @@ mod filters;
 mod keys;
 mod menu;
 mod preview;
+mod scope;
 mod settings;
+mod status;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use buscaultra_core::protocol::{SearchParams, SearchResponse, StatusResponse, VolumeState};
-use eframe::egui::{self, Align, Layout, RichText};
+use buscaultra_core::protocol::{SearchParams, SearchResponse, StatusResponse};
+use eframe::egui::{self, Align, RichText};
 
 use crate::actions::Outcome;
 use crate::content::to_content_query;
@@ -32,6 +34,14 @@ const SEARCH_BOX_H: f32 = 36.0;
 const COMPACT_SEARCH_W: f32 = 520.0;
 /// Abaixo desta largura, a dica da busca não mostra o exemplo.
 const EXAMPLE_HINT_W: f32 = 820.0;
+/// Espera entre teclas antes de buscar no modo Conteúdo.
+// ponytail: o serviço não cancela busca de conteúdo em andamento, então cada
+// tecla viraria leitura de disco na fila; flag de cancelamento em
+// `content_as_client` se buscas longas em pastas grandes incomodarem.
+const CONTENT_DEBOUNCE: Duration = Duration::from_millis(300);
+/// `search_index_changed`: repete sozinho depois disso, até `INDEX_RETRIES` vezes.
+const INDEX_RETRY: Duration = Duration::from_millis(400);
+const INDEX_RETRIES: u8 = 3;
 
 /// O que mostrar quando a lista está vazia.
 enum Empty {
@@ -61,6 +71,9 @@ pub struct App {
     dialog: Option<dialogs::Dialog>,
     /// Atualizar a busca neste instante (depois de excluir/renomear).
     refresh_at: Option<Instant>,
+    /// Busca adiada (digitação no modo Conteúdo).
+    search_at: Option<Instant>,
+    index_retries: u8,
     preview: preview::Preview,
     open_help: bool,
     settings: Option<settings::Settings>,
@@ -81,6 +94,13 @@ pub struct App {
     visible: bool,
     quitting: bool,
     hwnd: isize,
+}
+
+/// Filtros da barra mais a pasta do "Em:" (que corta candidatos no serviço).
+fn filter_query(scope: Option<&str>, bar: &[&str]) -> Option<String> {
+    let scope = scope.map(scope::filter);
+    let parts: Vec<&str> = scope.as_deref().into_iter().chain(bar.iter().copied()).filter(|s| !s.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 fn window_hwnd(w: &impl raw_window_handle::HasWindowHandle) -> isize {
@@ -126,6 +146,8 @@ impl App {
             toasts: Vec::new(),
             dialog: None,
             refresh_at: None,
+            search_at: None,
+            index_retries: 0,
             preview: preview::Preview::new(ctx),
             open_help: false,
             settings: None,
@@ -155,10 +177,14 @@ impl App {
             // por um instante); esconder aqui é o que ele permite.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
-        if let Some(q) = start.query {
-            app.query = q;
+        match start.launch {
+            Some(crate::instance::Launch::Folder(f)) => app.set_scope(Some(&f)),
+            Some(crate::instance::Launch::Search(q)) => {
+                app.query = q;
+                app.search(false);
+            }
+            None => app.search(false),
         }
-        app.search(false);
         Ok(app)
     }
 
@@ -177,14 +203,7 @@ impl App {
         };
         SearchParams {
             query,
-            filter_query: {
-                let parts: Vec<&str> = [&self.chip, &self.date_filter, &self.size_filter]
-                    .into_iter()
-                    .map(String::as_str)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                (!parts.is_empty()).then(|| parts.join(" "))
-            },
+            filter_query: filter_query(self.prefs.scope.as_deref(), &[&self.chip, &self.date_filter, &self.size_filter]),
             options,
             sort: self.prefs.sort,
             descending: self.prefs.descending,
@@ -194,31 +213,52 @@ impl App {
         }
     }
 
-    fn has_filter_bar(&self) -> bool {
-        !self.chip.is_empty() || !self.date_filter.is_empty() || !self.size_filter.is_empty()
+    /// Conteúdo sem pasta nem filtro com o índice incompleto: o serviço pula o
+    /// que ainda não foi indexado, então os resultados saem parciais.
+    fn content_partial(&self) -> bool {
+        let ready = self.status.as_ref().and_then(|s| s.content.as_ref()).is_none_or(|c| c.ready);
+        let filtered = self.prefs.scope.is_some()
+            || !self.chip.is_empty()
+            || !self.date_filter.is_empty()
+            || !self.size_filter.is_empty()
+            || to_content_query(&self.query).has_filter;
+        self.prefs.search_content && !ready && !filtered
     }
 
-    /// No modo conteúdo, sem o índice pronto, é preciso algum filtro (ler o disco todo seria lento).
-    fn can_search_content(&self) -> bool {
-        let q = to_content_query(&self.query);
-        let ready = self.status.as_ref().and_then(|s| s.content.as_ref()).is_some_and(|c| c.ready);
-        !q.query.is_empty() && (ready || q.has_filter || self.has_filter_bar())
+    /// Digitação: no modo Conteúdo espera uma pausa; por nome busca na hora.
+    fn search_typed(&mut self) {
+        if self.prefs.search_content {
+            self.search_at = Some(Instant::now() + CONTENT_DEBOUNCE);
+            self.ctx.request_repaint_after(CONTENT_DEBOUNCE);
+        } else {
+            self.search(false);
+        }
+    }
+
+    fn apply_debounce(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.search_at else { return };
+        let now = Instant::now();
+        if now >= at {
+            self.search(false);
+        } else {
+            ctx.request_repaint_after(at - now);
+        }
     }
 
     /// `keep` = atualização (mesma busca, preserva seleção e rolagem).
     fn search(&mut self, keep: bool) {
+        self.search_at = None;
         if !keep {
             self.seq += 1;
             self.search_error = None;
+            self.index_retries = 0;
             self.list.reset();
         }
-        if self.prefs.search_content && !self.can_search_content() {
-            let (title, text) = if to_content_query(&self.query).query.is_empty() {
-                ("Buscar dentro dos arquivos", "Digite o texto que os arquivos devem conter. Funciona com arquivos de texto, como código, TXT, Markdown, JSON, CSV e logs.")
-            } else {
-                ("Restrinja onde procurar", "Para buscar dentro dos arquivos, escolha um tipo (ex.: Documentos), uma data ou digite um filtro junto do texto, como ext:txt ou C:\\projetos. Quando o índice de conteúdo terminar, isso deixa de ser necessário.")
-            };
-            self.empty = Empty::Hint(title.into(), text.into());
+        if self.prefs.search_content && to_content_query(&self.query).query.is_empty() {
+            self.empty = Empty::Hint(
+                "Buscar dentro dos arquivos".into(),
+                "Digite o texto que os arquivos devem conter. Funciona com arquivos de texto, como código, TXT, Markdown, JSON, CSV e logs. Para ir mais rápido, escolha uma pasta em \"Em:\".".into(),
+            );
             self.count_text = "—".into();
             self.time_text.clear();
             self.searching = false;
@@ -251,6 +291,7 @@ impl App {
                 self.count_text = format!("{} {}", format::count(res.total), if res.total == 1 { "objeto" } else { "objetos" });
                 self.time_text = if res.elapsed_ms < 1.0 { "<1 ms".into() } else { format!("{} ms", res.elapsed_ms.round()) };
                 self.search_error = None;
+                self.index_retries = 0;
                 self.empty = Empty::Normal;
                 self.results.set(params, Some(res), keep);
                 if !keep {
@@ -261,6 +302,13 @@ impl App {
             Err(e) if e == UNAVAILABLE => {
                 self.empty = Empty::ServiceDown;
                 self.results.set(params, None, false);
+            }
+            Err(e) if e == "search_index_changed" && self.index_retries < INDEX_RETRIES => {
+                // O índice mudou no meio da busca (indexação em paralelo): tenta de novo.
+                self.index_retries += 1;
+                self.searching = true;
+                self.refresh_at = Some(Instant::now() + INDEX_RETRY);
+                self.ctx.request_repaint_after(INDEX_RETRY);
             }
             Err(e) if e == "search_index_changed" => {
                 let msg = "O índice mudou durante a busca. Tente novamente.";
@@ -318,7 +366,7 @@ impl App {
         if due && !self.status_pending {
             self.status_pending = true;
             self.last_poll = Some(Instant::now());
-            self.worker.send(Job::Status);
+            self.worker.request_status();
         }
         ctx.request_repaint_after(STATUS_EVERY);
     }
@@ -472,57 +520,14 @@ impl App {
                         self.focus_search = false;
                     }
                     if resp.changed() {
-                        self.search(false);
+                        self.search_typed();
                     }
                 });
             });
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.count_text).color(p.text2));
-            ui.label(RichText::new(&self.time_text).color(p.text3).font(theme::data_font(11.5)));
-            let n = self.results.selected.len();
-            if n > 1 {
-                ui.label(RichText::new(format!("· {} selecionados", format::count(n))).color(p.text3));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let Some(s) = &self.status else {
-                    if matches!(self.empty, Empty::ServiceDown) {
-                        ui.label(RichText::new("● serviço parado").color(p.danger));
-                    }
-                    return;
-                };
-                if let Some(c) = &s.content {
-                    let (color, text) = if c.ready {
-                        (p.ok, "conteúdo".to_string())
-                    } else {
-                        (p.warn, format!("conteúdo {}", format::count(c.pending as usize)))
-                    };
-                    ui.label(RichText::new(format!("● {text}")).color(color));
-                }
-                for v in s.volumes.iter().rev() {
-                    let color = match v.state {
-                        VolumeState::Ready => p.ok,
-                        VolumeState::Scanning => p.warn,
-                        VolumeState::Error => p.danger,
-                    };
-                    let name = if v.root.len() == 2 { v.root.clone() } else { v.root.rsplit('\\').next().unwrap_or(&v.root).to_string() };
-                    let method = if v.method == buscaultra_core::index::Method::Mft { "MFT/USN" } else { "varredura" };
-                    let mut tip = format!("{} {} · {} · {method} · {} itens", v.root, v.label, v.filesystem, format::count(v.entries));
-                    if let Some(e) = &v.error {
-                        tip.push_str(&format!(" · {e}"));
-                    }
-                    ui.label(RichText::new(format!("● {name}")).color(color)).on_hover_text(tip);
-                }
-            });
-        });
-    }
-
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
-        let scanning = self.status.as_ref().is_some_and(|s| s.volumes.iter().any(|v| v.state == VolumeState::Scanning));
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.28);
             match &self.empty {
@@ -542,10 +547,6 @@ impl App {
                     ui.label(RichText::new(text).color(p.text2));
                 }
                 Empty::Normal if self.searching => {}
-                Empty::Normal if scanning => {
-                    ui.heading("Indexando…");
-                    ui.label(RichText::new("Os resultados aparecem assim que as unidades terminarem de ser lidas.").color(p.text2));
-                }
                 Empty::Normal => {
                     ui.heading("Nada encontrado");
                     ui.label(RichText::new("Tente menos palavras, remova filtros ou use curingas como *.pdf. Pressione F1 para ver a sintaxe.").color(p.text2));
@@ -598,6 +599,10 @@ impl eframe::App for App {
                     self.search(false);
                     self.show(ctx);
                 }
+                SysEvent::SetScope(f) => {
+                    self.set_scope(Some(&f));
+                    self.show(ctx);
+                }
                 SysEvent::Quit => self.quit(ctx),
             }
         }
@@ -621,6 +626,7 @@ impl eframe::App for App {
         }
         self.icons.receive(ctx);
         self.apply_refresh(ctx);
+        self.apply_debounce(ctx);
         self.poll_status(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.prefs.close_to_tray {
@@ -636,6 +642,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.remember_geometry(&ctx);
         self.handle_keys(&ctx);
+        self.handle_dropped(&ctx);
         let p = theme::palette(&ctx);
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
         egui::Panel::top("topo")
@@ -644,7 +651,6 @@ impl eframe::App for App {
                 self.top_bar(ui);
                 ui.add_space(6.0);
                 self.filter_bar(ui);
-                self.banner(ui);
             });
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(12, 5)))
@@ -685,5 +691,18 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_prefs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_query;
+
+    #[test]
+    fn filter_query_puts_scope_first_and_skips_empty() {
+        assert_eq!(filter_query(None, &["", "", ""]), None);
+        assert_eq!(filter_query(Some(r"E:\projetos"), &["", "", ""]).as_deref(), Some(r#""E:\projetos\""#));
+        assert_eq!(filter_query(Some("C:"), &["doc:", "dm:hoje", ""]).as_deref(), Some(r#""C:\" doc: dm:hoje"#));
+        assert_eq!(filter_query(None, &["pic:", "", "size:>1gb"]).as_deref(), Some("pic: size:>1gb"));
     }
 }

@@ -105,13 +105,9 @@ impl App {
         RUNNABLE.contains(&crate::format::ext_of(name).as_str())
     }
 
-    /// Restringe a busca a uma pasta (`"C:\pasta\" `).
+    /// "Buscar nesta pasta": vira o escopo "Em:" e mantém o texto e o modo.
     pub(super) fn search_in(&mut self, folder: &str) {
-        self.query = format!("\"{}\\\" ", folder.trim_end_matches('\\'));
-        self.prefs.options.regex = false;
-        self.prefs.search_content = false;
-        self.focus_search = true;
-        self.search(false);
+        self.set_scope(Some(folder));
     }
 
     /// Arrasta a seleção para fora (Explorer, e-mail...). Bloqueia até soltar.

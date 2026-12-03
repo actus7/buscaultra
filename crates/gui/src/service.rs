@@ -1,7 +1,9 @@
 //! Conversa com o serviço `buscaultra-service` pelo named pipe.
 //!
-//! [`Worker`] roda numa thread própria: a interface nunca bloqueia esperando o
-//! serviço. Buscas em sequência são agrupadas (só a mais recente roda).
+//! [`Worker`] roda em threads próprias: a interface nunca bloqueia esperando o
+//! serviço. Buscas em sequência são agrupadas (só a mais recente roda). O
+//! status tem conexão separada, para não esperar atrás de uma busca de
+//! conteúdo demorada.
 
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -62,7 +64,6 @@ pub enum Job {
     /// `seq` identifica a busca; `keep` = atualização que preserva a seleção.
     Search { seq: u64, keep: bool, params: SearchParams },
     Page { epoch: u64, page: usize, params: SearchParams },
-    Status,
 }
 
 pub enum Reply {
@@ -73,13 +74,16 @@ pub enum Reply {
 
 pub struct Worker {
     jobs: Sender<Job>,
+    status: Sender<()>,
     pub replies: Receiver<Reply>,
 }
 
 impl Worker {
     pub fn spawn(ctx: egui::Context) -> Self {
         let (jobs, job_rx) = channel::<Job>();
+        let (status, status_rx) = channel::<()>();
         let (reply_tx, replies) = channel();
+        let (status_tx, status_ctx) = (reply_tx.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("servico".into())
             .spawn(move || {
@@ -95,11 +99,29 @@ impl Worker {
                 }
             })
             .expect("thread do serviço");
-        Self { jobs, replies }
+        std::thread::Builder::new()
+            .name("status".into())
+            .spawn(move || {
+                let mut svc = Service::default();
+                while status_rx.recv().is_ok() {
+                    // Pedidos acumulados viram um só.
+                    status_rx.try_iter().for_each(drop);
+                    if status_tx.send(Reply::Status(svc.status())).is_err() {
+                        return;
+                    }
+                    status_ctx.request_repaint();
+                }
+            })
+            .expect("thread do status");
+        Self { jobs, status, replies }
     }
 
     pub fn send(&self, job: Job) {
         let _ = self.jobs.send(job);
+    }
+
+    pub fn request_status(&self) {
+        let _ = self.status.send(());
     }
 }
 
@@ -108,11 +130,10 @@ impl Worker {
 struct Plan {
     search: Option<(u64, bool, SearchParams)>,
     pages: Vec<(u64, usize, SearchParams)>,
-    status: bool,
 }
 
 /// Só a última busca vale (as anteriores ficaram obsoletas); páginas apenas se
-/// não houver busca nova; no máximo um status.
+/// não houver busca nova.
 fn plan(batch: Vec<Job>) -> Plan {
     let mut plan = Plan::default();
     for job in batch {
@@ -123,7 +144,6 @@ fn plan(batch: Vec<Job>) -> Plan {
                 plan.search = Some((seq, keep, params));
             }
             Job::Page { epoch, page, params } => plan.pages.push((epoch, page, params)),
-            Job::Status => plan.status = true,
         }
     }
     if plan.search.is_some() {
@@ -141,9 +161,6 @@ fn run_batch(svc: &mut Service, batch: Vec<Job>) -> Vec<Reply> {
     }
     for (epoch, page, params) in plan.pages {
         out.push(Reply::Page { epoch, page, result: svc.search(params) });
-    }
-    if plan.status {
-        out.push(Reply::Status(svc.status()));
     }
     out
 }
@@ -246,14 +263,11 @@ mod tests {
         let p = plan(vec![
             Job::Page { epoch: 1, page: 3, params: params() },
             Job::Search { seq: 1, keep: false, params: params() },
-            Job::Status,
             Job::Search { seq: 2, keep: true, params: params() },
-            Job::Status,
         ]);
         // A busca descartada não preservava a seleção, então a vencedora também não.
         assert!(matches!(p.search, Some((2, false, _))));
         assert!(p.pages.is_empty());
-        assert!(p.status);
     }
 
     #[test]

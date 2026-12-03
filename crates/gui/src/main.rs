@@ -26,7 +26,7 @@ use eframe::egui;
 
 /// Como o processo foi iniciado.
 pub struct Start {
-    pub query: Option<String>,
+    pub launch: Option<instance::Launch>,
     /// `--hidden` (inicialização com o Windows): só a bandeja.
     pub hidden: bool,
     pub listener: instance::Listener,
@@ -34,11 +34,11 @@ pub struct Start {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
-    let query = instance::query_from_args(&args);
-    let Ok(listener) = instance::claim(query.as_deref()) else {
+    let launch = instance::launch_from_args(&args);
+    let Ok(listener) = instance::claim(launch.as_ref()) else {
         return Ok(());
     };
-    let hidden = query.is_none() && args.iter().any(|a| a == "--hidden");
+    let hidden = launch.is_none() && args.iter().any(|a| a == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png"))
         .expect("ícone embutido válido");
     let prefs = prefs::Prefs::load();
@@ -58,6 +58,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BuscaUltra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { query, hidden, listener })?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener })?))),
     )
 }

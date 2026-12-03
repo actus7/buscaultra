@@ -20,6 +20,8 @@ pub enum SysEvent {
     Quit,
     /// Consulta vinda de outra instância (`--folder`/`--search`).
     SetQuery(String),
+    /// Pasta do "Em:" (menu "Buscar nesta pasta" do Explorer).
+    SetScope(String),
 }
 
 pub struct System {

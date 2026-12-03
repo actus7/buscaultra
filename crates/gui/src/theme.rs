@@ -26,6 +26,13 @@ pub mod icon {
     pub const FOLDER: &str = "\u{E8B7}";
     pub const DOC: &str = "\u{E8A5}";
     pub const BOLT: &str = "\u{E945}";
+    pub const PC: &str = "\u{EC4E}";
+    pub const DRIVE: &str = "\u{EDA2}";
+    pub const CHEVRON: &str = "\u{E70D}";
+    pub const PIN: &str = "\u{E718}";
+    pub const UNPIN: &str = "\u{E77A}";
+    pub const FOLDER_OPEN: &str = "\u{E838}";
+    pub const WARN: &str = "\u{E7BA}";
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +57,10 @@ pub struct Palette {
     pub warn: Color32,
     pub accent: Color32,
     pub accent2: Color32,
+    /// Fundo tingido do destaque (itens ativos).
+    pub accent_soft: Color32,
+    /// Borda dos itens ativos.
+    pub accent_line: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -80,6 +91,8 @@ pub const DARK: Palette = Palette {
     warn: rgb(0xffc857),
     accent: rgb(0x7b6cff),
     accent2: rgb(0x1fb6ff),
+    accent_soft: rgba(123, 108, 255, 0.14),
+    accent_line: rgba(123, 108, 255, 0.45),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -102,6 +115,8 @@ pub const LIGHT: Palette = Palette {
     warn: rgb(0xb77900),
     accent: rgb(0x5b49f0),
     accent2: rgb(0x1fb6ff),
+    accent_soft: rgba(109, 91, 255, 0.1),
+    accent_line: rgba(109, 91, 255, 0.4),
 };
 
 pub fn palette(ctx: &egui::Context) -> &'static Palette {

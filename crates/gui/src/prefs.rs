@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_FAVORITES: usize = 50;
 const MAX_HISTORY: usize = 20;
+const MAX_RECENT_SCOPES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +47,9 @@ pub struct SavedSearch {
     pub size: String,
     #[serde(default)]
     pub search_content: bool,
+    /// Pasta da busca ("Em:"); `None` = todo o computador.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,6 +74,10 @@ pub struct Prefs {
     pub window: Option<[f32; 4]>,
     pub favorites: Vec<SavedSearch>,
     pub history: Vec<String>,
+    /// Pasta onde procurar ("Em:"), sem barra final (`C:`, `E:\projetos`).
+    pub scope: Option<String>,
+    pub pinned_folders: Vec<String>,
+    pub recent_scopes: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -91,6 +99,9 @@ impl Default for Prefs {
             window: None,
             favorites: Vec::new(),
             history: Vec::new(),
+            scope: None,
+            pinned_folders: Vec::new(),
+            recent_scopes: Vec::new(),
         }
     }
 }
@@ -139,6 +150,13 @@ impl Prefs {
         self.history.insert(0, q.to_string());
         self.history.truncate(MAX_HISTORY);
     }
+
+    /// Pasta usada por último vai para o topo das recentes (sem repetir).
+    pub fn push_recent_scope(&mut self, folder: &str) {
+        self.recent_scopes.retain(|f| !f.eq_ignore_ascii_case(folder));
+        self.recent_scopes.insert(0, folder.to_string());
+        self.recent_scopes.truncate(MAX_RECENT_SCOPES);
+    }
 }
 
 #[cfg(test)]
@@ -173,10 +191,23 @@ mod tests {
             date: String::new(),
             size: String::new(),
             search_content: false,
+            scope: None,
         };
         p.add_favorite(fav("a", "1"));
         p.add_favorite(fav("b", "2"));
         p.add_favorite(fav("a", "3"));
         assert_eq!(p.favorites.iter().map(|f| f.query.as_str()).collect::<Vec<_>>(), ["3", "2"]);
+    }
+
+    #[test]
+    fn recent_scopes_are_unique_newest_first_and_capped() {
+        let mut p = Prefs::default();
+        for i in 0..10 {
+            p.push_recent_scope(&format!(r"C:\p{i}"));
+        }
+        p.push_recent_scope(r"c:\P5");
+        assert_eq!(p.recent_scopes.len(), 8);
+        assert_eq!(p.recent_scopes[0], r"c:\P5");
+        assert_eq!(p.recent_scopes.iter().filter(|f| f.eq_ignore_ascii_case(r"C:\p5")).count(), 1);
     }
 }
