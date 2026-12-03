@@ -40,6 +40,7 @@ Estão no escopo:
 - **Serviço do Windows (`crates/service`)**: roda como SYSTEM e expõe um named pipe local, `\\.\pipe\buscaultra`, disponível apenas para usuários autenticados localmente. Problemas que permitam a um usuário comum elevar privilégios, contornar a checagem de autenticação do pipe ou executar ações que não deveria são críticos.
 - **Leitura de conteúdo (`crates/content`)**: a funcionalidade `content:` lê arquivos personificando o cliente do pipe. Problemas que permitam ler arquivos fora das permissões do usuário que fez a consulta são críticos.
 - **Instalador NSIS (`installer/`)**: problemas de integridade, de elevação de privilégio durante a instalação ou de caminhos inseguros.
+- **Atualização automática (`crates/gui/src/update.rs`)**: consulta as releases deste repositório no GitHub por HTTPS e executa o instalador baixado. Problemas que permitam trocar o instalador ou o endereço de download são críticos.
 - **Servidor MCP (`bu.exe`, modo stdio)**: entradas que possam levar a execução de comandos, leitura ou escrita fora do escopo pedido, ou vazamento de dados para terceiros.
 - **Dependências**: vulnerabilidades em dependências só são relevantes se o BuscaUltra as expõe de fato.
 

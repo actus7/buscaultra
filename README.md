@@ -1,109 +1,232 @@
-# BuscaUltra
+<p align="center">
+  <img src="docs/assets/banner.png" alt="BuscaUltra: ache qualquer arquivo do Windows no instante em que digita" width="100%">
+</p>
 
-Busca instantânea de arquivos para Windows, com uma interface moderna.
+<p align="center">
+  <a href="https://github.com/actus7/buscaultra/releases/latest"><img alt="Versão" src="https://img.shields.io/github/v/release/actus7/buscaultra?label=vers%C3%A3o&color=0067c0"></a>
+  <a href="https://github.com/actus7/buscaultra/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/actus7/buscaultra/total?label=downloads&color=6f42c1"></a>
+  <a href="https://github.com/actus7/buscaultra/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/actus7/buscaultra/ci.yml?branch=main&label=CI"></a>
+  <img alt="Windows 10 e 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
+  <img alt="Feito em Rust" src="https://img.shields.io/badge/feito%20em-Rust-b7410e?logo=rust&logoColor=white">
+  <a href="LICENSE"><img alt="Licença: PolyForm Noncommercial" src="https://img.shields.io/badge/licen%C3%A7a-PolyForm%20Noncommercial-2ea44f"></a>
+</p>
 
-- **Instantâneo**: lê a MFT do NTFS diretamente — milhões de arquivos indexados em segundos.
-- **Sempre atualizado**: acompanha o USN Journal; arquivos criados, renomeados ou apagados aparecem/somem na hora.
-- **Sintaxe de busca poderosa** (`*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `content:`, `dupe:`…) **mais apelidos em português** (`dm:hoje`, `pasta:`, `imagem:`, `dc:31/12/2023`…).
-- **Interface moderna**: cor de destaque do Windows, tema claro/escuro, seletor "Em:" para buscar só numa pasta (ou arrastar a pasta para a janela), busca por nome ou dentro dos arquivos, filtros rápidos por tipo/data/tamanho, painel de detalhes com miniatura do Windows e prévia de texto, favoritos e histórico, destaque do termo buscado.
-- **Indexação em segundo plano**: a busca funciona enquanto o índice é construído; o progresso aparece só na barra de status.
-- **Integração com o Windows**: arrastar para outros apps, copiar/recortar arquivos, lixeira, renomear, propriedades, "Abrir com", terminal na pasta, executar como administrador, menu "Buscar nesta pasta com BuscaUltra" no Explorer, atalho global (`Ctrl+Alt+Espaço`), bandeja e início com o Windows.
-- **Linha de comando**: `bu.exe` (equivalente ao `es.exe`).
+<p align="center">
+  <b>Busca instantânea de arquivos para Windows</b>, com interface moderna, busca dentro dos arquivos e integração com agentes de IA.<br>
+  Gratuito para uso pessoal. Código-fonte aberto para ler, estudar e melhorar.
+</p>
 
-## Instalação
+<p align="center">
+  <a href="https://github.com/actus7/buscaultra/releases/latest"><b>⬇ Baixar o instalador</b></a>
+  &nbsp;·&nbsp;
+  <a href="#recursos">Recursos</a>
+  &nbsp;·&nbsp;
+  <a href="docs/SINTAXE.md">Sintaxe de busca</a>
+  &nbsp;·&nbsp;
+  <a href="#agentes-de-ia-mcp">Agentes de IA</a>
+  &nbsp;·&nbsp;
+  <a href="#compilar-a-partir-do-código">Compilar</a>
+</p>
 
-Execute `BuscaUltra_1.0.0_x64-setup.exe` (pede permissão de administrador uma vez para instalar o serviço de indexação).
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Digitando no BuscaUltra: os resultados aparecem a cada tecla, com prévia da foto no painel lateral" width="92%">
+</p>
 
-Instalação silenciosa: `BuscaUltra_1.0.0_x64-setup.exe /S`
+## Por que o BuscaUltra
 
-O instalador:
-1. copia `BuscaUltra.exe`, `buscaultra-service.exe` e `bu.exe` para `C:\Program Files\BuscaUltra`;
-2. instala e inicia o serviço **BuscaUltra** (LocalSystem, início automático, reinício em caso de falha);
-3. adiciona "Buscar nesta pasta com BuscaUltra" ao menu de contexto de pastas e unidades.
+A busca do Windows varre pastas e depende de um índice que nunca está completo. O BuscaUltra lê a **tabela mestra de arquivos (MFT)** do NTFS diretamente e acompanha cada mudança pelo **USN Journal**. O resultado é um índice de todos os arquivos do computador, sempre atualizado, que responde enquanto você digita.
 
-A desinstalação (Configurações › Aplicativos) remove serviço e menu de contexto. Configuração e log ficam em `%ProgramData%\BuscaUltra`.
-
-## Uso rápido
-
-| Ação | Como |
+| | |
 |---|---|
-| Mostrar/ocultar de qualquer lugar | `Ctrl+Alt+Espaço` (configurável) |
-| Abrir / mostrar na pasta | `Enter` / `Ctrl+Enter` (ou duplo clique) |
-| Copiar / recortar arquivos | `Ctrl+C` / `Ctrl+X` — cole no Explorer |
+| ⚡ **Instantâneo** | 6,8 milhões de itens em três unidades, respostas em 30 a 100 ms. |
+| 🔄 **Sempre em dia** | Arquivo criado, renomeado ou apagado aparece ou some na hora, sem reindexar. |
+| 🔎 **Dentro dos arquivos** | Modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia. |
+| 🧭 **Sintaxe poderosa** | `*.pdf`, `size:>1gb`, `dm:hoje`, `ext:`, `regex:`, `dupe:`… com apelidos em português. |
+| 🤖 **Feito para agentes de IA** | Servidor MCP pronto: Claude, Cursor, Codex e outros acham arquivos sem varrer o disco. |
+| 🪶 **Leve e nativo** | 100% Rust, sem navegador embutido. O serviço indexa e a interface só desenha. |
+| 🚀 **Atualiza sozinho** | Avisa quando sai versão nova: um clique em **Atualizar** e pronto. |
+
+<sub>Medido com o `bu.exe` (contando o início do processo) num computador com 6.804.396 itens indexados, versão de release.</sub>
+
+## Recursos
+
+### Busca enquanto você digita
+
+- Cada palavra precisa aparecer no nome: `relatorio 2026` acha "Relatório anual 2026.pdf".
+- **Em:** limita a busca a uma pasta. Escolha no menu, arraste a pasta para a janela ou use "Buscar nesta pasta com BuscaUltra" no Explorador.
+- Filtros rápidos por tipo (Documentos, Imagens, Áudio, Vídeo…), data e tamanho.
+- Favoritos, histórico e exportação dos resultados (CSV, TXT ou EFU).
+
+### Busca dentro dos arquivos
+
+<p align="center">
+  <img src="docs/assets/conteudo.png" alt="Modo Conteúdo: busca por 'prazo de entrega' com o trecho destacado na prévia do arquivo" width="88%">
+</p>
+
+No modo **Conteúdo** (`Alt+T`), o BuscaUltra procura o texto dentro dos arquivos. Um índice de conteúdo construído em segundo plano acelera a busca, e o que ainda não foi indexado é lido na hora, em paralelo, com as permissões de quem está buscando.
+
+### Tema claro e escuro, do jeito do Windows
+
+<p align="center">
+  <img src="docs/assets/temas.png" alt="A mesma busca nos temas claro e escuro, com a miniatura da foto no painel de detalhes" width="88%">
+</p>
+
+Segue o tema e a cor de destaque do sistema. O painel de detalhes mostra a miniatura do Windows, a prévia de texto e as informações do arquivo.
+
+### Integrado ao Windows
+
+Arrastar para outros apps, copiar e recortar arquivos, lixeira, renomear, propriedades, "Abrir com", terminal na pasta, executar como administrador, atalho global, bandeja e início com o Windows.
+
+| Ação | Atalho |
+|---|---|
+| Mostrar ou ocultar de qualquer lugar | `Ctrl+Alt+Espaço` (configurável) |
+| Abrir / mostrar na pasta | `Enter` / `Ctrl+Enter` |
+| Copiar / recortar arquivos | `Ctrl+C` / `Ctrl+X` |
 | Copiar caminho completo | `Ctrl+Shift+C` |
 | Renomear / Lixeira / excluir de vez | `F2` / `Del` / `Shift+Del` |
-| Propriedades | `Alt+Enter` |
-| Favoritar busca / exportar | `Ctrl+D` / `Ctrl+E` (CSV, TXT ou EFU) |
-| Painel de detalhes | `Alt+P` |
-| Buscar por nome / dentro dos arquivos | `Alt+T` |
-| Opções: maiúsculas, palavra, caminho, regex | `Alt+C`, `Alt+W`, `Alt+U`, `Alt+R` |
-| Sintaxe | `F1` |
+| Menu de contexto / propriedades | `Shift+F10` / `Alt+Enter` |
+| Favoritar busca / exportar | `Ctrl+D` / `Ctrl+E` |
+| Painel de detalhes / modo Conteúdo | `Alt+P` / `Alt+T` |
+| Maiúsculas, palavra inteira, caminho, regex | `Alt+C`, `Alt+W`, `Alt+U`, `Alt+R` |
+| Ajuda da sintaxe | `F1` |
 
-Sintaxe completa em [docs/SINTAXE.md](docs/SINTAXE.md).
+### Sintaxe de busca
+
+```text
+*.iso size:>1gb                     imagens de disco grandes
+dm:hoje !ext:tmp;log                o que mudou hoje, sem temporários
+pasta: node_modules depth:<4        pastas node_modules perto da raiz
+ext:txt content:"contrato"          arquivos de texto que mencionam "contrato"
+dupe: pic:                          fotos com nome repetido
+regex:"^IMG_\d{8}"                  fotos de celular
+```
+
+Referência completa em [docs/SINTAXE.md](docs/SINTAXE.md).
 
 ### Linha de comando
 
-```
+```text
 bu relatorio *.pdf            caminhos completos, um por linha
-bu -n 20 -s size -d ext:iso   20 maiores .iso
+bu -n 20 -s size -d ext:iso   as 20 maiores imagens .iso
 bu --size dm:hoje             com tamanho e data
 bu --status                   estado do índice
 ```
 
-`bu mcp` expõe busca e estado do índice a agentes de IA via stdio. A aba **Configurações → Agentes de IA** e o comando `bu agents` permitem instalar ou remover a integração na conta atual. Remova a integração em cada conta antes de desinstalar o aplicativo.
+## Agentes de IA (MCP)
 
-## Arquitetura
+O `bu.exe mcp` é um servidor [MCP](https://modelcontextprotocol.io) (stdio). Com ele, um agente de IA encontra arquivos pelo índice em milissegundos, em vez de varrer pastas com `find` ou `dir /s`.
 
+| Ferramenta | O que faz |
+|---|---|
+| `search_files` | Busca por nome (`query`), dentro de uma pasta (`folder`) e por texto dentro dos arquivos (`content`), com ordenação e limite. |
+| `index_status` | Unidades indexadas, quantidade de itens e progresso do índice de conteúdo. |
+
+O instalador detecta os agentes do computador (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, Codex CLI) e oferece a integração. Depois, ligue ou desligue em **Configurações › Agentes de IA** ou com `bu agents`. Para outros agentes:
+
+```json
+{
+  "mcpServers": {
+    "buscaultra": {
+      "command": "C:\\Program Files\\BuscaUltra\\bu.exe",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
-┌─────────────────────┐   named pipe    ┌──────────────────────────────┐
-│ BuscaUltra.exe      │ ◄────────────► │ buscaultra-service.exe       │
-│ (egui, usuário)     │  \\.\pipe\     │ (serviço, LocalSystem)       │
-│ interface, ações    │  buscaultra    │ MFT + USN → índice em RAM    │
-└─────────────────────┘                │ busca paralela (rayon)       │
-┌─────────────────────┐                └──────────────────────────────┘
-│ bu.exe (CLI)        │ ◄──────────────────────┘
-└─────────────────────┘
-```
 
-Detalhes em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+## Instalação
+
+1. Baixe `BuscaUltra_x.y.z_x64-setup.exe` na [página de releases](https://github.com/actus7/buscaultra/releases/latest).
+2. Execute. O instalador pede permissão de administrador uma vez, para instalar o serviço de indexação.
+3. Pronto: abra pelo menu Iniciar ou com `Ctrl+Alt+Espaço`.
+
+Depois disso, o BuscaUltra se mantém atualizado: a cada 30 minutos ele verifica se há versão nova e, se houver, o botão **Atualizar** aparece na barra. Um clique baixa e instala a nova versão, e o app reabre sozinho. Para verificar na hora ou desligar a verificação, use **Configurações › Sobre › Atualizações**.
+
+> [!NOTE]
+> O instalador ainda não tem assinatura digital. Se o SmartScreen avisar, clique em **Mais informações › Executar assim mesmo**. Para conferir o download, compare `(Get-FileHash .\BuscaUltra_x.y.z_x64-setup.exe).Hash` com o `SHA256SUMS.txt` da release.
+
+Instalação silenciosa: `BuscaUltra_x.y.z_x64-setup.exe /S`. Requer Windows 10 ou 11 (x64).
+
+O instalador copia `BuscaUltra.exe`, `buscaultra-service.exe` e `bu.exe` para `C:\Program Files\BuscaUltra`, instala o serviço **BuscaUltra** (início automático) e adiciona "Buscar nesta pasta com BuscaUltra" ao menu das pastas. A desinstalação, em Configurações › Aplicativos, remove tudo isso. Configuração e log ficam em `%ProgramData%\BuscaUltra`.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    subgraph Usuário
+        GUI["BuscaUltra.exe<br/>interface (egui)"]
+        CLI["bu.exe<br/>linha de comando e MCP"]
+        AI["Agentes de IA"]
+    end
+    subgraph Serviço["buscaultra-service.exe (serviço do Windows)"]
+        IDX["Índice em memória<br/>nomes, tamanhos, datas"]
+        CNT["Índice de conteúdo<br/>trigramas + Roaring bitmaps"]
+    end
+    NTFS[("NTFS<br/>MFT + USN Journal")]
+    AI -- MCP stdio --> CLI
+    GUI -- named pipe --> IDX
+    CLI -- named pipe --> IDX
+    IDX --- CNT
+    NTFS -- leitura direta e mudanças em tempo real --> IDX
+```
 
 | Pasta | Conteúdo |
 |---|---|
 | `crates/core` | índice, leitor de MFT, USN Journal, varredura, linguagem de busca, protocolo IPC |
-| `crates/service` | serviço Windows (gerência de volumes + servidor de pipe) |
-| `crates/cli` | `bu.exe` |
-| `crates/gui` | aplicativo desktop em egui/eframe (interface, bandeja, atalho, shell do Windows) |
-| `installer` | script do instalador (NSIS) |
-| `scripts` | build do instalador e utilidades de teste |
+| `crates/content` | índice de conteúdo (trigramas, segmentos mapeados em memória) |
+| `crates/service` | serviço do Windows: gerência de volumes e servidor do pipe |
+| `crates/cli` | `bu.exe` e o servidor MCP |
+| `crates/gui` | aplicativo desktop em egui/eframe |
+| `installer`, `scripts` | instalador NSIS e build |
 
-## Compilar
+Detalhes em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
-Requisitos: Rust 1.91+ (`x86_64-pc-windows-msvc`), Windows 10/11 e, para o instalador, NSIS 3 (`winget install NSIS.NSIS`).
+## Privacidade e segurança
+
+- Tudo fica no seu computador. O BuscaUltra não coleta dados. A única conexão é a verificação de atualizações, que consulta as releases públicas deste repositório no GitHub e pode ser desligada nas Configurações.
+- O serviço roda como SYSTEM, mas o pipe aceita só usuários locais autenticados. Conexões remotas são recusadas.
+- A busca dentro dos arquivos lê o conteúdo **com as permissões de quem busca**: ninguém lê arquivos aos quais não tem acesso.
+- Alterar o índice exige administrador. "Desbloquear…" eleva só as Configurações, e o app volta ao modo normal ao fechá-las.
+- Como em todo indexador do NTFS, os **nomes** de arquivos do volume ficam visíveis para usuários locais.
+
+Encontrou uma vulnerabilidade? Veja o [SECURITY.md](SECURITY.md).
+
+## Compilar a partir do código
+
+Requisitos: Windows 10 ou 11, [Rust](https://rustup.rs) 1.91+ (`x86_64-pc-windows-msvc`). Para o instalador, também [NSIS 3](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`) e `cargo install cargo-about --locked --features cli`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# → target\release\bundle\BuscaUltra_1.0.0_x64-setup.exe
-```
+# testes e lint
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets -- -D warnings
 
-Desenvolvimento (sem instalar o serviço):
-
-```powershell
-# terminal 1 — serviço em primeiro plano (sem admin usa varredura em vez da MFT)
+# desenvolvimento, sem instalar o serviço
+# terminal 1: serviço em primeiro plano (sem administrador ele usa varredura em vez da MFT)
 $env:BUSCAULTRA_DATA = "$PWD\target\dev-data"; cargo run -p buscaultra-service -- console
-# terminal 2 — interface
+# terminal 2: interface
 cargo run -p buscaultra
+
+# instalador
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+# → target\release\bundle\BuscaUltra_<versão>_x64-setup.exe + SHA256SUMS.txt
 ```
 
-Execute `cargo test --workspace --locked` para testar o núcleo, o pipe e a CLI. O teste do leitor de MFT usa uma imagem NTFS real criada por `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g). Sem a imagem, esse teste é pulado.
+O teste do leitor de MFT usa uma imagem NTFS real criada por `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g). Sem a imagem, esse teste é pulado.
 
-## Segurança
+## Contribuir
 
-- O serviço roda como SYSTEM, mas o pipe aceita apenas usuários autenticados locais (conexões remotas são rejeitadas).
-- Para alterar a configuração do índice ou reindexar, saia do BuscaUltra pela bandeja e abra o aplicativo como administrador. Atualize aplicativo, CLI e serviço juntos ao instalar uma nova versão.
-- Ações sobre arquivos (abrir, excluir, renomear, copiar) são executadas pelo aplicativo com as permissões do usuário logado.
-- `content:` lê arquivos **personificando o usuário do pipe**, então ninguém lê conteúdo de arquivos aos quais não tem acesso.
-- Como em todo indexador do NTFS, **nomes** de arquivos de todo o volume ficam visíveis para qualquer usuário local.
+Bugs, ideias e pull requests são bem-vindos. Leia o [CONTRIBUTING.md](CONTRIBUTING.md) e o [Código de Conduta](CODE_OF_CONDUCT.md). As mudanças de cada versão estão no [CHANGELOG.md](CHANGELOG.md).
 
 ## Licença
 
-MIT
+O BuscaUltra é **código-fonte disponível** sob a [PolyForm Noncommercial 1.0.0](LICENSE).
+
+| ✅ Pode | ❌ Não pode |
+|---|---|
+| Usar de graça em casa, nos estudos e em projetos pessoais | Vender o BuscaUltra ou cobrar por ele |
+| Usar em escolas, ONGs, órgãos públicos e instituições de pesquisa | Usar com fins comerciais, como dentro de uma empresa |
+| Ler, modificar e compartilhar o código, mantendo a licença e o aviso de copyright | Incluir o código em produtos ou serviços comerciais |
+
+Quer usar com fins comerciais? Abra uma [issue](https://github.com/actus7/buscaultra/issues) para conversarmos sobre uma licença comercial.
+
+Copyright © 2026 Alex Schmitt. As licenças dos componentes de terceiros acompanham o instalador (`THIRD_PARTY_LICENSES.html`).

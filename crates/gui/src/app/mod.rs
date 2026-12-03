@@ -96,6 +96,10 @@ pub struct App {
     chrome_dark: Option<bool>,
     focused: bool,
     perf: crate::perf::Perf,
+    updater: crate::update::Updater,
+    /// Última versão anunciada e último erro mostrado (avisos uma vez só).
+    update_seen: Option<String>,
+    update_error_seen: Option<String>,
 }
 
 /// Ícone num círculo suave, título, texto e um botão opcional; devolve se foi clicado.
@@ -153,6 +157,7 @@ impl App {
         }
         start.listener.spawn(system.sender.clone(), ctx.clone());
         let (outcomes_tx, outcomes) = channel();
+        let updater = crate::update::Updater::spawn(ctx.clone(), prefs.auto_update);
         let mut app = Self {
             ctx: ctx.clone(),
             prefs,
@@ -199,6 +204,9 @@ impl App {
             chrome_dark: None,
             focused: true,
             perf: crate::perf::Perf::new(),
+            updater,
+            update_seen: None,
+            update_error_seen: None,
         };
         app.worker.set_status_visible(app.visible);
         app.worker.request_status();
@@ -474,6 +482,54 @@ impl App {
         ui.add(btn).on_hover_text(tip)
     }
 
+    /// Avisa uma vez de cada versão nova e de cada erro; fecha para o instalador.
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        use crate::update::Phase;
+        let st = self.updater.status();
+        if let Some(r) = st.available.as_ref().filter(|r| self.update_seen.as_ref() != Some(&r.version)) {
+            self.update_seen = Some(r.version.clone());
+            self.toast(format!("BuscaUltra {} disponível. Clique em Atualizar.", r.version));
+        }
+        if let Some(e) = st.error.filter(|e| self.update_error_seen.as_ref() != Some(e)) {
+            self.update_error_seen = Some(e.clone());
+            self.toast_error(e);
+        }
+        if st.phase == Phase::Installing && !self.quitting {
+            self.save_prefs();
+            self.quit(ctx);
+        }
+    }
+
+    /// Botão Atualizar, pulsando, enquanto há versão nova.
+    fn update_button(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Phase;
+        const PULSE_HZ: f64 = 0.8;
+        const FRAME_MS: u64 = 40;
+        let st = self.updater.status();
+        let Some(release) = &st.available else { return };
+        let p = theme::palette(ui.ctx());
+        let busy = matches!(st.phase, Phase::Downloading | Phase::Installing);
+        let label = if busy { "Atualizando…" } else { "Atualizar" };
+        let button = egui::Button::new(RichText::new(label).color(p.on_accent).strong())
+            .fill(p.accent)
+            .corner_radius(14)
+            .min_size(egui::vec2(0.0, 30.0));
+        let resp = ui.add_enabled(!busy, button).on_hover_text(format!("Instalar a versão {} agora", release.version));
+        if busy {
+            ui.add(egui::Spinner::new());
+        } else {
+            // Brilho que respira em volta do botão.
+            let t = ((ui.input(|i| i.time) * PULSE_HZ * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+            let glow = p.accent.gamma_multiply(0.15 + 0.45 * (1.0 - t));
+            ui.painter().rect_stroke(resp.rect.expand(1.5 + 3.0 * t), 14.0 + 3.0 * t, egui::Stroke::new(2.0, glow), egui::StrokeKind::Outside);
+            ui.ctx().request_repaint_after(Duration::from_millis(FRAME_MS));
+        }
+        if resp.clicked() {
+            self.updater.install();
+        }
+        ui.add_space(6.0);
+    }
+
     /// Em ordem inversa (o layout é da direita para a esquerda): ⋯ fica na ponta.
     fn tools(&mut self, ui: &mut egui::Ui) {
         let more = Self::tool_button(ui, theme::icon::MORE, "Mais");
@@ -501,6 +557,7 @@ impl App {
             egui::Popup::close_all(ui.ctx());
             self.apply_favorite_choice(c);
         }
+        self.update_button(ui);
     }
 
     fn toggle_preview(&mut self) {
@@ -624,6 +681,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_update(ctx);
         while let Ok(ev) = self.system.events.try_recv() {
             match ev {
                 SysEvent::Toggle => {

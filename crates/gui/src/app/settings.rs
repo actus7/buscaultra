@@ -745,6 +745,43 @@ impl App {
         s.agents = agents::list();
     }
 
+    fn updates_group(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Phase;
+        let p = theme::palette(ui.ctx());
+        let st = self.updater.status();
+        group(ui, "Atualizações", |ui| {
+            field(ui, "Verificar automaticamente", "Procura uma versão nova a cada 30 minutos", |ui| {
+                if switch(ui, &mut self.prefs.auto_update) {
+                    self.updater.set_auto(self.prefs.auto_update);
+                    self.save_prefs();
+                }
+            });
+            let (title, hint) = match (&st.phase, &st.available, &st.error) {
+                (Phase::Checking, ..) => ("Verificando…".to_string(), String::new()),
+                (Phase::Downloading | Phase::Installing, Some(r), _) => (format!("Instalando a versão {}…", r.version), "O BuscaUltra reabre sozinho ao terminar".to_string()),
+                (_, Some(r), _) => (format!("Versão {} disponível", r.version), format!("Você usa a {}", env!("CARGO_PKG_VERSION"))),
+                (_, None, Some(e)) => ("Não foi possível verificar".to_string(), e.clone()),
+                (_, None, None) => (
+                    "Você tem a versão mais recente".to_string(),
+                    st.checked_at.as_ref().map_or_else(|| format!("Versão {}", env!("CARGO_PKG_VERSION")), |t| format!("Versão {} · verificado às {t}", env!("CARGO_PKG_VERSION"))),
+                ),
+            };
+            field(ui, &title, &hint, |ui| {
+                let idle = st.phase == Phase::Idle;
+                if st.available.is_some() {
+                    let button = egui::Button::new(RichText::new("Atualizar agora").color(p.on_accent)).fill(p.accent).min_size(egui::vec2(0.0, 28.0));
+                    if ui.add_enabled(idle, button).clicked() {
+                        self.updater.install();
+                    }
+                } else if st.phase == Phase::Checking {
+                    ui.add(egui::Spinner::new());
+                } else if ui.add_enabled(idle, egui::Button::new("Buscar atualizações").min_size(egui::vec2(0.0, 28.0))).clicked() {
+                    self.updater.check_now();
+                }
+            });
+        });
+    }
+
     fn about_tab(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         ui.heading("Sobre");
@@ -767,6 +804,7 @@ impl App {
             value(ui, "Linha de comando", "bu.exe <consulta>");
             value(ui, "Agentes de IA", "bu.exe mcp");
         });
+        self.updates_group(ui);
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("© 2026 Alex Schmitt · uso não comercial (PolyForm Noncommercial 1.0.0)").small().color(p.text3));

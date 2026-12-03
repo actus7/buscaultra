@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 ## [1.1.0] - 2026-12-03
 
 ### Adicionado
+- Atualização automática: a cada 30 minutos o BuscaUltra verifica se há versão nova no GitHub. Se houver, o botão **Atualizar** pulsa na barra, e um clique baixa e instala a versão nova e reabre o aplicativo. Em Configurações › Sobre dá para buscar atualizações na hora ou desligar a verificação.
 - Código-fonte público sob a licença [PolyForm Noncommercial 1.0.0](LICENSE): gratuito para uso pessoal e não comercial.
 - MCP: `search_files` aceita `folder` (buscar só dentro de uma pasta) e `content` (texto dentro dos arquivos). O `query` passou a ser opcional.
 - O menu de contexto abre pelo teclado (Shift+F10), sob a linha selecionada.

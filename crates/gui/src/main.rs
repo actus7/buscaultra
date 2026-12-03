@@ -23,6 +23,7 @@ mod service;
 mod shell;
 mod system;
 mod theme;
+mod update;
 mod widgets;
 
 use eframe::egui;

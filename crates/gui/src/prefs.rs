@@ -78,6 +78,8 @@ pub struct Prefs {
     pub scope: Option<String>,
     pub pinned_folders: Vec<String>,
     pub recent_scopes: Vec<String>,
+    /// Verifica novas versões a cada 30 minutos.
+    pub auto_update: bool,
 }
 
 impl Default for Prefs {
@@ -102,6 +104,7 @@ impl Default for Prefs {
             scope: None,
             pinned_folders: Vec::new(),
             recent_scopes: Vec::new(),
+            auto_update: true,
         }
     }
 }

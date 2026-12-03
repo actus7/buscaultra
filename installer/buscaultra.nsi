@@ -40,6 +40,7 @@ VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "© 2026 ${PUBLISHER} · PolyForm Noncommercial 1.0.0"
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "..\crates\gui\icons\icon.ico"
 !define MUI_UNICON "..\crates\gui\icons\icon.ico"
 !define MUI_ABORTWARNING
@@ -137,6 +138,16 @@ SectionEnd
 
 Function .onInit
   SetRegView 64
+FunctionEnd
+
+; Atualização automática do aplicativo: "/S /RELAUNCH" reabre o BuscaUltra
+; (pelo Explorer, sem herdar a elevação do instalador).
+Function .onInstSuccess
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/RELAUNCH" $R1
+  IfErrors +2
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\BuscaUltra.exe"'
 FunctionEnd
 
 Function un.onInit
