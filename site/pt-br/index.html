@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BuscaUltra · Busca instantânea de arquivos para Windows</title>
+<meta name="description" content="Ache qualquer arquivo do Windows no instante em que digita. Índice do NTFS em tempo real, busca dentro dos arquivos e servidor MCP para agentes de IA. Gratuito para uso pessoal.">
+<link rel="alternate" hreflang="pt-BR" href="https://actus7.github.io/buscaultra/pt-br/">
+<link rel="alternate" hreflang="en" href="https://actus7.github.io/buscaultra/">
+<link rel="icon" href="../assets/icon.png">
+<meta property="og:title" content="BuscaUltra · Busca instantânea de arquivos para Windows">
+<meta property="og:description" content="Milhões de arquivos em milissegundos, busca dentro dos arquivos e MCP para agentes de IA.">
+<meta property="og:image" content="https://actus7.github.io/buscaultra/assets/banner-pt-BR.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="./"><img src="../assets/icon.png" alt="" width="28" height="28"> BuscaUltra</a>
+  <nav>
+    <a href="#recursos">Recursos</a>
+    <a href="#agentes">Agentes de IA</a>
+    <a href="https://github.com/actus7/buscaultra">GitHub</a>
+    <a class="lang" href="../" hreflang="en" lang="en">🇺🇸 English</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="eyebrow">Gratuito para uso pessoal · Windows 10 e 11</p>
+    <h1>Ache qualquer arquivo do Windows<br><span class="grad">no instante em que digita.</span></h1>
+    <p class="lead">O BuscaUltra lê a tabela de arquivos do NTFS diretamente e acompanha cada mudança. Milhões de arquivos, respostas em milissegundos, busca dentro dos documentos e um servidor embutido para agentes de IA.</p>
+    <div class="cta">
+      <a class="btn primary" data-download href="https://github.com/actus7/buscaultra/releases/latest">⬇ Baixar para Windows</a>
+      <a class="btn" href="https://github.com/actus7/buscaultra/blob/main/README.pt-BR.md">Ver o código</a>
+    </div>
+    <p class="fine" data-version>Instalador 64 bits · atualiza sozinho</p>
+    <div class="shot"><img src="../assets/demo.gif" alt="Digitando no BuscaUltra: os resultados mudam a cada tecla, com prévia da foto" width="1000" height="610"></div>
+  </section>
+
+  <section class="stats">
+    <div><b>6,8 mi</b><span>itens indexados</span></div>
+    <div><b>30–100 ms</b><span>por busca</span></div>
+    <div><b>0</b><span>reindexações: mudanças aparecem na hora</span></div>
+    <div><b>100%</b><span>Rust, sem navegador embutido</span></div>
+  </section>
+
+  <section id="recursos" class="grid">
+    <h2 class="sr-only">Recursos</h2>
+    <article><i>⚡</i><h3>Instantâneo</h3><p>Lê a tabela mestra de arquivos e acompanha o USN Journal. Os resultados aparecem enquanto você digita, em todas as unidades.</p></article>
+    <article><i>🔎</i><h3>Dentro dos arquivos</h3><p>O modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia.</p></article>
+    <article><i>🧭</i><h3>Sintaxe poderosa</h3><p><code>*.pdf</code>, <code>size:&gt;1gb</code>, <code>dm:hoje</code>, <code>regex:</code>, <code>dupe:</code> e busca por pasta.</p></article>
+    <article><i>🪟</i><h3>Nativo do Windows</h3><p>Cor de destaque, temas claro e escuro, arrastar e soltar, Lixeira, atalho global e menu no Explorador.</p></article>
+    <article><i>🔒</i><h3>Privado</h3><p>Tudo fica no seu computador. O conteúdo é lido com as permissões de quem está buscando.</p></article>
+    <article><i>🚀</i><h3>Atualiza sozinho</h3><p>Quando sai uma versão nova, o botão Atualizar brilha. Um clique e pronto.</p></article>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Busque dentro dos seus arquivos</h2>
+      <p>Mude para o modo Conteúdo e digite o que você lembra. Um índice em segundo plano deixa tudo rápido, e a prévia vai direto ao trecho encontrado.</p>
+    </div>
+    <img src="../assets/content.png" alt="Modo Conteúdo com o texto encontrado destacado na prévia" loading="lazy">
+  </section>
+
+  <section class="split reverse">
+    <div>
+      <h2>Claro, escuro e do seu jeito</h2>
+      <p>Segue o tema e a cor de destaque do Windows. O painel de detalhes mostra miniaturas reais, prévia de texto e as informações do arquivo.</p>
+    </div>
+    <img src="../assets/themes.png" alt="A mesma busca nos temas claro e escuro" loading="lazy">
+  </section>
+
+  <section id="agentes" class="agents">
+    <h2>Feito para agentes de IA</h2>
+    <p>O BuscaUltra vem com um servidor MCP. Claude, Cursor, Codex, Gemini CLI e outros agentes acham arquivos pelo índice em milissegundos, em vez de varrer pastas. O instalador detecta seus agentes e faz a conexão para você.</p>
+<pre><code>{
+  "mcpServers": {
+    "buscaultra": {
+      "command": "C:\\Program Files\\BuscaUltra\\bu.exe",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+  </section>
+
+  <section class="final">
+    <h2>Chega de esperar a busca.</h2>
+    <a class="btn primary" data-download href="https://github.com/actus7/buscaultra/releases/latest">⬇ Baixar o BuscaUltra</a>
+    <p class="fine">Ainda sem assinatura digital: se o SmartScreen avisar, escolha <b>Mais informações › Executar assim mesmo</b>.</p>
+  </section>
+</main>
+
+<footer>
+  <p>© 2026 Alex Schmitt · Código-fonte disponível sob a <a href="https://github.com/actus7/buscaultra/blob/main/LICENSE">PolyForm Noncommercial 1.0.0</a> · gratuito para uso pessoal e não comercial.</p>
+</footer>
+<script src="../download.js" defer></script>
+</body>
+</html>

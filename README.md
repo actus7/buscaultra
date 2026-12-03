@@ -1,0 +1,239 @@
+<p align="center">🇧🇷 <a href="README.pt-BR.md">Leia em português</a></p>
+
+<p align="center">
+  <img src="docs/assets/banner.png" alt="BuscaUltra: find any file on Windows the instant you type" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/actus7/buscaultra/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/actus7/buscaultra?color=0067c0"></a>
+  <a href="https://github.com/actus7/buscaultra/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/actus7/buscaultra/total?color=6f42c1"></a>
+  <a href="https://github.com/actus7/buscaultra/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/actus7/buscaultra/ci.yml?branch=main&label=CI"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
+  <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?logo=rust&logoColor=white">
+  <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-2ea44f"></a>
+</p>
+
+<p align="center">
+  <b>Instant file search for Windows</b>, with a modern interface, search inside files and built-in support for AI agents.<br>
+  Free for personal use. Source code open to read, learn from and improve.
+</p>
+
+<p align="center">
+  <a href="https://github.com/actus7/buscaultra/releases/latest"><b>⬇ Download the installer</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://actus7.github.io/buscaultra/">Website</a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="docs/SYNTAX.md">Search syntax</a>
+  &nbsp;·&nbsp;
+  <a href="#ai-agents-mcp">AI agents</a>
+  &nbsp;·&nbsp;
+  <a href="#building-from-source">Build</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Typing in BuscaUltra: results update on every keystroke, with a photo preview in the side panel" width="92%">
+</p>
+
+> [!NOTE]
+> The app interface is in Brazilian Portuguese today. An English interface is on the roadmap.
+
+## Why BuscaUltra
+
+Windows Search walks folders and relies on an index that is never quite complete. BuscaUltra reads the NTFS **Master File Table (MFT)** directly and follows every change through the **USN Journal**. The result is an index of every file on the computer, always current, that answers while you type.
+
+| | |
+|---|---|
+| ⚡ **Instant** | 6.8 million items across three drives, answers in 30 to 100 ms. |
+| 🔄 **Always current** | Files created, renamed or deleted show up or disappear right away, no reindexing. |
+| 🔎 **Inside files** | Content mode searches text in documents and code, with the match highlighted in the preview. |
+| 🧭 **Powerful syntax** | `*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `dupe:`… plus Portuguese aliases. |
+| 🤖 **Made for AI agents** | Built-in MCP server: Claude, Cursor, Codex and others find files without crawling the disk. |
+| 🦀 **100% Rust** | Service, interface, command line and MCP server: all Rust. No embedded browser, no runtime. |
+| 🚀 **Updates itself** | Tells you when a new version is out: one click on **Atualizar** (Update) and you're done. |
+
+<sub>Measured with `bu.exe` (process startup included) on a computer with 6,804,396 indexed items, release build.</sub>
+
+## Features
+
+### Search as you type
+
+- Every word must appear in the name: `report 2026` finds "Annual report 2026.pdf".
+- **Em:** (In:) limits the search to a folder. Pick it from the menu, drop a folder on the window or use "Search this folder with BuscaUltra" in File Explorer.
+- Quick filters by type (documents, images, audio, video…), date and size.
+- Favorites, history and export of the results (CSV, TXT or EFU).
+
+### Search inside files
+
+<p align="center">
+  <img src="docs/assets/content.png" alt="Content mode: searching 'prazo de entrega' with the match highlighted in the file preview" width="88%">
+</p>
+
+In **Content** mode (`Alt+T`), BuscaUltra looks for text inside files. A content index built in the background speeds it up, and anything not indexed yet is read on demand, in parallel, with the permissions of the person searching.
+
+### Light and dark, the Windows way
+
+<p align="center">
+  <img src="docs/assets/themes.png" alt="The same search in light and dark themes, with the photo thumbnail in the details panel" width="88%">
+</p>
+
+Follows the system theme and accent color. The details panel shows the Windows thumbnail, a text preview and the file information.
+
+### Built into Windows
+
+Drag to other apps, copy and cut files, Recycle Bin, rename, properties, "Open with", terminal in the folder, run as administrator, global hotkey, tray icon and start with Windows.
+
+| Action | Shortcut |
+|---|---|
+| Show or hide from anywhere | `Ctrl+Alt+Space` (configurable) |
+| Open / show in folder | `Enter` / `Ctrl+Enter` |
+| Copy / cut files | `Ctrl+C` / `Ctrl+X` |
+| Copy full path | `Ctrl+Shift+C` |
+| Rename / Recycle Bin / delete permanently | `F2` / `Del` / `Shift+Del` |
+| Context menu / properties | `Shift+F10` / `Alt+Enter` |
+| Save search / export | `Ctrl+D` / `Ctrl+E` |
+| Details panel / Content mode | `Alt+P` / `Alt+T` |
+| Match case, whole word, path, regex | `Alt+C`, `Alt+W`, `Alt+U`, `Alt+R` |
+| Syntax help | `F1` |
+
+### Search syntax
+
+```text
+*.iso size:>1gb                     large disk images
+dm:today !ext:tmp;log               what changed today, without temp files
+folder: node_modules depth:<4       node_modules folders near the root
+ext:txt content:"contract"          text files that mention "contract"
+dupe: pic:                          photos with repeated names
+regex:"^IMG_\d{8}"                  phone photos
+```
+
+Full reference in [docs/SYNTAX.md](docs/SYNTAX.md).
+
+### Command line
+
+```text
+bu report *.pdf               full paths, one per line
+bu -n 20 -s size -d ext:iso   the 20 largest .iso images
+bu --size dm:today            with size and date
+bu --status                   index status
+```
+
+## AI agents (MCP)
+
+`bu.exe mcp` is an [MCP](https://modelcontextprotocol.io) server (stdio). With it, an AI agent finds files through the index in milliseconds instead of crawling folders with `find` or `dir /s`.
+
+| Tool | What it does |
+|---|---|
+| `search_files` | Search by name (`query`), inside a folder (`folder`) and by text inside files (`content`), with sorting and limits. |
+| `index_status` | Indexed drives, item counts and content index progress. |
+
+The installer detects the agents on the computer (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, Codex CLI) and offers to connect them. Later, turn it on or off in **Configurações › Agentes de IA** (Settings › AI agents) or with `bu agents`. For other agents:
+
+```json
+{
+  "mcpServers": {
+    "buscaultra": {
+      "command": "C:\\Program Files\\BuscaUltra\\bu.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Installation
+
+1. Download `BuscaUltra_x.y.z_x64-setup.exe` from the [releases page](https://github.com/actus7/buscaultra/releases/latest).
+2. Run it. The installer asks for administrator permission once, to install the indexing service.
+3. Done: open it from the Start menu or with `Ctrl+Alt+Space`.
+
+From then on BuscaUltra keeps itself up to date: every 30 minutes it checks for a new version and, when there is one, the **Atualizar** (Update) button shows up in the toolbar. One click downloads and installs it, and the app reopens by itself. To check right away or turn the check off, go to **Configurações › Sobre › Atualizações** (Settings › About › Updates).
+
+> [!NOTE]
+> The installer is not code-signed yet. If SmartScreen warns you, click **More info › Run anyway**. To verify the download, compare `(Get-FileHash .\BuscaUltra_x.y.z_x64-setup.exe).Hash` with the release's `SHA256SUMS.txt`.
+
+Silent install: `BuscaUltra_x.y.z_x64-setup.exe /S`. Requires Windows 10 or 11 (x64).
+
+The installer copies `BuscaUltra.exe`, `buscaultra-service.exe` and `bu.exe` to `C:\Program Files\BuscaUltra`, installs the **BuscaUltra** service (automatic start) and adds "Search this folder with BuscaUltra" to the folder context menu. Uninstalling from Settings › Apps removes all of it. Settings and logs live in `%ProgramData%\BuscaUltra`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph User
+        GUI["BuscaUltra.exe<br/>interface (egui)"]
+        CLI["bu.exe<br/>command line and MCP"]
+        AI["AI agents"]
+    end
+    subgraph Service["buscaultra-service.exe (Windows service)"]
+        IDX["In-memory index<br/>names, sizes, dates"]
+        CNT["Content index<br/>trigrams + Roaring bitmaps"]
+    end
+    NTFS[("NTFS<br/>MFT + USN Journal")]
+    AI -- MCP stdio --> CLI
+    GUI -- named pipe --> IDX
+    CLI -- named pipe --> IDX
+    IDX --- CNT
+    NTFS -- direct read and live changes --> IDX
+```
+
+| Folder | Contents |
+|---|---|
+| `crates/core` | index, MFT reader, USN Journal, directory walker, query language, IPC protocol |
+| `crates/content` | content index (trigrams, memory-mapped segments) |
+| `crates/service` | Windows service: volume manager and pipe server |
+| `crates/cli` | `bu.exe` and the MCP server |
+| `crates/gui` | desktop app in egui/eframe |
+| `installer`, `scripts` | NSIS installer and build |
+
+Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Privacy and security
+
+- Everything stays on your computer. BuscaUltra collects no data. Its only connection is the update check, which reads this repository's public releases on GitHub and can be turned off in Settings.
+- The service runs as SYSTEM, but the pipe only accepts authenticated local users. Remote connections are rejected.
+- Searching inside files reads content **with the permissions of the person searching**: nobody reads files they can't access.
+- Changing the index requires an administrator. "Desbloquear…" (Unlock) elevates only the Settings window, and the app returns to normal mode when you close it.
+- As with any NTFS indexer, file **names** on the volume are visible to local users.
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+## Building from source
+
+Requirements: Windows 10 or 11, [Rust](https://rustup.rs) 1.91+ (`x86_64-pc-windows-msvc`). For the installer, also [NSIS 3](https://nsis.sourceforge.io) (`winget install NSIS.NSIS`) and `cargo install cargo-about --locked --features cli`.
+
+```powershell
+# tests and lints
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets -- -D warnings
+
+# development, without installing the service
+# terminal 1: service in the foreground (without admin rights it walks directories instead of reading the MFT)
+$env:BUSCAULTRA_DATA = "$PWD\target\dev-data"; cargo run -p buscaultra-service -- console
+# terminal 2: interface
+cargo run -p buscaultra
+
+# installer
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+# → target\release\bundle\BuscaUltra_<version>_x64-setup.exe + SHA256SUMS.txt
+```
+
+The MFT reader test uses a real NTFS image created by `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g). Without the image, that test is skipped.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome, in English or Portuguese. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Every release is described in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+BuscaUltra is **source-available** under the [PolyForm Noncommercial 1.0.0](LICENSE) license.
+
+| ✅ You can | ❌ You can't |
+|---|---|
+| Use it for free at home, for study and personal projects | Sell BuscaUltra or charge for it |
+| Use it in schools, charities, public bodies and research institutions | Use it for commercial purposes, such as inside a company |
+| Read, modify and share the code, keeping the license and copyright notice | Ship the code in commercial products or services |
+
+Want to use it commercially? Open an [issue](https://github.com/actus7/buscaultra/issues) and let's talk about a commercial license.
+
+Copyright © 2026 Alex Schmitt. Third-party licenses ship with the installer (`THIRD_PARTY_LICENSES.html`).

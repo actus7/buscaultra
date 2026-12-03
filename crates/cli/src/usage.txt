@@ -1,0 +1,17 @@
+bu [opções] <consulta...>
+  -n <N>        máximo de resultados (padrão: todos)
+  -s <campo>    ordenar por name|path|size|ext|modified|created
+  -d            ordem decrescente
+  -i            diferenciar maiúsculas/minúsculas
+  -w            palavra inteira
+  -p            casar com o caminho completo
+  -r            consulta é uma expressão regular
+  --size        mostra tamanho e data
+  --status      mostra o estado do índice
+
+bu mcp                     servidor MCP (stdio) para agentes de IA
+bu agents [list]           agentes de IA detectados e onde o MCP está instalado
+bu agents install <ids|--detected|--all>
+bu agents uninstall <ids|--all>
+bu agents snippet          JSON para configurar outros agentes
+(para buscar a palavra "mcp" ou "agents": bu -- mcp)

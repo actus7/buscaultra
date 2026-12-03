@@ -1,0 +1,442 @@
+//! Servidor de named pipe. Uma thread por cliente; cada cliente mantém em cache
+//! o último resultado para paginação rápida (rolagem da lista).
+
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use buscaultra_core::protocol::{
+    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME, SEARCH_CANCELLED,
+};
+use buscaultra_core::search::{self, ContentTerm, ResultId};
+use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use windows_sys::Win32::Security::{CheckTokenMembership, CreateWellKnownSid, RevertToSelf, WinBuiltinAdministratorsSid, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::Pipes::{
+    CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
+};
+
+use crate::log;
+use crate::manager::Manager;
+use crate::pipe::Pipe;
+
+const MAX_CLIENTS: usize = 32;
+static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+struct ClientSlot;
+
+impl ClientSlot {
+    fn acquire() -> Option<Self> {
+        // Reserva e desfaz se passou do limite (o excesso dura só este instante).
+        if ACTIVE_CLIENTS.fetch_add(1, Ordering::Relaxed) < MAX_CLIENTS {
+            Some(Self)
+        } else {
+            ACTIVE_CLIENTS.fetch_sub(1, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        ACTIVE_CLIENTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// DACL: SYSTEM e Administradores total; usuários autenticados leitura/escrita.
+fn security_attributes() -> std::io::Result<SECURITY_ATTRIBUTES> {
+    // GR | GW sem FILE_CREATE_PIPE_INSTANCE para usuários autenticados.
+    let sddl: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)".encode_utf16().chain([0]).collect();
+    let mut sd = std::ptr::null_mut();
+    // SAFETY: SDDL terminado em zero e ponteiro de saída válido.
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, std::ptr::null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 })
+}
+
+pub fn create_pipe(first: bool) -> std::io::Result<Pipe> {
+    let sa = security_attributes()?;
+    let name: Vec<u16> = PIPE_NAME.encode_utf16().chain([0]).collect();
+    let flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    // SAFETY: nome terminado em zero e descritor válido durante a chamada.
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(), flags,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            (MAX_CLIENTS + 2) as u32, 1 << 16, 1 << 16, 0, &sa,
+        )
+    };
+    let error = (handle == INVALID_HANDLE_VALUE).then(std::io::Error::last_os_error);
+    unsafe { LocalFree(sa.lpSecurityDescriptor) };
+    if let Some(error) = error {
+        return Err(error);
+    }
+    // SAFETY: assumimos a posse do handle recém-criado.
+    Pipe::new(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+pub fn serve(mgr: Arc<Manager>, mut pipe: Pipe) {
+    loop {
+        let connected = pipe.connect();
+        // Mantém o nome reservado enquanto prepara a próxima instância.
+        let next = loop {
+            match create_pipe(false) {
+                Ok(next) => break next,
+                Err(e) => {
+                    log(&format!("Não foi possível preparar o pipe: {e}"));
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        };
+        let client = std::mem::replace(&mut pipe, next);
+        if connected.is_err() {
+            continue;
+        }
+        let Some(slot) = ClientSlot::acquire() else { continue };
+        let mgr = mgr.clone();
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            handle_client(mgr, client);
+        }) {
+            log(&format!("Não foi possível atender um cliente: {e}"));
+        }
+    }
+}
+
+struct Cached {
+    params: SearchParams,
+    ids: Vec<ResultId>,
+    highlights: Vec<String>,
+    elapsed_ms: f64,
+    generation: u64,
+    snapshot: String,
+}
+
+struct ClientIdentity;
+
+impl ClientIdentity {
+    fn impersonate(raw: isize) -> Option<Self> {
+        // SAFETY: o handle pertence ao cliente que enviou a requisição atual.
+        (unsafe { ImpersonateNamedPipeClient(raw as _) } != 0).then(|| Self)
+    }
+}
+
+impl Drop for ClientIdentity {
+    fn drop(&mut self) {
+        // Continuar executando após esta falha deixaria a thread sob outra identidade.
+        if unsafe { RevertToSelf() } == 0 {
+            std::process::abort();
+        }
+    }
+}
+
+fn current_identity_is_admin() -> bool {
+    let mut sid = [0u32; 17]; // SECURITY_MAX_SID_SIZE, alinhado para um SID.
+    let mut len = size_of_val(&sid) as u32;
+    let mut member = 0;
+    let sid = sid.as_mut_ptr().cast();
+    // SAFETY: buffer alinhado com tamanho informado e token da thread personificada.
+    unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid, &mut len) != 0
+            && CheckTokenMembership(std::ptr::null_mut(), sid, &mut member) != 0
+            && member != 0
+    }
+}
+
+fn is_admin(raw: isize) -> bool {
+    let Some(_identity) = ClientIdentity::impersonate(raw) else { return false };
+    current_identity_is_admin()
+}
+
+fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
+    let raw = pipe.raw() as isize;
+    let mut cache: Option<Cached> = None;
+    loop {
+        pipe.set_timeout(Duration::from_secs(120));
+        let req: Request = match read_frame(&mut pipe, MAX_REQUEST) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let resp = match req {
+            Request::SetConfig { .. } | Request::Rescan if !is_admin(raw) => Response::Error {
+                message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
+            },
+            Request::Search(p) => search(&mgr, raw, p, &mut cache),
+            Request::Cancel { key } => {
+                cancel(key);
+                Response::Ok
+            }
+            Request::Status => Response::Status(mgr.status(is_admin(raw))),
+            Request::GetConfig => Response::Config { config: mgr.config() },
+            Request::SetConfig { config } => match mgr.set_config(config) {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error { message: format!("Não foi possível salvar a configuração: {e}") },
+            },
+            Request::Rescan => {
+                mgr.request_rescan();
+                Response::Ok
+            }
+        };
+        pipe.set_timeout(Duration::from_secs(30));
+        if write_frame(&mut pipe, &resp).is_err() {
+            return;
+        }
+    }
+}
+
+fn same_query(a: &SearchParams, b: &SearchParams) -> bool {
+    a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending
+}
+
+/// Buscas canceláveis em andamento: a mais recente de cada `cancel_key`.
+static CANCELS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Registra uma busca; com chave, substitui a anterior da mesma chave.
+fn begin_cancellable(key: Option<u64>) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Some(key) = key {
+        let mut all = CANCELS.lock().unwrap_or_else(|p| p.into_inner());
+        all.retain(|(k, _)| *k != key);
+        all.push((key, stop.clone()));
+    }
+    stop
+}
+
+/// Tira o registro, se ainda for desta busca.
+fn end_cancellable(key: Option<u64>, stop: &Arc<AtomicBool>) {
+    if key.is_some() {
+        CANCELS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(_, s)| !Arc::ptr_eq(s, stop));
+    }
+}
+
+fn cancel(key: u64) {
+    for (_, stop) in CANCELS.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(k, _)| *k == key) {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
+    static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
+    let stop = begin_cancellable(p.cancel_key);
+    let content = |terms: &[ContentTerm], items: Vec<(ResultId, String)>| content_as_client(raw, terms, items, &stop);
+    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, p.sort, p.descending, &content);
+    end_cancellable(p.cancel_key, &stop);
+    if stop.load(Ordering::Relaxed) {
+        return Err(SEARCH_CANCELLED.into());
+    }
+    let out = out.map_err(|e| e.to_string())?;
+    Ok(Cached {
+        params: p.clone(),
+        ids: out.ids,
+        highlights: out.highlights,
+        elapsed_ms: out.elapsed_ms,
+        generation: out.generation,
+        snapshot: format!("{}-{}", std::process::id(), NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed)),
+    })
+}
+
+fn search(mgr: &Manager, raw: isize, p: SearchParams, cache: &mut Option<Cached>) -> Response {
+    // Com snapshot, as páginas seguintes vêm do mesmo resultado mesmo que o
+    // índice tenha mudado: com a indexação em paralelo a geração muda o tempo
+    // todo, e exigir a mesma geração deixava a lista em branco ao rolar. A
+    // interface refaz a busca sozinha quando a geração muda.
+    let reuse = cache.as_ref().is_some_and(|c| {
+        same_query(&c.params, &p)
+            && match &p.snapshot {
+                Some(snapshot) => &c.snapshot == snapshot,
+                None => p.offset > 0 && c.generation == mgr.index.generation(),
+            }
+    });
+    if reuse {
+        if let Some(response) = cache.as_ref().and_then(|c| search_page(mgr, &p, c)) {
+            return response;
+        }
+    }
+    if p.snapshot.is_some() {
+        return Response::Error { message: "search_snapshot_expired".into() };
+    }
+    *cache = None;
+    for _ in 0..2 {
+        let result = match run(mgr, raw, &p) {
+            Ok(result) => result,
+            Err(message) => return Response::Error { message },
+        };
+        if let Some(response) = search_page(mgr, &p, &result) {
+            *cache = Some(result);
+            return response;
+        }
+    }
+    Response::Error { message: "search_index_changed".into() }
+}
+
+fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> {
+    let start = p.offset.min(c.ids.len());
+    let end = (start + p.count.min(MAX_ROWS)).min(c.ids.len());
+    let rows = search::rows(&mgr.index, &c.ids[start..end]);
+    // ponytail: o id é a posição no MFT. Item apagado → a página falha e a busca
+    // é refeita; se outro arquivo reaproveitar o registro, a linha mostra o novo
+    // (visível, e é nele que as ações agem). Guardar o ctime por id se isso
+    // aparecer na prática.
+    if rows.len() != end - start {
+        return None;
+    }
+    Some(Response::Search(SearchResponse {
+        total: c.ids.len(),
+        offset: start,
+        rows,
+        highlights: c.highlights.clone(),
+        elapsed_ms: c.elapsed_ms,
+        generation: c.generation,
+        snapshot: c.snapshot.clone(),
+    }))
+}
+
+/// Busca por conteúdo lendo os arquivos COM AS PERMISSÕES DO CLIENTE
+/// (personificação do pipe): o serviço roda como SYSTEM e não pode vazar
+/// conteúdo de arquivos que o usuário não conseguiria abrir.
+/// `stop`: cancelada (pedido do cliente); devolve o que já achou.
+fn content_as_client(raw: isize, terms: &[ContentTerm], items: Vec<(ResultId, String)>, stop: &AtomicBool) -> Vec<(ResultId, String)> {
+    static CONTENT_JOB: Mutex<()> = Mutex::new(());
+    let _job = CONTENT_JOB.lock().unwrap_or_else(|p| p.into_inner());
+    // Pode ter sido cancelada enquanto esperava a vez.
+    if stop.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    // Leitura é E/S: até 8 threads, nunca mais que os núcleos.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(items.len()).max(1);
+    // Fila dinâmica: cada thread pega o próximo arquivo livre, então um arquivo
+    // lento não deixa as outras paradas, e a leitura segue a ordem da MFT.
+    let next = AtomicUsize::new(0);
+    let scan = || {
+        let Some(_identity) = ClientIdentity::impersonate(raw) else { return Vec::new() };
+        let mut found = Vec::new();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return found;
+            }
+            let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else { return found };
+            if search::file_contains(&item.1, terms) {
+                found.push(item.clone());
+            }
+        }
+    };
+    let mut found = std::thread::scope(|s| {
+        let handles: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, scan).ok()).collect();
+        let mut found = scan();
+        for handle in handles {
+            found.extend(handle.join().unwrap_or_default());
+        }
+        found
+    });
+    // Ordem estável (a das threads varia).
+    found.sort_unstable_by_key(|(id, _)| *id);
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::RwLock;
+    use buscaultra_core::index::{Method, Volume};
+    use buscaultra_core::protocol::MAX_RESPONSE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_APPEND_DATA, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION};
+
+    #[test]
+    fn windows_pipe_enforces_permissions_and_snapshots() {
+        let name = format!(r"\\.\pipe\buscaultra-test-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let attrs = security_attributes().unwrap();
+        let raw = unsafe {
+            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, &attrs)
+        };
+        unsafe { LocalFree(attrs.lpSecurityDescriptor) };
+        assert_ne!(raw, INVALID_HANDLE_VALUE, "{}", std::io::Error::last_os_error());
+        let mut server = Pipe::new(unsafe { OwnedHandle::from_raw_handle(raw) }).unwrap();
+        let mut client = std::fs::OpenOptions::new()
+            .access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA)
+            .security_qos_flags(SECURITY_IMPERSONATION)
+            .open(name).unwrap();
+        server.connect().unwrap();
+        server.set_timeout(Duration::from_millis(35));
+        assert_eq!(server.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+
+        let manager = Manager::with_config(Default::default(), false);
+        let mut volume = Volume::new("C:", Method::Walk, 0);
+        volume.set(1, 0, "a.txt", 0);
+        volume.set(2, 0, "b.txt", 0);
+        let volume = Arc::new(RwLock::new(volume));
+        manager.index.put_volume(volume.clone());
+        let worker_manager = manager.clone();
+        let worker = std::thread::spawn(move || handle_client(worker_manager, server));
+        let call = |client: &mut File, request: Request| -> Response {
+            write_frame(client, &request).unwrap();
+            read_frame(client, MAX_RESPONSE).unwrap()
+        };
+        let admin = current_identity_is_admin();
+        assert!(matches!(call(&mut client, Request::Status), Response::Status(s) if s.total == 2));
+        assert_eq!(matches!(call(&mut client, Request::Rescan), Response::Ok), admin);
+        if !admin {
+            assert!(matches!(call(&mut client, Request::SetConfig { config: Default::default() }), Response::Error { .. }));
+        }
+        let mut params = SearchParams {
+            query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false,
+            offset: 0, count: 1, snapshot: None, cancel_key: None,
+        };
+        let Response::Search(first) = call(&mut client, Request::Search(params.clone())) else { panic!("primeira página ausente") };
+        assert_eq!(first.rows[0].name, "a.txt");
+        params.snapshot = Some(first.snapshot);
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "a.txt"));
+        params.offset = 1;
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "b.txt"));
+        // O índice mudar (indexação em paralelo) não invalida o snapshot...
+        manager.index.bump();
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows[0].name == "b.txt"));
+        // ...mas um item da página ter sumido, sim.
+        volume.write().unwrap().remove(2);
+        manager.index.bump();
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Error { message } if message == "search_snapshot_expired"));
+        params.snapshot = None;
+        assert!(matches!(call(&mut client, Request::Search(params)), Response::Search(s) if s.generation == manager.index.generation()));
+        drop(client);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_stops_only_the_latest_search_of_that_key() {
+        let old = begin_cancellable(Some(7));
+        let new = begin_cancellable(Some(7));
+        let other = begin_cancellable(Some(8));
+        let anonymous = begin_cancellable(None);
+        cancel(7);
+        assert!(!old.load(Ordering::Relaxed), "substituída: já não está registrada");
+        assert!(new.load(Ordering::Relaxed));
+        assert!(!other.load(Ordering::Relaxed));
+        assert!(!anonymous.load(Ordering::Relaxed));
+        end_cancellable(Some(7), &new);
+        end_cancellable(Some(8), &other);
+        assert!(CANCELS.lock().unwrap().iter().all(|(k, _)| *k != 7 && *k != 8));
+    }
+
+    #[test]
+    fn cancelled_content_scan_reads_nothing() {
+        let stop = AtomicBool::new(true);
+        let items = vec![(0, r"C:
+ao-existe.txt".to_string())];
+        assert!(content_as_client(0, &[], items, &stop).is_empty());
+    }
+
+    #[test]
+    fn cancel_request_round_trips() {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &Request::Cancel { key: 42 }).unwrap();
+        assert!(matches!(read_frame(&mut buf.as_slice(), MAX_REQUEST).unwrap(), Request::Cancel { key: 42 }));
+    }
+}

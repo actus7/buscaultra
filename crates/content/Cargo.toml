@@ -1,0 +1,22 @@
+[package]
+name = "buscaultra-content"
+description = "BuscaUltra content index: trigrams in Roaring bitmaps, memory-mapped segments."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+roaring = "0.10"
+memmap2 = "0.9"
+crc32fast = "1"
+memchr = "2"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+rayon = "1"

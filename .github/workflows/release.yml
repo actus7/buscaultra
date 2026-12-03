@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Installer and release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          "C:\Program Files (x86)\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Tag matches Cargo.toml version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+            Where-Object name -eq "buscaultra" | Select-Object -ExpandProperty version
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match version $version" }
+      - name: Build installer
+        shell: pwsh
+        run: ./scripts/build.ps1
+      - name: Release notes (CHANGELOG)
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($version))\]").LineNumber
+          if (-not $start) { throw "CHANGELOG.md has no section for $version" }
+          $rest = $lines[$start..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern "^## \[").LineNumber | Select-Object -First 1
+          $body = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $setup = "BuscaUltra_${version}_x64-setup.exe"
+          $footer = @(
+            "",
+            "## Install",
+            "",
+            "1. Download ``$setup`` below and run it. It asks for administrator permission once, to install the indexing service.",
+            "2. The installer is not code-signed yet. If SmartScreen warns you, click **More info › Run anyway**.",
+            "3. To verify the download: ``(Get-FileHash .\$setup).Hash`` must match ``SHA256SUMS.txt``.",
+            "",
+            "Already on 1.1.0 or later? BuscaUltra updates itself: click **Atualizar** in the toolbar.",
+            "",
+            "**Português:** baixe ``$setup`` abaixo e execute. Se o SmartScreen avisar, clique em **Mais informações › Executar assim mesmo**. Notas completas no [README em português](https://github.com/actus7/buscaultra/blob/main/README.pt-BR.md).",
+            "",
+            "Free for personal and noncommercial use ([PolyForm Noncommercial 1.0.0](https://github.com/actus7/buscaultra/blob/main/LICENSE))."
+          )
+          @($body) + $footer | Set-Content -Encoding utf8 target/release-notes.md
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $bundle = "target/release/bundle"
+          gh release create "${{ github.ref_name }}" `
+            "$bundle/BuscaUltra_$("${{ github.ref_name }}".TrimStart('v'))_x64-setup.exe" `
+            "$bundle/SHA256SUMS.txt" `
+            "$bundle/THIRD_PARTY_LICENSES.html" `
+            --title "BuscaUltra ${{ github.ref_name }}" `
+            --notes-file target/release-notes.md

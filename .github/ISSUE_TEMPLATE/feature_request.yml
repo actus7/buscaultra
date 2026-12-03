@@ -1,0 +1,38 @@
+name: Suggest a feature
+description: An idea or improvement for BuscaUltra
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the problem you want to solve. The proposed solution comes after.
+        Portuguese is welcome too / Português também é bem-vindo.
+  - type: checkboxes
+    id: pesquisa
+    attributes:
+      label: Checks
+      options:
+        - label: I searched for similar issues and did not find the same idea
+          required: true
+  - type: textarea
+    id: problema
+    attributes:
+      label: What problem do you want to solve?
+      description: Describe the everyday situation where the lack of this gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: solucao
+    attributes:
+      label: How do you imagine the solution?
+      description: It does not need to be detailed. Usage examples help.
+    validations:
+      required: false
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternatives you considered
+      description: Other ways to solve it, including using another tool.
+    validations:
+      required: false

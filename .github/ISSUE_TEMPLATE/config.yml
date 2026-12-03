@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/actus7/buscaultra/security/advisories/new
+    about: Do not open a public issue for vulnerabilities. Use GitHub's private reporting.
+  - name: Questions and general discussion
+    url: https://github.com/actus7/buscaultra/discussions
+    about: Usage questions that are not bugs. If the Discussions tab is not enabled, open a feature request issue instead.

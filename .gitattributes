@@ -1,0 +1,25 @@
+# Line endings: LF in the repository by default
+* text=auto eol=lf
+
+# Windows scripts and the installer use CRLF
+*.ps1 text eol=crlf
+*.nsi text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binaries: never convert or diff
+*.png binary
+*.ico binary
+*.gif binary
+*.jpg binary
+*.exe binary
+*.img binary
+
+# GitHub Linguist: only Rust counts in the language bar
+# (build scripts, installer, license template and website are excluded)
+*.nsi linguist-detectable=false
+*.ps1 linguist-detectable=false
+*.sh linguist-detectable=false
+*.hbs linguist-detectable=false
+site/** linguist-documentation
+site/** linguist-detectable=false

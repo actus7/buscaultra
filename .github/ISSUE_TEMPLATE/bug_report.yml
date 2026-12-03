@@ -1,0 +1,68 @@
+name: Report a bug
+description: Something does not work as it should in BuscaUltra
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The more detail you give, the easier it is to reproduce.
+        Do not use this issue for security vulnerabilities. Use the private reporting described in SECURITY.md.
+        Portuguese is welcome too / Português também é bem-vindo.
+  - type: checkboxes
+    id: pesquisa
+    attributes:
+      label: Checks
+      options:
+        - label: I searched for similar issues and did not find the same problem
+          required: true
+  - type: input
+    id: versao-buscaultra
+    attributes:
+      label: BuscaUltra version
+      description: Shown in Settings or in the output of `bu --version`.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: input
+    id: versao-windows
+    attributes:
+      label: Windows version
+      description: For example, Windows 11 23H2, build 22631.
+      placeholder: "Windows 11 23H2 (22631)"
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Steps to reproduce
+      description: Number the steps, from the start to the problem.
+      placeholder: |
+        1. Open the interface
+        2. Search for "..."
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: obtido
+    attributes:
+      label: What happened
+      description: Describe the actual behavior. If there is an error message or a screenshot, include it here.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: |
+        The log lives in `%ProgramData%\BuscaUltra`. Paste only the relevant part.
+        Review it before pasting and remove file names or personal paths.
+      render: text
+    validations:
+      required: false

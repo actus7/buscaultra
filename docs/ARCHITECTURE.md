@@ -1,0 +1,80 @@
+🇧🇷 [Leia em português](pt-BR/ARQUITETURA.md)
+
+# Architecture
+
+## Overview
+
+Three executables:
+
+1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory and answers searches.
+2. **`BuscaUltra.exe`**: unprivileged egui/eframe app, 100% Rust (no WebView). Interface, tray icon, global hotkey and file actions.
+3. **`bu.exe`**: command-line client. `bu mcp` runs an MCP server for AI agents.
+
+Clients and the service talk over the named pipe `\\.\pipe\buscaultra` (JSON with a u32 length prefix; see `crates/core/src/protocol.rs`).
+
+## Name index (`core::index`)
+
+- One `Volume` per drive or folder. Each is a flat table of `Entry` values (48 bytes: parent, name offsets, attributes, size, dates).
+- On NTFS volumes, the table index is the MFT record number, so USN Journal events (which carry the FRN) are applied in O(1), without a hash table.
+- Names live in a single `String` arena. The lowercase version is stored separately only when it differs from the original. The arena is compacted when garbage is at least 1 MiB and at least half of the arena.
+- `DirCache`: lowercase paths of all folders, computed lazily and invalidated when any folder changes. Used for path searches, `parent:`, `depth:`, sorting by folder and exclusions.
+- Exclusions (folders, hidden, system) are applied at search time, so changing the setting does not require a reindex.
+
+## Reading the MFT (`core::mft`)
+
+1. Reads the boot sector (`\\.\C:`): cluster size, record size and the LCN of `$MFT`.
+2. Reads record 0 (`$MFT`) and decodes the data runs of its `$DATA` attribute. That is where all records are.
+3. Reads the runs in 8 MB blocks. Each block is processed in parallel (rayon): fixups (update sequence array), `$STANDARD_INFORMATION` (dates and attributes), `$FILE_NAME` (name and parent, preferring the long name over the 8.3 name) and `$DATA` (size).
+4. Extension records (attributes that did not fit in the base record) are merged into the base record.
+5. Removes NTFS metadata (records below 24) and anything that does not reach the root (`$Extend\...`).
+
+The parser works on any `Read + Seek`, so it is tested against a real NTFS image built under WSL (`scripts/mk-ntfs-image.sh`).
+
+## Live updates (`core::usn`, `service::manager`)
+
+- Before reading the MFT, the service records the next USN. It then reads the journal from that point, so nothing that changes during the read is lost.
+- Every 400 ms it reads the journal (`FSCTL_READ_USN_JOURNAL`), applies creates, renames and deletes, and refreshes size and dates with `stat` for the changed items.
+- If the journal was recreated or records were dropped, the volume is reindexed. If the MFT or the journal is unavailable, the service monitors the volume by scanning.
+- Non-NTFS volumes (FAT/exFAT), extra folders and the non-administrator mode use a parallel scan (`core::walker`) plus file system watching through the `notify` crate (`ReadDirectoryChangesW` on Windows).
+- Every 4 s the service re-evaluates the drives (USB drives plugged in or removed, configuration changes).
+
+## Content index (`crates/content`, `service::content`)
+
+- A trigram index of the normalized text of files (lowercase, no accents). Postings are Roaring bitmaps, stored in immutable segments on disk under `%ProgramData%\BuscaUltra\content`. Segments are memory-mapped.
+- It only proposes candidates (a superset). The match is confirmed by reading the file, with the permissions of the user who searched.
+- Only files up to 1 MiB are indexed. Binary files, encrypted files, offline or cloud-only files (`ATTR_DONT_OPEN`) and minified text are skipped.
+- Only volumes read through the MFT are covered. The service reconciles the index when a volume is mounted and keeps it updated through the USN Journal. Writes are batched and flushed periodically.
+
+## Search (`core::query`, `core::search`)
+
+1. `query::parse` turns the text into a tree (`And`/`Or`/`Not`/`Leaf`), applying modifiers and functions.
+2. The private `compile` function in `core::search` builds the matcher: substring search with `memchr::memmem` (SIMD), regex for wildcards, `ww:` and `regex:`, numeric comparisons for size and dates.
+3. Entries from all volumes are filtered in parallel (rayon).
+4. `content:` runs last, only on candidates. It reads the files while impersonating the pipe client, so access checks use the user's rights.
+5. `dupe:` groups results by name, then sorts in parallel (natural order for names).
+6. The service keeps the last result per connection and returns an identifier for the next pages. The interface runs the search again if the connection or the index generation changes. The CLI and export report an interruption if the index changes while pages are being read.
+
+## Interface (`crates/gui`)
+
+egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly, with no IPC bridge.
+
+- **List:** custom and virtualized. The scroll position is kept in `f64` rows, because `f32` loses precision with millions of rows. Pages of 200 rows are requested on demand from a worker thread, which discards stale responses and coalesces searches (`service.rs`, `results.rs`, `list.rs`).
+- **Icons and thumbnails:** shell icons in batches (`SHGetFileInfo`); thumbnails through `IShellItemImageFactory`, the same ones Explorer uses. Both load on threads and arrive as RGBA textures.
+- **Status:** the interface polls the service status every 1.5 s, only while the window is visible, and refreshes results when the index changes.
+- **System integration:** tray icon (`tray-icon`), global hotkey (`global-hotkey`) and drag to Explorer (`drag`).
+- **Single instance:** the local pipe `\\.\pipe\BuscaUltra-ui-<session>` acts as the lock (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and forwards `--folder` and `--search` from new launches.
+- **Preferences:** stored in `%APPDATA%\BuscaUltra\prefs.json`. "Start with Windows" writes `HKCU\...\Run` with `--hidden`.
+- **Update check (`update.rs`):** queries the latest GitHub release about 10 s after start and then every 30 minutes, through the Windows `curl.exe`. If the version is newer, the interface shows an Update button. Clicking it downloads the `*_x64-setup.exe` asset from `github.com`, checks that its size matches the size the API announced, and runs it elevated with `/S /RELAUNCH` (silent install, then the app reopens). Nothing is installed without the click.
+
+## Configuration and security
+
+- Service settings: `%ProgramData%\BuscaUltra\config.json`. They are global. Only elevated clients can change them or request a reindex (`SetConfig`, `Rescan`).
+- The service data folder must be owned by SYSTEM or Administrators, and must not be a reparse point.
+- Clients check the owner of the pipe before sending requests.
+
+## Known limits and next steps
+
+- Hard links: only one name per MFT record is indexed.
+- Queries that return the whole index sort millions of items. Searches reuse the name order while it matches the index generation.
+- Folder sizes are not computed.
+- The name index is rebuilt when the service starts (reading the MFT takes a few seconds). It is not stored on disk. Only the content index is persisted.

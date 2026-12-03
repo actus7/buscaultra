@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BuscaUltra · Instant file search for Windows</title>
+<meta name="description" content="Find any file on Windows the instant you type. Real-time NTFS index, search inside files and an MCP server for AI agents. Free for personal use.">
+<link rel="alternate" hreflang="pt-BR" href="https://actus7.github.io/buscaultra/pt-br/">
+<link rel="alternate" hreflang="en" href="https://actus7.github.io/buscaultra/">
+<link rel="icon" href="assets/icon.png">
+<meta property="og:title" content="BuscaUltra · Instant file search for Windows">
+<meta property="og:description" content="Millions of files in milliseconds, search inside files and MCP for AI agents.">
+<meta property="og:image" content="https://actus7.github.io/buscaultra/assets/banner.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="./"><img src="assets/icon.png" alt="" width="28" height="28"> BuscaUltra</a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#agents">AI agents</a>
+    <a href="https://github.com/actus7/buscaultra">GitHub</a>
+    <a class="lang" href="pt-br/" hreflang="pt-BR" lang="pt-BR">🇧🇷 Português</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="eyebrow">Free for personal use · Windows 10 and 11</p>
+    <h1>Find any file on Windows<br><span class="grad">the instant you type.</span></h1>
+    <p class="lead">BuscaUltra reads the NTFS file table directly and keeps up with every change. Millions of files, answers in milliseconds, plus search inside documents and a built-in server for AI agents.</p>
+    <div class="cta">
+      <a class="btn primary" data-download href="https://github.com/actus7/buscaultra/releases/latest">⬇ Download for Windows</a>
+      <a class="btn" href="https://github.com/actus7/buscaultra">View source</a>
+    </div>
+    <p class="fine" data-version>64-bit installer · updates itself</p>
+    <div class="shot"><img src="assets/demo.gif" alt="Typing in BuscaUltra: results update on every keystroke, with a photo preview" width="1000" height="610"></div>
+  </section>
+
+  <section class="stats">
+    <div><b>6.8 M</b><span>items indexed</span></div>
+    <div><b>30–100 ms</b><span>per search</span></div>
+    <div><b>0</b><span>reindexing: changes show up live</span></div>
+    <div><b>100%</b><span>Rust, no embedded browser</span></div>
+  </section>
+
+  <section id="features" class="grid">
+    <h2 class="sr-only">Features</h2>
+    <article><i>⚡</i><h3>Instant</h3><p>Reads the Master File Table and follows the USN Journal. Results appear as you type, across every drive.</p></article>
+    <article><i>🔎</i><h3>Inside files</h3><p>Content mode searches text in documents and code, with the match highlighted in the preview.</p></article>
+    <article><i>🧭</i><h3>Powerful syntax</h3><p><code>*.pdf</code>, <code>size:&gt;1gb</code>, <code>dm:today</code>, <code>regex:</code>, <code>dupe:</code> and folder scopes.</p></article>
+    <article><i>🪟</i><h3>Native to Windows</h3><p>Accent color, light and dark themes, drag and drop, Recycle Bin, global hotkey and File Explorer menu.</p></article>
+    <article><i>🔒</i><h3>Private</h3><p>Everything stays on your computer. Content is read with the permissions of the person searching.</p></article>
+    <article><i>🚀</i><h3>Updates itself</h3><p>When a new version ships, the Update button glows. One click and it is done.</p></article>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Search inside your files</h2>
+      <p>Switch to Content mode and type what you remember. A background index makes it fast, and the preview jumps straight to the match.</p>
+    </div>
+    <img src="assets/content.png" alt="Content mode with the matching text highlighted in the preview" loading="lazy">
+  </section>
+
+  <section class="split reverse">
+    <div>
+      <h2>Light, dark, and yours</h2>
+      <p>Follows the Windows theme and accent color. The details panel shows real thumbnails, text previews and file info.</p>
+    </div>
+    <img src="assets/themes.png" alt="The same search in light and dark themes" loading="lazy">
+  </section>
+
+  <section id="agents" class="agents">
+    <h2>Made for AI agents</h2>
+    <p>BuscaUltra ships an MCP server. Claude, Cursor, Codex, Gemini CLI and other agents find files through the index in milliseconds instead of crawling folders. The installer detects your agents and connects them for you.</p>
+<pre><code>{
+  "mcpServers": {
+    "buscaultra": {
+      "command": "C:\\Program Files\\BuscaUltra\\bu.exe",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+  </section>
+
+  <section class="final">
+    <h2>Stop waiting for search.</h2>
+    <a class="btn primary" data-download href="https://github.com/actus7/buscaultra/releases/latest">⬇ Download BuscaUltra</a>
+    <p class="fine">Not code-signed yet: if SmartScreen warns you, choose <b>More info › Run anyway</b>.</p>
+  </section>
+</main>
+
+<footer>
+  <p>© 2026 Alex Schmitt · Source-available under <a href="https://github.com/actus7/buscaultra/blob/main/LICENSE">PolyForm Noncommercial 1.0.0</a> · free for personal and noncommercial use.</p>
+</footer>
+<script src="download.js" defer></script>
+</body>
+</html>
