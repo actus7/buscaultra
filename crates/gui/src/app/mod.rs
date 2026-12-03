@@ -40,6 +40,7 @@ const CONTENT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// `search_index_changed`: repete sozinho depois disso, até `INDEX_RETRIES` vezes.
 const INDEX_RETRY: Duration = Duration::from_millis(400);
 const INDEX_RETRIES: u8 = 3;
+const EMPTY_ICON: f32 = 64.0;
 
 /// O que mostrar quando a lista está vazia.
 enum Empty {
@@ -95,6 +96,29 @@ pub struct App {
     /// Tema da moldura do DWM já aplicado (reaplica ao trocar).
     chrome_dark: Option<bool>,
     focused: bool,
+}
+
+/// Ícone num círculo suave, título, texto e um botão opcional; devolve se foi clicado.
+fn empty_view(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str, button: Option<&str>) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut clicked = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.26);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(EMPTY_ICON, EMPTY_ICON), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), EMPTY_ICON / 2.0, p.accent_soft);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, theme::icon_font(26.0), p.accent);
+        ui.add_space(14.0);
+        ui.label(RichText::new(title).font(theme::semibold(17.0)).color(p.text));
+        ui.add_space(4.0);
+        ui.set_max_width(460.0);
+        ui.label(RichText::new(text).color(p.text2));
+        if let Some(label) = button {
+            ui.add_space(14.0);
+            let b = egui::Button::new(RichText::new(label).color(p.on_accent)).fill(p.accent).min_size(egui::vec2(0.0, 30.0));
+            clicked = ui.add(b).clicked();
+        }
+    });
+    clicked
 }
 
 /// Filtros da barra mais a pasta do "Em:" (que corta candidatos no serviço).
@@ -543,32 +567,39 @@ impl App {
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        let p = theme::palette(ui.ctx());
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.28);
-            match &self.empty {
-                Empty::ServiceDown => {
-                    ui.label(RichText::new(theme::icon::BOLT).font(theme::icon_font(36.0)).color(p.accent));
-                    ui.add_space(8.0);
-                    ui.heading("O serviço de indexação não está rodando");
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("O BuscaUltra usa um serviço do Windows para ler a MFT e manter o índice em tempo real.\nEle precisa de permissão de administrador uma única vez.").color(p.text2));
-                    ui.add_space(12.0);
-                    if ui.button("Instalar / iniciar serviço").clicked() {
-                        self.install_service();
-                    }
-                }
-                Empty::Hint(title, text) => {
-                    ui.heading(title);
-                    ui.label(RichText::new(text).color(p.text2));
-                }
-                Empty::Normal if self.searching => {}
-                Empty::Normal => {
-                    ui.heading("Nada encontrado");
-                    ui.label(RichText::new("Tente menos palavras, remova filtros ou use curingas como *.pdf. Pressione F1 para ver a sintaxe.").color(p.text2));
-                }
+        if matches!(self.empty, Empty::Normal) && self.searching {
+            return;
+        }
+        let content = self.prefs.search_content;
+        let pick = "Escolher pasta…";
+        let (glyph, title, text, button) = match &self.empty {
+            Empty::ServiceDown => (
+                theme::icon::BOLT,
+                "O serviço de indexação não está rodando".to_string(),
+                "O BuscaUltra usa um serviço do Windows para ler a MFT e manter o índice em tempo real.\nEle precisa de permissão de administrador uma única vez.".to_string(),
+                Some("Instalar serviço"),
+            ),
+            Empty::Hint(title, text) => {
+                let button = (content && self.prefs.scope.is_none()).then_some(pick);
+                (if content { theme::icon::DOC } else { theme::icon::SEARCH }, title.clone(), text.clone(), button)
             }
-        });
+            Empty::Normal => (
+                theme::icon::SEARCH,
+                "Nada encontrado".to_string(),
+                if self.content_partial() {
+                    "O índice de conteúdo ainda não terminou. Escolha uma pasta para buscar em tudo agora.".to_string()
+                } else {
+                    "Tente menos palavras, remova filtros ou use curingas como *.pdf. Pressione F1 para ver a sintaxe.".to_string()
+                },
+                self.content_partial().then_some(pick),
+            ),
+        };
+        let clicked = empty_view(ui, glyph, &title, &text, button);
+        match (clicked, &self.empty) {
+            (true, Empty::ServiceDown) => self.install_service(),
+            (true, _) => self.pick_scope_folder(),
+            _ => {}
+        }
     }
 
     fn handle_list_events(&mut self, events: Vec<ListEvent>, frame: &eframe::Frame) {

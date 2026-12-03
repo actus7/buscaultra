@@ -51,6 +51,25 @@ pub fn date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Lista: `"Hoje 10:12"`, `"Ontem 09:40"` ou `"12/11/2026"` (a data completa fica no painel).
+pub fn date_short(ms: i64) -> String {
+    date_short_at(ms, jiff::Zoned::now().with_time_zone(tz().clone()).date())
+}
+
+fn date_short_at(ms: i64, today: jiff::civil::Date) -> String {
+    let Some(z) = (ms > 0).then(|| jiff::Timestamp::from_millisecond(ms).ok()).flatten().map(|t| t.to_zoned(tz().clone())) else {
+        return String::new();
+    };
+    let day = z.date();
+    if day == today {
+        z.strftime("Hoje %H:%M").to_string()
+    } else if today.yesterday().is_ok_and(|y| y == day) {
+        z.strftime("Ontem %H:%M").to_string()
+    } else {
+        z.strftime("%d/%m/%Y").to_string()
+    }
+}
+
 /// Extensão em minúsculas (`"Foto.JPG"` → `"jpg"`; sem ponto ou `.oculto` → `""`).
 pub fn ext_of(name: &str) -> String {
     match name.rfind('.') {
@@ -87,6 +106,16 @@ pub fn marks(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_dates_are_relative_to_today() {
+        let today = jiff::civil::date(2026, 12, 3);
+        let at = |d: jiff::civil::Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(tz().clone()).unwrap().timestamp().as_millisecond();
+        assert_eq!(date_short_at(at(today, 10, 12), today), "Hoje 10:12");
+        assert_eq!(date_short_at(at(jiff::civil::date(2026, 12, 2), 9, 40), today), "Ontem 09:40");
+        assert_eq!(date_short_at(at(jiff::civil::date(2026, 11, 12), 8, 0), today), "12/11/2026");
+        assert_eq!(date_short_at(0, today), "");
+    }
 
     #[test]
     fn count_groups_thousands_with_dots() {

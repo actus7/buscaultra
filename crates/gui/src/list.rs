@@ -17,7 +17,10 @@ use crate::theme::{self, Palette};
 const HEADER_H: f32 = 28.0;
 const SCROLLBAR_W: f32 = 10.0;
 const MIN_THUMB: f32 = 24.0;
-const CELL_PAD: f32 = 8.0;
+const CELL_PAD: f32 = 10.0;
+/// Seleção e listras ficam recuadas e arredondadas (estilo Finder).
+const ROW_INSET: f32 = 4.0;
+const ROW_RADIUS: f32 = 6.0;
 const ICON_W: f32 = 22.0;
 const ATTR_HIDDEN: u32 = 0x2;
 /// Largura relativa mínima de uma coluna ao redimensionar.
@@ -151,13 +154,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut ListState, input: ListInput<'_>, menu
         let y = rows_rect.top() + (i - first) as f32 * row_h - offset;
         let rect = Rect::from_min_size(egui::pos2(rows_rect.left(), y), egui::vec2(rows_rect.width(), row_h));
         let selected = results.selected.contains(&i);
-        if selected {
-            painter.rect_filled(rect, 0.0, p.sel);
-        } else if resp.hover_pos().is_some_and(|h| rect.contains(h)) {
-            painter.rect_filled(rect, 0.0, p.hover);
+        let pill = rect.shrink2(egui::vec2(ROW_INSET, 1.0));
+        if i % 2 == 1 {
+            painter.rect_filled(pill, ROW_RADIUS, p.stripe);
         }
-        if results.cursor == Some(i) && resp.has_focus() {
-            painter.rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, p.sel_line), egui::StrokeKind::Inside);
+        if selected {
+            // Com foco, tingida do destaque; sem foco, cinza (como no Finder).
+            painter.rect_filled(pill, ROW_RADIUS, if state.focused { p.sel } else { p.surface3 });
+        } else if resp.hover_pos().is_some_and(|h| rect.contains(h)) {
+            painter.rect_filled(pill, ROW_RADIUS, p.hover);
+        }
+        if results.cursor == Some(i) && state.focused {
+            painter.rect_stroke(pill, ROW_RADIUS, Stroke::new(1.0, p.sel_line), egui::StrokeKind::Inside);
         }
         if let Some(row) = results.row(i) {
             row_ui(&painter, &p, rect, cols, &xs, row, results, prefs, icon);
@@ -187,17 +195,20 @@ fn column_edges(cols: &[Col], prefs: &Prefs, left: f32, width: f32) -> Vec<f32> 
 
 fn header_ui(ui: &mut egui::Ui, p: &Palette, rect: Rect, cols: &[Col], xs: &[f32], prefs: &mut Prefs, events: &mut Vec<ListEvent>) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, p.bg2);
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
     let font = theme::semibold(12.0);
     for (k, col) in cols.iter().enumerate() {
         let cell = Rect::from_x_y_ranges(xs[k]..=xs[k + 1], rect.y_range());
         let resp = ui.interact(cell, ui.make_persistent_id(("lista-th", col.key)), Sense::click());
         let sorted = prefs.sort == col.sort;
-        let color = if sorted || resp.hovered() { p.text } else { p.text2 };
-        let arrow = if !sorted { "" } else if prefs.descending { "  ▼" } else { "  ▲" };
+        let color = if sorted || resp.hovered() { p.text2 } else { p.text3 };
         let align = if col.num { Align::RIGHT } else { Align::LEFT };
-        cell_text(&painter, cell, simple_job(&format!("{}{arrow}", col.label), font.clone(), color), align);
+        let mut job = simple_job(col.label, font.clone(), color);
+        if sorted {
+            let chevron = if prefs.descending { theme::icon::CHEVRON } else { theme::icon::CHEVRON_UP };
+            job.append(&format!("  {chevron}"), 0.0, TextFormat { font_id: theme::icon_font(9.0), color, valign: Align::Center, ..Default::default() });
+        }
+        cell_text(&painter, cell, job, align);
         if resp.clicked() {
             if sorted {
                 prefs.descending = !prefs.descending;
@@ -211,7 +222,10 @@ fn header_ui(ui: &mut egui::Ui, p: &Palette, rect: Rect, cols: &[Col], xs: &[f32
         if k + 1 < cols.len() {
             let grip = Rect::from_center_size(egui::pos2(xs[k + 1], rect.center().y), egui::vec2(8.0, rect.height()));
             let g = ui.interact(grip, ui.make_persistent_id(("lista-grip", col.key)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeColumn);
-            painter.vline(xs[k + 1], rect.y_range().shrink(7.0), Stroke::new(1.0, p.line));
+            // Divisória só aparece ao passar o mouse na alça.
+            if g.hovered() || g.dragged() {
+                painter.vline(xs[k + 1], rect.y_range().shrink(7.0), Stroke::new(1.0, p.line));
+            }
             if g.dragged() {
                 resize(cols, k, g.drag_delta().x, xs, prefs);
             }
@@ -349,7 +363,7 @@ fn row_ui(
             }
             ColId::Modified | ColId::Created => {
                 let ms = if col.id == ColId::Modified { row.modified } else { row.created };
-                cell_text(painter, cell, simple_job(&format::date(ms), data.clone(), fg(p.text2)), Align::RIGHT);
+                cell_text(painter, cell, simple_job(&format::date_short(ms), data.clone(), fg(p.text2)), Align::RIGHT);
             }
         }
     }

@@ -29,6 +29,7 @@ pub mod icon {
     pub const PC: &str = "\u{EC4E}";
     pub const DRIVE: &str = "\u{EDA2}";
     pub const CHEVRON: &str = "\u{E70D}";
+    pub const CHEVRON_UP: &str = "\u{E70E}";
     pub const PIN: &str = "\u{E718}";
     pub const UNPIN: &str = "\u{E77A}";
     pub const FOLDER_OPEN: &str = "\u{E838}";
@@ -36,6 +37,8 @@ pub mod icon {
     pub const MORE: &str = "\u{E712}";
     pub const OPTIONS: &str = "\u{E9E9}";
     pub const CHECK: &str = "\u{E73E}";
+    pub const ERROR: &str = "\u{E783}";
+    pub const COPY: &str = "\u{E8C8}";
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +54,8 @@ pub struct Palette {
     /// Texto secundário com contraste WCAG AA (~5:1).
     pub text3: Color32,
     pub hover: Color32,
+    /// Linhas alternadas da lista.
+    pub stripe: Color32,
     pub sel: Color32,
     pub sel_line: Color32,
     pub mark_bg: Color32,
@@ -89,6 +94,7 @@ const DARK: Palette = Palette {
     text2: rgb(0xababb3),
     text3: rgb(0x8e8e96),
     hover: rgba(255, 255, 255, 0.05),
+    stripe: rgba(255, 255, 255, 0.022),
     sel: DERIVED,
     sel_line: DERIVED,
     mark_bg: rgba(255, 214, 10, 0.22),
@@ -113,6 +119,7 @@ const LIGHT: Palette = Palette {
     text2: rgb(0x55555c),
     text3: rgb(0x6e6e73),
     hover: rgba(0, 0, 0, 0.04),
+    stripe: rgba(0, 0, 0, 0.022),
     sel: DERIVED,
     sel_line: DERIVED,
     mark_bg: rgba(255, 204, 0, 0.35),

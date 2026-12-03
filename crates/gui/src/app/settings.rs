@@ -79,8 +79,33 @@ fn accelerator(key: egui::Key, mods: egui::Modifiers) -> Option<String> {
     Some(parts.into_iter().chain(std::iter::once(name.as_str())).collect::<Vec<_>>().join("+"))
 }
 
+/// Cartão arredondado com linhas separadas por traço fino (Ajustes do iOS).
+fn group<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = theme::palette(ui.ctx());
+    if !title.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(title).small().color(p.text3));
+    }
+    let r = egui::Frame::new()
+        .fill(p.surface2)
+        .corner_radius(10)
+        .inner_margin(egui::Margin { left: 14, right: 12, top: 10, bottom: 6 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    ui.add_space(10.0);
+    r
+}
+
 fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut egui::Ui)) {
     let p = theme::palette(ui.ctx());
+    // Traço entre linhas do mesmo cartão (não antes da primeira).
+    if ui.cursor().top() > ui.min_rect().top() + 1.0 {
+        let y = ui.cursor().top() - 5.0;
+        ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, p.line));
+    }
     // Medido fora: dentro do `vertical` a largura disponível já é zero.
     let text_w = (ui.available_width() - 200.0).max(120.0);
     ui.horizontal(|ui| {
@@ -93,7 +118,7 @@ fn field(ui: &mut egui::Ui, title: &str, hint: &str, control: impl FnOnce(&mut e
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
@@ -253,6 +278,8 @@ impl App {
         ui.heading("Geral");
         ui.add_space(8.0);
         let mut theme_changed = false;
+        let mut changed = false;
+        group(ui, "Aparência", |ui| {
         field(ui, "Tema", "", |ui| {
             egui::ComboBox::from_id_salt("tema")
                 .selected_text(match self.prefs.theme {
@@ -266,7 +293,6 @@ impl App {
                     }
                 });
         });
-        let mut changed = theme_changed;
         field(ui, "Densidade da lista", "", |ui| {
             egui::ComboBox::from_id_salt("densidade")
                 .selected_text(match self.prefs.density {
@@ -281,6 +307,8 @@ impl App {
                 });
         });
         field(ui, "Coluna \"Criado\"", "Mostra a data de criação na lista", |ui| changed |= switch(ui, &mut self.prefs.show_created));
+        });
+        group(ui, "Comportamento", |ui| {
         self.hotkey_field(ui, s);
         field(ui, "Iniciar com o Windows", "Abre minimizado na bandeja ao entrar", |ui| {
             if switch(ui, &mut s.autostart) {
@@ -296,6 +324,8 @@ impl App {
         field(ui, "Esc esconde a janela", "Com a busca vazia, Esc oculta o BuscaUltra", |ui| {
             changed |= switch(ui, &mut self.prefs.esc_hides);
         });
+        });
+        changed |= theme_changed;
         if theme_changed {
             theme::apply(ui.ctx(), self.prefs.theme);
         }
@@ -406,6 +436,7 @@ impl App {
             status.volumes.iter().map(|v| v.root.clone()).filter(|r| r.len() == 2 && r.ends_with(':')).chain(cfg.excluded_drives.iter().cloned()).collect();
         drives.sort();
         drives.dedup();
+        group(ui, "Unidades", |ui| {
         for d in drives {
             let mut on = !cfg.excluded_drives.contains(&d);
             field(ui, &format!("Indexar {d}"), "", |ui| {
@@ -416,14 +447,16 @@ impl App {
             });
         }
         field(ui, "Unidades removíveis", "Pendrives e HDs externos", |ui| changed |= switch(ui, &mut cfg.include_removable));
-        ui.add_space(6.0);
+        });
         ui.label(RichText::new("Pastas extras").font(theme::semibold(13.0)));
         ui.label(RichText::new("Pastas de rede ou fora das unidades indexadas (ex.: \\\\nas\\fotos).").small().color(p.text3));
         changed |= editable_list(ui, "pastas-extras", &mut cfg.folders, &mut s.new_folder, "\\\\servidor\\compartilhamento");
         ui.add_space(10.0);
         let mut rescan = false;
-        field(ui, "Reindexar", "Normalmente não é necessário: o índice se atualiza sozinho.", |ui| {
-            rescan = ui.button("Reindexar tudo agora").clicked();
+        group(ui, "", |ui| {
+            field(ui, "Reindexar", "Normalmente não é necessário: o índice se atualiza sozinho.", |ui| {
+                rescan = ui.button("Reindexar tudo agora").clicked();
+            });
         });
         if changed {
             s.save_at = Some(Instant::now() + SAVE_DELAY);
@@ -454,9 +487,10 @@ impl App {
         }
         let Some(Some(cfg)) = &mut s.config else { return };
         let mut changed = false;
-        field(ui, "Ocultar arquivos ocultos", "Atributo H", |ui| changed |= switch(ui, &mut cfg.exclude_hidden));
-        field(ui, "Ocultar arquivos de sistema", "Atributo S", |ui| changed |= switch(ui, &mut cfg.exclude_system));
-        ui.add_space(6.0);
+        group(ui, "Atributos", |ui| {
+            field(ui, "Ocultar arquivos ocultos", "Atributo H", |ui| changed |= switch(ui, &mut cfg.exclude_hidden));
+            field(ui, "Ocultar arquivos de sistema", "Atributo S", |ui| changed |= switch(ui, &mut cfg.exclude_system));
+        });
         ui.label(RichText::new("Pastas ignoradas").font(theme::semibold(13.0)));
         ui.label(RichText::new("Tudo dentro delas some dos resultados. Aceita curingas: *\\node_modules, *\\.git, C:\\Windows\\WinSxS").small().color(p.text3));
         changed |= editable_list(ui, "exclusoes", &mut cfg.exclude_paths, &mut s.new_exclude, "*\\node_modules");

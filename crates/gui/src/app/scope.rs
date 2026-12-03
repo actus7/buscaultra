@@ -83,14 +83,7 @@ impl App {
             }
             Some(Choice::Pick) => {
                 egui::Popup::close_all(ui.ctx());
-                let start = self.prefs.scope.clone().map(|f| format!("{f}\\"));
-                let mut dialog = rfd::FileDialog::new().set_title("Procurar em…");
-                if let Some(s) = start {
-                    dialog = dialog.set_directory(s);
-                }
-                if let Some(f) = dialog.pick_folder() {
-                    self.set_scope(Some(&f.to_string_lossy()));
-                }
+                self.pick_scope_folder();
             }
             Some(Choice::Pin(f)) => {
                 if !self.prefs.pinned_folders.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
@@ -159,6 +152,17 @@ impl App {
             choice = Some(Choice::Pick);
         }
         choice
+    }
+
+    /// Seletor de pastas do Windows; a escolhida vira o escopo.
+    pub(super) fn pick_scope_folder(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Procurar em…");
+        if let Some(f) = &self.prefs.scope {
+            dialog = dialog.set_directory(format!("{f}\\"));
+        }
+        if let Some(f) = dialog.pick_folder() {
+            self.set_scope(Some(&f.to_string_lossy()));
+        }
     }
 
     /// Pasta arrastada do Explorer para a janela vira o escopo.

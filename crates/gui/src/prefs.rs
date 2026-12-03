@@ -32,7 +32,7 @@ impl Density {
     pub fn row_height(self) -> f32 {
         match self {
             Density::Compact => 25.0,
-            Density::Normal => 30.0,
+            Density::Normal => 28.0,
             Density::Comfortable => 36.0,
         }
     }

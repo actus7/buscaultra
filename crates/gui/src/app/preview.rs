@@ -185,7 +185,7 @@ impl App {
                     ui.allocate_ui(size, |ui| {
                         ui.centered_and_justified(|ui| match (thumb, self.icons.get(row)) {
                             (Some(t), _) => {
-                                ui.add(egui::Image::new(t).max_size(size).maintain_aspect_ratio(true));
+                                ui.add(egui::Image::new(t).max_size(size).maintain_aspect_ratio(true).corner_radius(10));
                             }
                             (None, Some(icon)) => {
                                 ui.add(egui::Image::new((icon, egui::vec2(64.0, 64.0))));
@@ -193,22 +193,25 @@ impl App {
                             (None, None) => {}
                         });
                     });
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(&row.name).font(theme::semibold(15.0)).color(p.text));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let open = egui::Button::new(RichText::new("Abrir").color(p.on_accent)).fill(p.accent);
+                    ui.add_space(10.0);
+                    ui.add(egui::Label::new(RichText::new(&row.name).font(theme::semibold(15.0)).color(p.text)).wrap());
+                    ui.label(RichText::new(subtitle(row)).color(p.text3));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let open = egui::Button::new(RichText::new("Abrir").color(p.on_accent)).fill(p.accent).min_size(egui::vec2(72.0, 28.0));
                         if ui.add(open).clicked() {
                             action = Some(Action::Open { reveal: false });
                         }
-                        if ui.button("Mostrar pasta").clicked() {
+                        let reveal = format!("{}  Mostrar na pasta", theme::icon::FOLDER_OPEN);
+                        if ui.add(egui::Button::new(reveal).min_size(egui::vec2(0.0, 28.0))).clicked() {
                             action = Some(Action::Open { reveal: true });
                         }
-                        if ui.button("Copiar caminho").clicked() {
+                        let copy = egui::Button::new(theme::icon::COPY).min_size(egui::vec2(28.0, 28.0));
+                        if ui.add(copy).on_hover_text("Copiar caminho").clicked() {
                             action = Some(Action::CopyText(TextKind::FullPath));
                         }
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(14.0);
                     details(ui, row);
                     if let Some(text) = text {
                         ui.add_space(8.0);
@@ -225,10 +228,28 @@ impl App {
     }
 }
 
+fn kind(row: &Row) -> String {
+    let ext = format::ext_of(&row.name);
+    if row.is_dir {
+        "Pasta".into()
+    } else if ext.is_empty() {
+        "Arquivo".into()
+    } else {
+        format!("Arquivo {}", ext.to_uppercase())
+    }
+}
+
+/// "Arquivo PDF · 1,5 MB" sob o nome.
+fn subtitle(row: &Row) -> String {
+    if row.is_dir { kind(row) } else { format!("{} · {}", kind(row), format::size(row.size)) }
+}
+
+/// Seção "Informações": rótulo à esquerda, valor à direita, traço fino entre linhas.
+const DETAIL_LABEL_W: f32 = 84.0;
+
 fn details(ui: &mut egui::Ui, row: &Row) {
     let p = theme::palette(ui.ctx());
-    let ext = format::ext_of(&row.name);
-    let kind = if row.is_dir { "Pasta".to_string() } else if ext.is_empty() { "Arquivo".into() } else { format!("Arquivo {}", ext.to_uppercase()) };
+    let kind = kind(row);
     let attrs: Vec<&str> = ATTRS.iter().filter(|(m, _)| row.attrs & m != 0).map(|(_, n)| *n).collect();
     let dash = |s: String| if s.is_empty() { "—".to_string() } else { s };
     let mut lines = vec![("Tipo", kind, false)];
@@ -241,12 +262,18 @@ fn details(ui: &mut egui::Ui, row: &Row) {
     if !attrs.is_empty() {
         lines.push(("Atributos", attrs.join(", "), false));
     }
-    egui::Grid::new("detalhes").num_columns(2).spacing([12.0, 5.0]).show(ui, |ui| {
-        for (label, value, data) in lines {
-            ui.label(RichText::new(label).color(p.text3));
+    ui.label(RichText::new("Informações").font(theme::semibold(12.0)).color(p.text2));
+    ui.add_space(2.0);
+    for (label, value, data) in lines {
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, p.line));
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(DETAIL_LABEL_W, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(DETAIL_LABEL_W);
+                ui.label(RichText::new(label).color(p.text3));
+            });
             let text = RichText::new(value).color(p.text);
             ui.add(egui::Label::new(if data { text.font(theme::data_font(12.0)) } else { text }).wrap());
-            ui.end_row();
-        }
-    });
+        });
+    }
 }

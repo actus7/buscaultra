@@ -56,16 +56,28 @@ impl App {
             .interactable(false)
             .show(ctx, |ui| {
                 for t in &self.toasts {
-                    let color = if t.error { p.danger } else { p.line };
+                    // Cápsula com ícone: ✓ concluído, ⚠ erro; "…" (em andamento) fica sem ícone.
+                    let glyph = if t.error {
+                        Some((theme::icon::ERROR, p.danger))
+                    } else {
+                        (!t.text.ends_with('…')).then_some((theme::icon::CHECK, p.ok))
+                    };
                     egui::Frame::new()
-                        .fill(p.surface3)
-                        .stroke(egui::Stroke::new(1.0, color))
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(14, 9))
+                        .fill(p.surface)
+                        .stroke(egui::Stroke::new(1.0, p.line))
+                        .shadow(ctx.global_style().visuals.popup_shadow)
+                        .corner_radius(20)
+                        .inner_margin(egui::Margin::symmetric(16, 9))
                         .show(ui, |ui| {
                             ui.set_max_width(520.0);
-                            ui.label(RichText::new(&t.text).color(if t.error { p.danger } else { p.text }));
+                            ui.horizontal(|ui| {
+                                if let Some((g, color)) = glyph {
+                                    ui.label(RichText::new(g).font(theme::icon_font(13.0)).color(color));
+                                }
+                                ui.label(RichText::new(&t.text).color(p.text));
+                            });
                         });
+                    ui.add_space(6.0);
                 }
             });
     }
