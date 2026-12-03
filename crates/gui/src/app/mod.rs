@@ -28,6 +28,10 @@ const STATUS_EVERY: Duration = Duration::from_millis(1500);
 /// Intervalo mínimo entre atualizações automáticas (multiplicado pelo tempo da busca).
 const REFRESH_MIN: Duration = Duration::from_millis(1500);
 const SEARCH_BOX_H: f32 = 36.0;
+/// Abaixo desta largura (caixa de busca), o botão "Conteúdo" mostra só o ícone.
+const COMPACT_SEARCH_W: f32 = 520.0;
+/// Abaixo desta largura, a dica da busca não mostra o exemplo.
+const EXAMPLE_HINT_W: f32 = 820.0;
 
 /// O que mostrar quando a lista está vazia.
 enum Empty {
@@ -431,20 +435,35 @@ impl App {
                 ui.set_height(SEARCH_BOX_H);
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(theme::icon::SEARCH).font(theme::icon_font(15.0)).color(p.text3));
-                    const TOGGLES_W: f32 = 230.0;
-                    let clear_w = if self.query.is_empty() { 0.0 } else { 28.0 };
-                    let hint = if self.prefs.search_content {
-                        "Texto dentro dos arquivos…   ex.: senha ext:txt   ou   TODO C:\\projetos"
-                    } else {
-                        "Buscar arquivos e pastas…   ex.: relatorio *.pdf dm:hoje"
+                    // Estreita: "Conteúdo" vira só o ícone e a dica perde o exemplo (que sairia cortado).
+                    let compact = ui.available_width() < COMPACT_SEARCH_W;
+                    let example = ui.available_width() >= EXAMPLE_HINT_W;
+                    let hint = match (self.prefs.search_content, example) {
+                        (true, true) => "Texto dentro dos arquivos…   ex.: senha ext:txt   ou   TODO C:\\projetos",
+                        (true, false) => "Texto dentro dos arquivos…",
+                        (false, true) => "Buscar arquivos e pastas…   ex.: relatorio *.pdf dm:hoje",
+                        (false, false) => "Buscar arquivos e pastas…",
                     };
-                    let edit = egui::TextEdit::singleline(&mut self.query)
-                        .id(self.search_id)
-                        .hint_text(hint)
-                        .frame(egui::Frame::NONE)
-                        .font(egui::FontId::proportional(15.0))
-                        .desired_width((ui.available_width() - clear_w - TOGGLES_W).max(80.0));
-                    let resp = ui.add(edit);
+                    // Da direita para a esquerda: botões e "limpar" primeiro; o texto fica com o resto.
+                    let resp = ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        // `horizontal` mantém a ordem dos botões da esquerda para a direita.
+                        ui.horizontal(|ui| self.option_toggles(ui, compact));
+                        if !self.query.is_empty() {
+                            let clear = egui::Button::new(RichText::new(theme::icon::CLEAR).font(theme::icon_font(11.0))).frame(false);
+                            if ui.add(clear).on_hover_text("Limpar (Esc)").clicked() {
+                                self.query.clear();
+                                self.focus_search = true;
+                                self.search(false);
+                            }
+                        }
+                        let edit = egui::TextEdit::singleline(&mut self.query)
+                            .id(self.search_id)
+                            .hint_text(hint)
+                            .frame(egui::Frame::NONE)
+                            .font(egui::FontId::proportional(15.0))
+                            .desired_width(ui.available_width());
+                        ui.add(edit)
+                    }).inner;
                     if let Some(e) = &self.search_error {
                         resp.clone().on_hover_text(e);
                     }
@@ -455,18 +474,6 @@ impl App {
                     if resp.changed() {
                         self.search(false);
                     }
-                    if !self.query.is_empty() {
-                        let clear = ui.add(egui::Button::new(RichText::new(theme::icon::CLEAR).font(theme::icon_font(11.0))).frame(false));
-                        if clear.on_hover_text("Limpar (Esc)").clicked() {
-                            self.query.clear();
-                            self.focus_search = true;
-                            self.search(false);
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        // Ordem invertida no layout da direita para a esquerda.
-                        ui.horizontal(|ui| self.option_toggles(ui));
-                    });
                 });
             });
     }

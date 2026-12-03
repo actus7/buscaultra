@@ -34,7 +34,9 @@ fn pipe_name() -> Vec<u16> {
     let mut session = 0;
     // SAFETY: ponteiro válido para um u32; em caso de falha fica a sessão 0.
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
-    format!(r"\\.\pipe\BuscaUltra-ui-{session}").encode_utf16().chain([0]).collect()
+    // Build de desenvolvimento não disputa a instância com o app instalado.
+    let dev = if cfg!(debug_assertions) { "dev-" } else { "" };
+    format!(r"\\.\pipe\BuscaUltra-ui-{dev}{session}").encode_utf16().chain([0]).collect()
 }
 
 fn create(name: &[u16], first: bool) -> Option<isize> {

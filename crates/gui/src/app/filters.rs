@@ -106,13 +106,15 @@ fn toggle(ui: &mut egui::Ui, on: bool, text: RichText, tip: &str) -> bool {
     ui.add(egui::Button::new(text).fill(fill).stroke(stroke).corner_radius(6)).on_hover_text(tip).clicked()
 }
 
-fn select(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[(&str, &str)]) -> bool {
+/// Largura de cada menu de data/tamanho.
+const SELECT_W: f32 = 150.0;
+
+fn select(ui: &mut egui::Ui, id: &str, value: &mut String, options: &[(&str, &str)]) -> bool {
     let p = theme::palette(ui.ctx());
     let current = options.iter().find(|(v, _)| v == value).map_or(options[0].1, |(_, l)| l);
     let mut changed = false;
-    ui.label(RichText::new(label).color(p.text3));
     let text = RichText::new(current).color(if value.is_empty() { p.text2 } else { p.accent });
-    egui::ComboBox::from_id_salt(id).selected_text(text).width(150.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).selected_text(text).width(SELECT_W).show_ui(ui, |ui| {
         for (v, l) in options {
             changed |= ui.selectable_value(value, (*v).to_string(), *l).changed();
         }
@@ -122,8 +124,9 @@ fn select(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options:
 
 impl App {
     /// Botões dentro da caixa de busca: Conteúdo e as quatro opções.
-    pub(super) fn option_toggles(&mut self, ui: &mut egui::Ui) {
-        let content = RichText::new(format!("{}  Conteúdo", theme::icon::DOC)).font(egui::FontId::proportional(12.5));
+    pub(super) fn option_toggles(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let label = if compact { theme::icon::DOC.to_string() } else { format!("{}  Conteúdo", theme::icon::DOC) };
+        let content = RichText::new(label).font(egui::FontId::proportional(12.5));
         if toggle(ui, self.prefs.search_content, content, "Buscar o texto dentro dos arquivos (Alt+T)") {
             self.toggle_content_mode();
         }
@@ -163,7 +166,8 @@ impl App {
     pub(super) fn filter_bar(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let mut changed = false;
-        ui.horizontal(|ui| {
+        // Quebra em linhas quando a janela é estreita, em vez de sobrepor.
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (prefix, label, color) in CHIPS {
                 let on = self.chip == prefix;
@@ -180,11 +184,17 @@ impl App {
                     changed = true;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                changed |= select(ui, "filtro-tamanho", "Tamanho", &mut self.size_filter, &SIZES);
-                ui.add_space(8.0);
-                changed |= select(ui, "filtro-data", "Modificado", &mut self.date_filter, &DATES);
-            });
+            // Menus alinhados à direita se couberem na linha dos chips; senão, na próxima.
+            let spacing = ui.spacing().item_spacing.x;
+            let selects_w = 2.0 * (SELECT_W + ui.spacing().button_padding.x * 2.0 + ui.spacing().icon_width) + 4.0 * spacing;
+            let room = ui.max_rect().right() - ui.cursor().min.x;
+            if room >= selects_w {
+                ui.add_space(room - selects_w);
+            } else {
+                ui.end_row();
+            }
+            changed |= select(ui, "filtro-data", &mut self.date_filter, &DATES);
+            changed |= select(ui, "filtro-tamanho", &mut self.size_filter, &SIZES);
         });
         if changed {
             self.search(false);
