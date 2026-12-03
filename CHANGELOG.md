@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-03
+
+### Fixed
+- Space mode: when another drive or folder cannot be opened, a message now says why, instead of leaving the previous map on screen without notice.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added
@@ -71,7 +76,8 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/actus7/buscaultra/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/actus7/buscaultra/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/actus7/buscaultra/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/actus7/buscaultra/releases/tag/v1.1.0

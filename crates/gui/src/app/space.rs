@@ -206,7 +206,13 @@ impl App {
                 self.space.version += 1;
                 self.space.error = None;
             }
-            Err(e) => self.space.error = Some(e),
+            Err(e) => {
+                // Com um mapa na tela o erro não apareceria: avisa (ex.: serviço antigo, unidade fora do índice).
+                if self.space.data.is_some() {
+                    self.toast_error(format!("Não foi possível abrir: {e}"));
+                }
+                self.space.error = Some(e);
+            }
         }
     }
 
