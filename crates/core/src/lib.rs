@@ -10,8 +10,10 @@
 //! - [`query`]: linguagem de busca (compatível com o Everything)
 //! - [`search`]: execução paralela, ordenação, conteúdo e duplicados
 //! - [`protocol`]: IPC por named pipe entre serviço e clientes
+//! - [`agents`]: registro do servidor MCP nos agentes de IA
 //! - [`config`]: configuração do serviço
 
+pub mod agents;
 pub mod config;
 pub mod index;
 pub mod mft;

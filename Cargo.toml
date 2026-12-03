@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/service", "crates/cli", "app/src-tauri"]
+members = ["crates/content", "crates/core", "crates/service", "crates/cli", "app/src-tauri"]
 resolver = "2"
 
 [workspace.package]
@@ -10,8 +10,10 @@ authors = ["BuscaUltra"]
 
 [workspace.dependencies]
 buscaultra-core = { path = "crates/core" }
+buscaultra-content = { path = "crates/content" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+jiff = "0.2"
 
 [profile.release]
 opt-level = 3

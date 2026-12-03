@@ -5,6 +5,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { api, errorText, fullPath, type Row, type SearchOptions, type SearchParams, type StatusResponse } from "./api";
 import { openHelp } from "./help";
 import { applyTheme, favorites, history, prefs, savePrefs } from "./prefs";
+import { toContentQuery } from "./content";
 import { renderPreview, type PreviewAction } from "./preview";
 import { Results } from "./results";
 import { openSettings } from "./settings";
@@ -48,22 +49,63 @@ applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
 // ------------------------------------------------------------ montagem da consulta
-function fullQuery(): string {
-  return [input.value.trim(), chip, dateSel.value, sizeSel.value].filter(Boolean).join(" ");
+/** Título e texto do estado vazio no modo "dentro do arquivo" (null = mensagem padrão). */
+let emptyHint: [string, string] | null = null;
+
+function canSearchContent(): boolean {
+  const query = toContentQuery(input.value);
+  // Com o índice de conteúdo pronto, não precisa restringir onde procurar.
+  return !!query.query && (!!lastStatus?.content?.ready || query.hasFilter || !!chip || !!dateSel.value || !!sizeSel.value);
 }
 
 function params(offset = 0, count = 200): SearchParams {
-  return { query: fullQuery(), options: prefs.options, sort: prefs.sort, descending: prefs.descending, offset, count };
+  const options = { ...prefs.options };
+  const filter_query = [chip, dateSel.value, sizeSel.value].filter(Boolean).join(" ") || undefined;
+  if (prefs.searchContent) {
+    const query = toContentQuery(input.value).query;
+    // No modo conteúdo só "Aa" vale: as outras opções se referem ao nome.
+    return { query, filter_query, options: { ...options, whole_word: false, match_path: false, regex: false }, sort: prefs.sort, descending: prefs.descending, offset, count };
+  }
+  return {
+    query: input.value,
+    filter_query,
+    options, sort: prefs.sort, descending: prefs.descending, offset, count,
+  };
 }
 
 async function runSearch(keep = false): Promise<void> {
+  const seq = keep ? searchSeq : ++searchSeq;
+  const p = params();
+  const historyQuery = input.value;
+  if (!keep) {
+    window.clearTimeout(historyTimer);
+    searchbox.classList.remove("error");
+    searchbox.title = "";
+    results.setResult(p, null, false);
+  }
+  emptyHint = null;
+  if (prefs.searchContent && !canSearchContent()) {
+    const cq = toContentQuery(input.value);
+    rerun = null;
+    emptyHint = cq.query
+      ? ["Restrinja onde procurar", "Para buscar dentro dos arquivos, escolha um tipo (ex.: Documentos), uma data ou digite um filtro junto do texto, como ext:txt ou C:\\projetos. Quando o índice de conteúdo terminar, isso deixa de ser necessário."]
+      : ["Buscar dentro dos arquivos", "Digite o texto que os arquivos devem conter. Funciona com arquivos de texto, como código, TXT, Markdown, JSON, CSV e logs."];
+    $("st-count").textContent = "—";
+    $("st-time").textContent = "";
+    updateEmpty();
+    return;
+  }
+  if (prefs.searchContent && !keep) {
+    emptyHint = ["Buscando dentro dos arquivos…", "Lendo o conteúdo dos arquivos que passam pelos filtros. Pode levar alguns segundos."];
+    $("st-count").textContent = "Buscando dentro dos arquivos…";
+    $("st-time").textContent = "";
+    updateEmpty();
+  }
   if (running) {
     rerun = rerun === null ? keep : rerun && keep;
     return;
   }
   running = true;
-  const seq = ++searchSeq;
-  const p = params();
   try {
     const res = await api.search(p);
     if (seq !== searchSeq) return;
@@ -73,25 +115,36 @@ async function runSearch(keep = false): Promise<void> {
     lastGen = res.generation;
     lastElapsed = res.elapsed_ms;
     lastRefresh = performance.now();
-    results.setResult(p, res.total, res.rows, res.highlights, keep);
+    emptyHint = null;
+    results.setResult(p, res, keep);
     $("st-count").textContent = `${fmtCount(res.total)} ${res.total === 1 ? "objeto" : "objetos"}`;
     $("st-time").textContent = `${res.elapsed_ms < 1 ? "<1" : Math.round(res.elapsed_ms)} ms`;
     updateEmpty();
     if (!keep) {
       window.clearTimeout(historyTimer);
-      historyTimer = window.setTimeout(() => history.push(input.value), 1500);
+      historyTimer = window.setTimeout(() => history.push(historyQuery), 1500);
     }
   } catch (e) {
+    if (seq !== searchSeq) return;
     const msg = errorText(e);
     if (msg === "service_unavailable") {
       serviceDown = true;
-      results.setResult(p, 0, [], [], false);
+      results.setResult(p, null, false);
+      updateEmpty();
+    } else if (msg === "search_index_changed") {
+      const description = "O índice mudou durante a busca. Tente novamente.";
+      results.setResult(p, null, false);
+      emptyHint = ["Índice em atualização", description];
+      $("st-count").textContent = description;
+      $("st-time").textContent = "";
       updateEmpty();
     } else {
       searchbox.classList.add("error");
       searchbox.title = msg;
+      emptyHint = ["Consulta inválida", msg];
       $("st-count").textContent = msg;
       $("st-time").textContent = "";
+      updateEmpty();
     }
   } finally {
     running = false;
@@ -102,6 +155,9 @@ async function runSearch(keep = false): Promise<void> {
     }
   }
 }
+
+results.onSnapshotExpired = () => { void runSearch(true); };
+results.onPageError = (message) => toast(message, "error");
 
 function updateEmpty(): void {
   emptyEl.classList.toggle("hidden", results.total > 0 && !serviceDown);
@@ -122,6 +178,8 @@ function updateEmpty(): void {
       el("p", {}, "O BuscaUltra usa um serviço do Windows para ler a MFT e manter o índice em tempo real. Ele precisa de permissão de administrador uma única vez."),
       btn,
     );
+  } else if (results.total === 0 && emptyHint) {
+    emptyEl.replaceChildren(el("h2", {}, emptyHint[0]), el("p", {}, emptyHint[1]));
   } else if (results.total === 0) {
     const scanning = lastStatus?.volumes.some((v) => v.state === "scanning");
     emptyEl.replaceChildren(
@@ -132,7 +190,10 @@ function updateEmpty(): void {
 }
 
 // ------------------------------------------------------------ status do serviço
+let polling = false;
 async function pollStatus(): Promise<void> {
+  if (polling) return;
+  polling = true;
   try {
     const s = await api.status();
     const wasDown = serviceDown;
@@ -141,16 +202,29 @@ async function pollStatus(): Promise<void> {
     renderStatus(s);
     const visible = document.visibilityState === "visible";
     const minGap = Math.max(1500, lastElapsed * 6);
-    if (wasDown || (visible && s.generation !== lastGen && performance.now() - lastRefresh > minGap && !document.querySelector(".overlay"))) {
+    if (wasDown || (visible && !prefs.searchContent && s.generation !== lastGen && performance.now() - lastRefresh > minGap && !document.querySelector(".overlay, #menu:not(.hidden)"))) {
       runSearch(!wasDown);
     }
   } catch (e) {
     if (errorText(e) === "service_unavailable" && !serviceDown) {
       serviceDown = true;
+      results.setResult(params(), null, false);
       updateEmpty();
       $("st-volumes").replaceChildren(el("span", { class: "vol error" }, el("i"), "serviço parado"));
     }
+  } finally {
+    polling = false;
   }
+}
+
+function contentChip(s: StatusResponse): HTMLElement[] {
+  const c = s.content;
+  if (!c) return [];
+  const size = `${(c.bytes_on_disk / 1e6).toFixed(0)} MB`;
+  const title = c.ready
+    ? `Conteúdo indexado: ${fmtCount(c.indexed)} arquivos (${size})`
+    : `Indexando conteúdo: ${fmtCount(c.indexed)} prontos, ${fmtCount(c.pending)} na fila (${size}). Até terminar, a busca por conteúdo pede um filtro.`;
+  return [el("span", { class: `vol ${c.ready ? "ready" : "scanning"}`, title }, el("i"), c.ready ? "conteúdo" : `conteúdo ${fmtCount(c.pending)}`)];
 }
 
 function renderStatus(s: StatusResponse): void {
@@ -160,6 +234,7 @@ function renderStatus(s: StatusResponse): void {
       const title = `${v.root} ${v.label} · ${v.filesystem} · ${v.method === "mft" ? "MFT/USN" : "varredura"} · ${fmtCount(v.entries)} itens${v.error ? ` · ${v.error}` : ""}`;
       return el("span", { class: `vol ${v.state}`, title }, el("i"), name);
     }),
+    ...contentChip(s),
   );
   const scanning = s.volumes.filter((v) => v.state === "scanning");
   if (scanning.length) {
@@ -182,28 +257,52 @@ async function selectedRows(limit = 100_000): Promise<Row[]> {
 }
 
 let previewTimer = 0;
+let previewVersion = 0;
 results.onSelectionChange = () => {
+  const version = ++previewVersion;
+  window.clearTimeout(previewTimer);
   const n = results.selected.size;
   $("st-sel").textContent = n > 1 ? `${fmtCount(n)} selecionados` : "";
   if (!prefs.showPreview) return;
-  window.clearTimeout(previewTimer);
+  if (n === 1) {
+    const [index] = results.selected;
+    const row = results.row(index);
+    renderPreview(previewPane, row ? [row] : [], previewAction);
+    if (row) return;
+  } else {
+    renderPreview(previewPane, [], previewAction);
+  }
+  if (n === 0 || n > 5000) return;
   previewTimer = window.setTimeout(async () => {
-    const rows = n > 1 && n <= 5000 ? await selectedRows() : results.selectedIndices().slice(0, 1).map((i) => results.row(i)).filter((r): r is Row => !!r);
-    renderPreview(previewPane, n > 5000 ? [] : rows, previewAction);
-    if (n > 1) {
+    const rows = await selectedRows();
+    if (version !== previewVersion || !prefs.showPreview) return;
+    renderPreview(previewPane, rows, previewAction);
+    if (n > 1 && rows.length === n) {
       const files = rows.filter((r) => !r.is_dir);
       $("st-sel").textContent = `${fmtCount(n)} selecionados · ${fmtSize(files.reduce((s, r) => s + r.size, 0))}`;
     }
   }, 60);
 };
 
-async function previewAction(a: PreviewAction): Promise<void> {
-  if (a === "open") openSelected(false);
-  else if (a === "reveal") openSelected(true);
-  else copyText("path");
+async function previewAction(a: PreviewAction, row: Row): Promise<void> {
+  const path = fullPath(row);
+  try {
+    if (a === "copy") {
+      await navigator.clipboard.writeText(path);
+      toast(`Copiado: ${path}`);
+    } else {
+      await api.fileAction(a, path);
+    }
+  } catch (e) {
+    toast(errorText(e), "error");
+  }
 }
 
 async function openSelected(reveal: boolean): Promise<void> {
+  if (results.selected.size > 20) {
+    toast(`Selecione no máximo 20 itens para abrir (${results.selected.size} selecionados).`, "error");
+    return;
+  }
   const rows = await selectedRows(20);
   if (rows.length > 10 && !(await confirmDialog("Abrir vários itens", `Abrir ${rows.length} itens?`, "Abrir"))) return;
   for (const r of rows) {
@@ -215,11 +314,19 @@ async function copyText(kind: "path" | "name" | "folder"): Promise<void> {
   const rows = await selectedRows();
   if (!rows.length) return;
   const text = rows.map((r) => (kind === "path" ? fullPath(r) : kind === "name" ? r.name : r.path)).join("\r\n");
-  await navigator.clipboard.writeText(text);
-  toast(rows.length > 1 ? `${rows.length} ${kind === "name" ? "nomes copiados" : "caminhos copiados"}` : `Copiado: ${text}`);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(rows.length > 1 ? `${rows.length} ${kind === "name" ? "nomes copiados" : "caminhos copiados"}` : `Copiado: ${text}`);
+  } catch (e) {
+    toast(errorText(e), "error");
+  }
 }
 
 async function copyFiles(cut: boolean): Promise<void> {
+  if (results.selected.size > 10_000) {
+    toast("Selecione no máximo 10.000 itens para copiar ou recortar.", "error");
+    return;
+  }
   const rows = await selectedRows(10_000);
   if (!rows.length) return;
   try {
@@ -231,6 +338,10 @@ async function copyFiles(cut: boolean): Promise<void> {
 }
 
 async function deleteSelected(permanent: boolean): Promise<void> {
+  if (results.selected.size > 10_000) {
+    toast("Selecione até 10.000 itens para excluir por vez.", "error");
+    return;
+  }
   const rows = await selectedRows(10_000);
   if (!rows.length) return;
   const what = rows.length === 1 ? `"${rows[0].name}"` : `${rows.length} itens`;
@@ -242,8 +353,8 @@ async function deleteSelected(permanent: boolean): Promise<void> {
   );
   if (!ok) return;
   try {
-    await api.deletePaths(rows.map(fullPath), permanent);
-    toast(permanent ? "Excluído" : "Movido para a Lixeira");
+    const deleted = await api.deletePaths(rows.map(fullPath), permanent);
+    if (deleted) toast(permanent ? "Excluído" : "Movido para a Lixeira");
     setTimeout(() => runSearch(true), 700);
   } catch (e) {
     toast(errorText(e), "error");
@@ -251,7 +362,8 @@ async function deleteSelected(permanent: boolean): Promise<void> {
 }
 
 async function renameSelected(): Promise<void> {
-  const [r] = await results.rows([results.cursor]);
+  if (results.selected.size !== 1) return;
+  const [r] = await selectedRows(1);
   if (!r) return;
   const dot = r.is_dir ? -1 : r.name.lastIndexOf(".");
   const name = await promptDialog("Renomear", r.name, "Renomear", dot > 0 ? dot : undefined);
@@ -266,19 +378,22 @@ async function renameSelected(): Promise<void> {
 }
 
 async function single(action: "open_with" | "terminal" | "admin" | "properties"): Promise<void> {
-  const [r] = await results.rows([results.cursor]);
+  if (results.selected.size !== 1) return;
+  const [r] = await selectedRows(1);
   if (!r) return;
   const target = action === "terminal" ? (r.is_dir ? fullPath(r) : r.path) : fullPath(r);
   api.fileAction(action, target).catch((e) => toast(errorText(e), "error"));
 }
 
 function searchIn(folder: string): void {
-  input.value = `"${folder.replace(/\\$/, "")}\\" `;
-  onInput();
+  setExternalQuery(`"${folder.replace(/\\$/, "")}\\" `);
   input.focus();
 }
 
-results.onOpen = (_i, e) => openSelected(e.ctrlKey);
+results.onOpen = (index, e) => {
+  const row = results.row(index);
+  if (row) void api.fileAction(e.ctrlKey ? "reveal" : "open", fullPath(row)).catch((err) => toast(errorText(err), "error"));
+};
 results.onSortChange = () => runSearch(true);
 results.onDragOut = async (indices) => {
   const rows = await results.rows(indices.slice(0, 2000));
@@ -291,7 +406,9 @@ results.onDragOut = async (indices) => {
 };
 
 results.onContextMenu = async (x, y) => {
+  const version = previewVersion;
   const rows = await selectedRows(2);
+  if (version !== previewVersion) return;
   const r = rows[0];
   if (!r) return;
   const one = results.selected.size === 1;
@@ -360,6 +477,26 @@ function renderToggles(): void {
     b.classList.toggle("on", prefs.options[b.dataset.opt as keyof SearchOptions]);
   });
 }
+// Botão "Conteúdo": procura o texto digitado dentro dos arquivos.
+const contentBtn = $("opt-content");
+function renderContentMode(): void {
+  contentBtn.classList.toggle("on", prefs.searchContent);
+  contentBtn.setAttribute("aria-pressed", String(prefs.searchContent));
+  searchbox.classList.toggle("content-mode", prefs.searchContent);
+  input.placeholder = prefs.searchContent
+    ? "Texto dentro dos arquivos…   ex.: senha ext:txt   ou   TODO C:\\projetos"
+    : "Buscar arquivos e pastas…   ex.: relatorio *.pdf dm:hoje";
+}
+function toggleContentMode(): void {
+  prefs.searchContent = !prefs.searchContent;
+  savePrefs();
+  renderContentMode();
+  runSearch(false);
+  input.focus();
+}
+contentBtn.onclick = toggleContentMode;
+renderContentMode();
+
 function toggleOption(opt: keyof SearchOptions): void {
   prefs.options = { ...prefs.options, [opt]: !prefs.options[opt] };
   savePrefs();
@@ -376,10 +513,28 @@ function setPreview(on: boolean): void {
   prefs.showPreview = on;
   savePrefs();
   previewPane.classList.toggle("hidden", !on);
+  splitter.classList.toggle("hidden", !on);
   $("btn-preview").classList.toggle("on", on);
   results.schedule();
   if (on) results.onSelectionChange();
 }
+// Arrastar a divisória: o CSS limita a largura (clamp), aqui só guardamos o valor pedido.
+const splitter = $("splitter");
+previewPane.style.setProperty("--preview-w", `${prefs.previewWidth}px`);
+splitter.onpointerdown = (e) => {
+  e.preventDefault();
+  splitter.setPointerCapture(e.pointerId);
+  const startX = e.clientX, startW = previewPane.getBoundingClientRect().width;
+  splitter.onpointermove = (ev) => {
+    prefs.previewWidth = Math.round(Math.min(Math.max(startW + startX - ev.clientX, 300), 640));
+    previewPane.style.setProperty("--preview-w", `${prefs.previewWidth}px`);
+    results.schedule();
+  };
+  splitter.onpointerup = () => {
+    splitter.onpointermove = splitter.onpointerup = null;
+    savePrefs();
+  };
+};
 setPreview(prefs.showPreview);
 $("btn-preview").onclick = () => setPreview(!prefs.showPreview);
 
@@ -390,6 +545,10 @@ $("btn-help").onclick = () => openHelp($("popover"), $("btn-help"), (q) => {
 });
 
 const exportResults = async () => {
+  if (prefs.searchContent && !canSearchContent()) {
+    toast("Informe um texto e um filtro para exportar a busca por conteúdo.", "error");
+    return;
+  }
   try {
     const path = await api.exportResults(params(0, 0));
     if (path) toast(`Exportado para ${path}`);
@@ -399,26 +558,39 @@ const exportResults = async () => {
 };
 $("btn-export").onclick = exportResults;
 
-const settings = () => openSettings(() => {
-  results.buildColumns();
-  runSearch(true);
-  pollStatus();
-});
+let settingsOpen = false;
+const settings = async () => {
+  if (settingsOpen) return;
+  settingsOpen = true;
+  try {
+    await openSettings(() => {
+      results.buildColumns();
+      runSearch(true);
+      pollStatus();
+    });
+  } finally {
+    settingsOpen = false;
+  }
+};
 $("btn-settings").onclick = () => settings();
 
 async function saveFavorite(): Promise<void> {
-  const q = fullQuery();
+  const q = [input.value.trim(), chip, dateSel.value, sizeSel.value].filter(Boolean).join(" ");
   if (!q) {
     toast("Digite uma busca para salvar");
     return;
   }
   const name = await promptDialog("Salvar busca nos favoritos", input.value.trim() || q, "Salvar");
   if (!name) return;
-  favorites.add({ name, query: input.value, chip, date: dateSel.value, size: sizeSel.value });
+  favorites.add({ name, query: input.value, chip, date: dateSel.value, size: sizeSel.value, searchContent: prefs.searchContent });
   toast("Busca salva nos favoritos");
 }
 
-function applySaved(f: { query: string; chip?: string; date?: string; size?: string }): void {
+function applySaved(f: { query: string; chip?: string; date?: string; size?: string; searchContent?: boolean }): void {
+  if (f.searchContent !== undefined) {
+    prefs.searchContent = f.searchContent;
+    renderContentMode();
+  }
   input.value = f.query;
   chip = f.chip ?? "";
   dateSel.value = f.date ?? "";
@@ -446,12 +618,17 @@ $("btn-fav").onclick = () => {
 
 // ------------------------------------------------------------ teclado
 input.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
   if (e.key === "ArrowDown" || e.key === "PageDown") {
     e.preventDefault();
     viewport.focus();
     if (results.total) results.move(e.key === "ArrowDown" ? (results.cursor < 0 ? 1 : 0) : 2, false);
   } else if (e.key === "Enter") {
     e.preventDefault();
+    if (!results.total && !running) {
+      void runSearch();
+      return;
+    }
     if (results.total) {
       if (results.cursor < 0) results.selectOnly(0);
       openSelected(e.ctrlKey);
@@ -527,6 +704,9 @@ document.addEventListener("keydown", (e) => {
   } else if (k === "f1") {
     e.preventDefault();
     $("btn-help").click();
+  } else if (e.altKey && k === "t") {
+    e.preventDefault();
+    toggleContentMode();
   } else if (e.altKey && k === "p") {
     e.preventDefault();
     setPreview(!prefs.showPreview);
@@ -547,14 +727,13 @@ listen("app://focus-search", () => {
   input.focus();
   input.select();
 });
-listen<string>("app://set-query", (e) => {
-  chip = "";
-  renderChips();
-  input.value = e.payload;
-  onInput();
-  input.focus();
+function setExternalQuery(query: string): void {
+  prefs.options = { ...prefs.options, regex: false };
+  renderToggles();
+  applySaved({ query, searchContent: false });
   input.setSelectionRange(input.value.length, input.value.length);
-});
+}
+const queryListener = listen<string>("app://set-query", (e) => setExternalQuery(e.payload));
 listen("app://open-settings", () => settings());
 listen("app://close-requested", () => {
   if (prefs.closeToTray) win.hide();
@@ -564,7 +743,12 @@ listen("app://close-requested", () => {
 // ------------------------------------------------------------ início
 if (prefs.hotkey) api.setHotkey(prefs.hotkey).catch((e) => toast(`Atalho global: ${errorText(e)}`, "error"));
 input.focus();
-runSearch(false);
+void queryListener.then(async () => {
+  const initial = await api.takeInitialQuery();
+  if (searchSeq !== 0) return;
+  if (initial !== null) setExternalQuery(initial);
+  else void runSearch(false);
+}).catch(() => { if (searchSeq === 0) void runSearch(false); });
 pollStatus();
 setInterval(pollStatus, 1500);
 document.addEventListener("visibilitychange", () => {

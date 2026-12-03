@@ -7,18 +7,24 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# preserve_order: ao editar configs de agentes, mantém a ordem das chaves do usuário
+serde_json = { workspace = true, features = ["preserve_order"] }
 regex = "1"
 rayon = "1"
 memchr = "2"
-chrono = "0.4"
-notify = "8"
+jiff.workspace = true
+tempfile = "3"
+buscaultra-content.workspace = true
+toml_edit = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Ioctl",
   "Win32_System_Pipes",
+  "Win32_System_Threading",
 ] }

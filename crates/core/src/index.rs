@@ -35,7 +35,7 @@ pub fn filetime_to_unix_ms(ft: u64) -> i64 {
 
 /// Converte segundos Unix em FILETIME.
 pub fn unix_secs_to_filetime(secs: i64) -> u64 {
-    ((secs + 11_644_473_600).max(0) as u64) * 10_000_000
+    (secs.saturating_add(11_644_473_600).max(0) as u64).saturating_mul(10_000_000)
 }
 
 /// Uma entrada (arquivo ou pasta). 48 bytes.
@@ -157,6 +157,25 @@ impl Filters {
 
 static NEXT_VOLUME_ID: AtomicU32 = AtomicU32::new(1);
 
+/// Componentes que podem ser usados diretamente nas APIs Win32 sem normalizar para outro arquivo.
+pub(crate) fn is_searchable_name(name: &str) -> bool {
+    if name.is_empty() || name.ends_with(['.', ' ']) || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(|c| c < ' ')
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].iter().any(|device| stem.eq_ignore_ascii_case(device)) {
+        return false;
+    }
+    let mut chars = stem.char_indices();
+    if let Some((end, '1'..='9' | '¹' | '²' | '³')) = chars.next_back() {
+        let prefix = &stem[..end];
+        if prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT") { return false; }
+    }
+    true
+}
+
 pub struct Volume {
     /// Identificador estável (não muda enquanto o volume existir).
     pub id: u32,
@@ -199,12 +218,6 @@ impl Volume {
         v
     }
 
-    /// Mantém o mesmo id ao trocar um volume reindexado.
-    pub fn with_id(mut self, id: u32) -> Self {
-        self.id = id;
-        self
-    }
-
     /// Número de arquivos e pastas (sem contar a raiz).
     pub fn len(&self) -> usize {
         self.live.saturating_sub(1)
@@ -235,10 +248,12 @@ impl Volume {
         &self.names[e.lower_off as usize..e.lower_off as usize + e.lower_len as usize]
     }
 
-    pub fn reserve(&mut self, records: usize) {
+    pub fn try_reserve(&mut self, records: usize) -> std::io::Result<()> {
         if self.entries.len() < records {
+            self.entries.try_reserve(records - self.entries.len()).map_err(std::io::Error::other)?;
             self.entries.resize(records, Entry::default());
         }
+        Ok(())
     }
 
     /// Cria ou substitui nome/pai/atributos de uma entrada (mantém tamanho e datas se já existia).
@@ -256,7 +271,7 @@ impl Volume {
                 }
                 return;
             }
-            self.garbage += (old.name_len + if old.lower_off != old.name_off { old.lower_len } else { 0 }) as usize;
+            self.garbage += usize::from(old.name_len) + if old.lower_off != old.name_off { usize::from(old.lower_len) } else { 0 };
         } else {
             self.live += 1;
         }
@@ -316,7 +331,7 @@ impl Volume {
             e.ctime = 0;
             e.attrs = 0;
             let (nl, ll, same) = (e.name_len, e.lower_len, e.lower_off == e.name_off);
-            self.garbage += (nl + if same { 0 } else { ll }) as usize;
+            self.garbage += usize::from(nl) + if same { 0 } else { usize::from(ll) };
             self.live -= 1;
             if dir {
                 self.dir_ver += 1;
@@ -516,7 +531,9 @@ pub struct Index {
     filters: RwLock<Arc<Filters>>,
     generation: AtomicU64,
     /// Todos os itens em ordem de nome (calculada em segundo plano).
-    name_order: RwLock<Arc<Vec<u64>>>,
+    name_order: RwLock<Option<(u64, Arc<Vec<u64>>)>>,
+    /// Índice de conteúdo (opcional) usado para descartar arquivos sem ler.
+    content_hint: RwLock<Option<Arc<dyn crate::search::ContentHint>>>,
 }
 
 impl Default for Index {
@@ -531,8 +548,17 @@ impl Index {
             volumes: RwLock::new(Vec::new()),
             filters: RwLock::new(Arc::new(Filters::default())),
             generation: AtomicU64::new(1),
-            name_order: RwLock::new(Arc::new(Vec::new())),
+            name_order: RwLock::new(None),
+            content_hint: RwLock::new(None),
         }
+    }
+
+    pub fn set_content_hint(&self, hint: Arc<dyn crate::search::ContentHint>) {
+        *self.content_hint.write().unwrap_or_else(|p| p.into_inner()) = Some(hint);
+    }
+
+    pub fn content_hint(&self) -> Option<Arc<dyn crate::search::ContentHint>> {
+        self.content_hint.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn volumes(&self) -> Vec<Arc<RwLock<Volume>>> {
@@ -541,16 +567,23 @@ impl Index {
 
     /// Insere ou substitui (pelo id) um volume.
     pub fn put_volume(&self, vol: Arc<RwLock<Volume>>) {
+        self.replace_volume(vol, None);
+    }
+
+    pub fn replace_volume(&self, vol: Arc<RwLock<Volume>>, old: Option<u32>) {
         let id = read(&vol).id;
         let mut vols = self.volumes.write().unwrap_or_else(|p| p.into_inner());
-        vols.retain(|v| read(v).id != id);
+        vols.retain(|v| {
+            let current = read(v).id;
+            current != id && Some(current) != old
+        });
         vols.push(vol);
-        drop(vols);
         self.bump();
     }
 
     pub fn remove_volume(&self, id: u32) {
-        self.volumes.write().unwrap_or_else(|p| p.into_inner()).retain(|v| read(v).id != id);
+        let mut vols = write(&self.volumes);
+        vols.retain(|v| read(v).id != id);
         self.bump();
     }
 
@@ -559,9 +592,9 @@ impl Index {
     }
 
     pub fn set_filters(&self, exclude_paths: &[String], exclude_hidden: bool, exclude_system: bool) {
+        let mut filters = write(&self.filters);
         let ver = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        *self.filters.write().unwrap_or_else(|p| p.into_inner()) =
-            Arc::new(Filters::new(ver, exclude_paths, exclude_hidden, exclude_system));
+        *filters = Arc::new(Filters::new(ver, exclude_paths, exclude_hidden, exclude_system));
     }
 
     /// Geração atual: muda sempre que o índice muda (a interface usa para atualizar resultados).
@@ -572,8 +605,8 @@ impl Index {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn name_order(&self) -> Arc<Vec<u64>> {
-        self.name_order.read().unwrap_or_else(|p| p.into_inner()).clone()
+    pub fn name_order(&self, generation: u64) -> Option<Arc<Vec<u64>>> {
+        read(&self.name_order).as_ref().filter(|(version, _)| *version == generation).map(|(_, order)| order.clone())
     }
 
     /// Itens criados/renomeados desde o último cálculo da ordem por nome.
@@ -584,6 +617,7 @@ impl Index {
     /// Recalcula a ordem global por nome (≈1 s para 7 milhões de itens).
     /// Com ela, ordenar resultados vira comparação de inteiros.
     pub fn rebuild_name_order(&self) {
+        let generation = self.generation();
         let vols = self.volumes();
         let order = {
             let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
@@ -599,8 +633,11 @@ impl Index {
             crate::search::sort_by_name(&guards, &mut ids);
             ids
         };
-        for v in &vols {
-            let mut vol = write(v);
+        let mut guards: Vec<_> = vols.iter().map(|v| write(v)).collect();
+        if generation != self.generation() {
+            return;
+        }
+        for vol in &mut guards {
             let id = vol.id;
             let mut ranks = vec![NO_RANK; vol.entries.len()];
             for (pos, &rid) in order.iter().enumerate() {
@@ -612,7 +649,7 @@ impl Index {
             }
             vol.set_name_ranks(ranks);
         }
-        *self.name_order.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(order);
+        *write(&self.name_order) = Some((generation, Arc::new(order)));
     }
 
     pub fn total(&self) -> usize {

@@ -15,7 +15,7 @@ use crate::index::{Method, Volume, ATTR_DIRECTORY};
 /// Registro raiz (`.`) no NTFS.
 pub const ROOT_RECORD: u32 = 5;
 /// Registros reservados para metadados do NTFS (`$MFT`, `$LogFile`, ...).
-const FIRST_USER_RECORD: u32 = 24;
+pub(crate) const FIRST_USER_RECORD: u32 = 24;
 const CHUNK: usize = 8 << 20;
 
 fn err(msg: &str) -> io::Error {
@@ -48,13 +48,27 @@ pub fn read_boot(sector: &[u8]) -> io::Result<Boot> {
         return Err(err("não é NTFS"));
     }
     let bps = u16_at(sector, 0x0B).ok_or_else(|| err("boot curto"))? as u64;
-    let spc_raw = sector[0x0D];
-    let spc = if spc_raw > 0x80 { 1u64 << (256 - spc_raw as u32) } else { spc_raw as u64 };
+    if !(512..=4096).contains(&bps) || !bps.is_power_of_two() {
+        return Err(err("tamanho de setor NTFS inválido"));
+    }
+    let spc_raw = *sector.get(0x0D).ok_or_else(|| err("boot curto"))?;
+    let spc = if spc_raw > 0x80 {
+        1u64.checked_shl(256 - u32::from(spc_raw)).ok_or_else(|| err("cluster NTFS inválido"))?
+    } else {
+        u64::from(spc_raw)
+    };
+    if !spc.is_power_of_two() || spc > (2 << 20) / bps {
+        return Err(err("cluster NTFS inválido"));
+    }
     let cluster = bps * spc;
     let mft_lcn = u64_at(sector, 0x30).ok_or_else(|| err("boot curto"))?;
-    let cpr = sector[0x40] as i8;
-    let record = if cpr < 0 { 1usize << (-cpr) as u32 } else { cpr as usize * cluster as usize };
-    if cluster == 0 || !(256..=65536).contains(&record) {
+    let cpr = *sector.get(0x40).ok_or_else(|| err("boot curto"))? as i8;
+    let record = if cpr < 0 {
+        1usize.checked_shl(cpr.unsigned_abs().into()).ok_or_else(|| err("registro NTFS inválido"))?
+    } else {
+        cpr as usize * cluster as usize
+    };
+    if !(256..=65536).contains(&record) || !record.is_power_of_two() {
         return Err(err("geometria NTFS inválida"));
     }
     Ok(Boot { cluster, record, mft_lcn })
@@ -64,10 +78,13 @@ pub fn read_boot(sector: &[u8]) -> io::Result<Boot> {
 pub fn apply_fixups(rec: &mut [u8]) -> bool {
     let (Some(off), Some(cnt)) = (u16_at(rec, 4), u16_at(rec, 6)) else { return false };
     let (off, cnt) = (off as usize, cnt as usize);
-    if cnt < 2 || off + cnt * 2 > rec.len() {
+    if cnt < 2 || off < 8 || off + cnt * 2 > rec.len() || !rec.len().is_multiple_of(cnt - 1) {
         return false;
     }
     let stride = rec.len() / (cnt - 1);
+    if stride < 2 || off + cnt * 2 > stride - 2 {
+        return false;
+    }
     let usn = [rec[off], rec[off + 1]];
     for i in 1..cnt {
         let end = i * stride;
@@ -81,7 +98,9 @@ pub fn apply_fixups(rec: &mut [u8]) -> bool {
 }
 
 /// Decodifica a lista de runs de um atributo não-residente: `(lcn, clusters)`; lcn `None` = esparso.
-pub fn decode_runs(b: &[u8]) -> Vec<(Option<u64>, u64)> {
+type DataRun = (Option<u64>, u64);
+
+pub fn decode_runs(b: &[u8]) -> Vec<DataRun> {
     let mut out = Vec::new();
     let mut pos = 0;
     let mut lcn: i64 = 0;
@@ -111,7 +130,8 @@ pub fn decode_runs(b: &[u8]) -> Vec<(Option<u64>, u64)> {
             off |= -1i64 << (8 * os); // extensão de sinal
         }
         pos += os;
-        lcn += off;
+        let Some(next) = lcn.checked_add(off).filter(|&lcn| lcn >= 0) else { break };
+        lcn = next;
         out.push((Some(lcn as u64), len));
     }
     out
@@ -128,7 +148,7 @@ pub struct Parsed {
     pub std: Option<(u64, u64, u32)>,
     pub data_size: Option<u64>,
     pub fn_size: u64,
-    pub mft_runs: Option<(Vec<(Option<u64>, u64)>, u64)>,
+    pub mft_runs: Option<(Vec<DataRun>, u64)>,
 }
 
 /// Interpreta um registro de MFT (já com fixups). `None` se livre/inválido.
@@ -143,7 +163,7 @@ pub fn parse_record(rec: &[u8], recno: u32) -> Option<Parsed> {
     let base_ref = u64_at(rec, 0x20)? & 0xFFFF_FFFF_FFFF;
     let mut p = Parsed {
         recno,
-        base: if base_ref == 0 { recno } else { base_ref as u32 },
+        base: if base_ref == 0 { recno } else { u32::try_from(base_ref).ok()? },
         is_dir: flags & 2 != 0,
         ..Default::default()
     };
@@ -167,7 +187,7 @@ pub fn parse_record(rec: &[u8], recno: u32) -> Option<Parsed> {
             }
             (0x30, false) => {
                 let v = resident(a)?;
-                let parent = (u64_at(v, 0)? & 0xFFFF_FFFF_FFFF) as u32;
+                let parent = u32::try_from(u64_at(v, 0)? & 0xFFFF_FFFF_FFFF).ok();
                 let fsize = u64_at(v, 48)?;
                 let nlen = *v.get(64)? as usize;
                 let ns = *v.get(65)?;
@@ -178,8 +198,12 @@ pub fn parse_record(rec: &[u8], recno: u32) -> Option<Parsed> {
                     Some((_, old_ns, _)) => *old_ns == 2 && ns != 2, // prefere nome longo ao 8.3
                 };
                 if better {
-                    p.name = Some((parent, ns, String::from_utf16_lossy(&units)));
-                    p.fn_size = fsize;
+                    if let (Some(parent), Ok(name)) = (parent, String::from_utf16(&units)) {
+                        if crate::index::is_searchable_name(&name) {
+                            p.name = Some((parent, ns, name));
+                            p.fn_size = fsize;
+                        }
+                    }
                 }
             }
             (0x80, false) if name_len == 0 => {
@@ -211,14 +235,15 @@ fn resident(a: &[u8]) -> Option<&[u8]> {
 
 /// Lê a MFT inteira e monta o volume. `root` é como `C:`.
 pub fn scan<R: Read + Seek>(mut r: R, root: &str) -> io::Result<Volume> {
-    let mut boot_sec = vec![0u8; 512];
+    let mut boot_sec = vec![0u8; 4096];
     r.seek(SeekFrom::Start(0))?;
     r.read_exact(&mut boot_sec)?;
     let boot = read_boot(&boot_sec)?;
 
     // Registro 0 = a própria $MFT: dela tiramos onde estão os demais registros.
     let mut rec0 = vec![0u8; boot.record.max(boot.cluster as usize)];
-    r.seek(SeekFrom::Start(boot.mft_lcn * boot.cluster))?;
+    let mft_offset = boot.mft_lcn.checked_mul(boot.cluster).ok_or_else(|| err("posição da MFT inválida"))?;
+    r.seek(SeekFrom::Start(mft_offset))?;
     r.read_exact(&mut rec0)?;
     let mut rec0 = rec0[..boot.record].to_vec();
     if !apply_fixups(&mut rec0) {
@@ -227,29 +252,43 @@ pub fn scan<R: Read + Seek>(mut r: R, root: &str) -> io::Result<Volume> {
     let (runs, mft_size) = parse_record(&rec0, 0)
         .and_then(|p| p.mft_runs)
         .ok_or_else(|| err("$MFT sem runs de dados"))?;
-    let total_records = (mft_size / boot.record as u64) as usize;
+    let record_size = boot.record as u64;
+    let total_records = u32::try_from(mft_size / record_size).map_err(|_| err("MFT com registros demais"))? as usize;
+    if total_records <= ROOT_RECORD as usize {
+        return Err(err("MFT pequena demais para conter o diretório raiz"));
+    }
 
     let mut vol = Volume::new(root, Method::Mft, ROOT_RECORD);
-    vol.reserve(total_records);
-    // namespace do nome escolhido e "tamanho veio de $DATA"
-    let mut name_ns = vec![255u8; total_records];
-    let mut has_data = vec![false; total_records];
+    // Cresce conforme os runs são lidos, sem alocar pelo tamanho declarado no registro 0.
+    let mut name_ns = Vec::new();
+    let mut has_data = Vec::new();
 
     let mut next_rec: u64 = 0;
     let mut buf = vec![0u8; CHUNK];
     for (lcn, clusters) in runs {
-        let bytes = clusters * boot.cluster;
+        let bytes = clusters.checked_mul(boot.cluster).ok_or_else(|| err("run da MFT longo demais"))?;
+        if bytes % record_size != 0 {
+            return Err(err("run da MFT desalinhado"));
+        }
         let Some(lcn) = lcn else {
-            next_rec += bytes / boot.record as u64;
+            next_rec = next_rec.saturating_add(bytes / record_size).min(total_records as u64);
             continue;
         };
+        let run_offset = lcn.checked_mul(boot.cluster).ok_or_else(|| err("posição do run da MFT inválida"))?;
         let mut done = 0u64;
         while done < bytes && (next_rec as usize) < total_records {
-            let want = ((bytes - done) as usize).min(CHUNK);
-            r.seek(SeekFrom::Start(lcn * boot.cluster + done))?;
+            let want = (bytes - done).min(CHUNK as u64) as usize;
+            let position = run_offset.checked_add(done).ok_or_else(|| err("posição do registro da MFT inválida"))?;
+            r.seek(SeekFrom::Start(position))?;
             r.read_exact(&mut buf[..want])?;
             let first = next_rec as usize;
             let n = (want / boot.record).min(total_records - first);
+            let end = first + n;
+            vol.try_reserve(end)?;
+            name_ns.try_reserve_exact(end - name_ns.len()).map_err(io::Error::other)?;
+            name_ns.resize(end, 255);
+            has_data.try_reserve_exact(end - has_data.len()).map_err(io::Error::other)?;
+            has_data.resize(end, false);
             let parsed: Vec<Parsed> = buf[..n * boot.record]
                 .par_chunks_mut(boot.record)
                 .enumerate()
@@ -266,6 +305,9 @@ pub fn scan<R: Read + Seek>(mut r: R, root: &str) -> io::Result<Volume> {
             next_rec += n as u64;
             done += want as u64;
         }
+    }
+    if next_rec < total_records as u64 {
+        return Err(err("runs da MFT incompletos"));
     }
     // Remove metadados do NTFS e órfãos.
     for i in 0..FIRST_USER_RECORD.min(vol.entries.len() as u32) {
@@ -322,6 +364,26 @@ fn merge(vol: &mut Volume, name_ns: &mut [u8], has_data: &mut [bool], p: Parsed)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_short_or_invalid_boot_geometry_and_fixups() {
+        let mut boot = [0u8; 512];
+        boot[3..11].copy_from_slice(b"NTFS    ");
+        boot[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+        boot[0x0D] = 8;
+        assert!(read_boot(&boot[..0x40]).is_err());
+        boot[0x40] = 0x80;
+        assert!(read_boot(&boot).is_err());
+        boot[0x40] = (-10i8) as u8;
+        assert_eq!(read_boot(&boot).unwrap().record, 1024);
+        boot[0x0D] = 0x81;
+        assert!(read_boot(&boot).is_err());
+
+        let mut record = [0u8; 64];
+        record[4..6].copy_from_slice(&8u16.to_le_bytes());
+        record[6..8].copy_from_slice(&32u16.to_le_bytes());
+        assert!(!apply_fixups(&mut record));
+    }
 
     #[test]
     fn runs_with_negative_offsets() {

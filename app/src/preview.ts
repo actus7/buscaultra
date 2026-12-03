@@ -16,12 +16,12 @@ let shownKey = "";
 
 export type PreviewAction = "open" | "reveal" | "copy";
 
-export function renderPreview(pane: HTMLElement, rows: Row[], onAction: (a: PreviewAction) => void): void {
+export function renderPreview(pane: HTMLElement, rows: Row[], onAction: (a: PreviewAction, row: Row) => void): void {
   // O polling refaz a busca a cada mudança do índice e dispara onSelectionChange;
   // sem esta checagem o painel inteiro era recriado (e piscava) mesmo com o mesmo item.
   const key = rows.length === 1
-    ? `${fullPath(rows[0])}|${rows[0].size}|${rows[0].modified}|${rows[0].attrs}`
-    : `n${rows.length}|${rows.reduce((s, r) => s + (r.is_dir ? 0 : r.size), 0)}`;
+    ? `${fullPath(rows[0])}|${rows[0].size}|${rows[0].modified}|${rows[0].created}|${rows[0].attrs}`
+    : `n${rows.length}|${rows.filter((r) => !r.is_dir).length}|${rows.reduce((s, r) => s + (r.is_dir ? 0 : r.size), 0)}`;
   if (key === shownKey && pane.childElementCount) return;
   shownKey = key;
   const my = ++token;
@@ -42,7 +42,7 @@ export function renderPreview(pane: HTMLElement, rows: Row[], onAction: (a: Prev
   const thumb = el("div", { class: "thumb" }, icon ? el("img", { src: icon, alt: "", width: 64, height: 64 }) : "");
   const btn = (label: string, a: PreviewAction, primary = false) => {
     const b = el("button", { class: `btn small ${primary ? "primary" : ""}`, textContent: label });
-    b.onclick = () => onAction(a);
+    b.onclick = () => onAction(a, r);
     return b;
   };
   const attrs = ATTRS.filter(([m]) => r.attrs & m).map(([, n]) => n).join(", ");
@@ -57,7 +57,7 @@ export function renderPreview(pane: HTMLElement, rows: Row[], onAction: (a: Prev
   pane.replaceChildren(
     thumb,
     el("h3", {}, r.name),
-    el("div", { class: "row-actions" }, btn("Abrir", "open", true), btn("Mostrar na pasta", "reveal"), btn("Copiar caminho", "copy")),
+    el("div", { class: "row-actions" }, btn("Abrir", "open", true), btn("Mostrar pasta", "reveal"), btn("Copiar caminho", "copy")),
     dl,
   );
   // Carrega miniatura e texto sem travar a navegação pela lista.

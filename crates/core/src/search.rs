@@ -74,8 +74,30 @@ pub struct ContentTerm {
     pub case: bool,
 }
 
+/// O que o índice de conteúdo sabe sobre um arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Indexado e pode conter os termos: precisa ser lido.
+    Candidate,
+    /// Indexado e com certeza não contém os termos.
+    Rejected,
+    /// Fora do índice (não elegível ou pendente).
+    Uncovered,
+}
+
+pub type Pruner<'a> = Box<dyn Fn(&Volume, u32) -> Coverage + Sync + 'a>;
+
+/// Índice de conteúdo consultado pela busca antes de ler arquivos.
+pub trait ContentHint: Send + Sync {
+    /// `None` quando o índice não restringe estes termos (curtos demais, desligado...).
+    fn pruner(&self, terms: &[ContentTerm]) -> Option<Pruner<'_>>;
+}
+
+type ContentFilter<'a> = dyn Fn(&[ContentTerm], Vec<(ResultId, String)>) -> Vec<(ResultId, String)> + Sync + 'a;
+
 /// Saída de uma busca (antes da paginação).
 pub struct Outcome {
+    pub generation: u64,
     pub ids: Vec<ResultId>,
     pub highlights: Vec<String>,
     pub elapsed_ms: f64,
@@ -88,7 +110,7 @@ enum M {
     Or(Vec<M>),
     Not(Box<M>),
     True,
-    Sub { finder: Finder<'static>, case: bool, path: bool },
+    Sub { finder: Box<Finder<'static>>, case: bool, path: bool },
     Re { re: Regex, path: bool },
     Folder(bool),
     Ext(HashSet<String>),
@@ -110,16 +132,16 @@ struct Needs {
     dupe: bool,
 }
 
-fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
+fn compile(n: &Node, needs: &mut Needs, global_filters: bool) -> Result<M, ParseError> {
     Ok(match n {
         Node::And(v) => {
-            let mut parts: Vec<M> = v.iter().map(|c| compile(c, needs)).collect::<Result<_, _>>()?;
+            let mut parts: Vec<M> = v.iter().map(|c| compile(c, needs, global_filters)).collect::<Result<_, _>>()?;
             // Avalia primeiro os testes baratos (E é comutativo).
             parts.sort_by_key(M::cost);
             M::And(parts)
         }
-        Node::Or(v) => M::Or(v.iter().map(|c| compile(c, needs)).collect::<Result<_, _>>()?),
-        Node::Not(c) => M::Not(Box::new(compile(c, needs)?)),
+        Node::Or(v) => M::Or(v.iter().map(|c| compile(c, needs, false)).collect::<Result<_, _>>()?),
+        Node::Not(c) => M::Not(Box::new(compile(c, needs, false)?)),
         Node::Leaf(l) => match l {
             Leaf::Text(t) => {
                 if t.path {
@@ -143,7 +165,7 @@ fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
                     M::Re { re, path: t.path }
                 } else {
                     let needle = if t.case { t.text.clone() } else { t.text.to_lowercase() };
-                    M::Sub { finder: Finder::new(needle.as_bytes()).into_owned(), case: t.case, path: t.path }
+                    M::Sub { finder: Box::new(Finder::new(needle.as_bytes()).into_owned()), case: t.case, path: t.path }
                 }
             }
             Leaf::Folder(f) => M::Folder(*f),
@@ -168,11 +190,16 @@ fn compile(n: &Node, needs: &mut Needs) -> Result<M, ParseError> {
                 M::End { text: if *case { text.clone() } else { text.to_lowercase() }, case: *case }
             }
             Leaf::Content { text, case } => {
-                // ponytail: conteúdo é tratado como filtro E de nível superior, mesmo dentro de OU/NÃO.
+                if !global_filters {
+                    return Err(ParseError("Use content: como filtro combinado com E, fora de OU ou NÃO".into()));
+                }
                 needs.content.push(ContentTerm { text: text.clone(), case: *case });
                 M::True
             }
             Leaf::Dupe => {
+                if !global_filters {
+                    return Err(ParseError("Use dupe: como filtro combinado com E, fora de OU ou NÃO".into()));
+                }
                 needs.dupe = true;
                 M::True
             }
@@ -193,7 +220,7 @@ fn simple_wildcard(text: &str, case: bool) -> Option<M> {
     let lit = if case { lit.to_string() } else { lit.to_lowercase() };
     Some(match (starts, ends) {
         _ if lit.is_empty() => M::True,
-        (true, true) => M::Sub { finder: Finder::new(lit.as_bytes()).into_owned(), case, path: false },
+        (true, true) => M::Sub { finder: Box::new(Finder::new(lit.as_bytes()).into_owned()), case, path: false },
         (true, false) => M::End { text: lit, case },
         (false, true) => M::Start { text: lit, case },
         (false, false) => return None,
@@ -295,24 +322,48 @@ pub fn execute(
     opts: &SearchOptions,
     sort: SortField,
     descending: bool,
-    content: &(dyn Fn(&[ContentTerm], Vec<(ResultId, String)>) -> Vec<ResultId> + Sync),
+    content: &ContentFilter<'_>,
+) -> Result<Outcome, ParseError> {
+    execute_with_filter(index, query, None, opts, sort, descending, content)
+}
+
+pub fn execute_with_filter(
+    index: &Index,
+    query: &str,
+    filter: Option<&str>,
+    opts: &SearchOptions,
+    sort: SortField,
+    descending: bool,
+    content: &ContentFilter<'_>,
 ) -> Result<Outcome, ParseError> {
     let t0 = Instant::now();
-    let node = query::parse(query, opts)?;
+    let main = query::parse(query, opts)?;
+    let filters = filter.map(|filter| query::parse(filter, &SearchOptions::default())).transpose()?.flatten();
+    let node = match (main, filters) {
+        (Some(main), Some(filters)) => Some(Node::And(vec![main, filters])),
+        (main, filters) => main.or(filters),
+    };
     let highlights = query::highlights(&node);
     let mut needs = Needs::default();
     let matcher = match &node {
-        Some(n) => compile(n, &mut needs)?,
+        Some(n) => compile(n, &mut needs, true)?,
         None => M::True,
     };
+    let mut generation = index.generation();
     let filters = index.filters();
     let need_dirs = needs.dirs || filters.has_path_rules();
 
-    let order = index.name_order();
     let vols = index.volumes();
     let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
+    let order = index.name_order(generation).filter(|_| generation == index.generation());
+    let order = order.as_deref().map_or(&[][..], Vec::as_slice);
     let caches: Vec<Option<Arc<DirCache>>> =
         guards.iter().map(|g| need_dirs.then(|| g.dir_cache(&filters))).collect();
+
+    let hint = if needs.content.is_empty() { None } else { index.content_hint() };
+    let pruner = hint.as_deref().and_then(|h| h.pruner(&needs.content));
+    // Só content: sem outro filtro: arquivos fora do índice não são lidos (seriam milhões).
+    let content_only = node.as_ref().is_some_and(only_content);
 
     let mut ids: Vec<ResultId> = Vec::new();
     for (g, cache) in guards.iter().zip(&caches) {
@@ -323,11 +374,16 @@ pub fn execute(
             .with_min_len(4096)
             .filter(|&i| {
                 let e = &vol.entries[i as usize];
-                if !e.used() || i == vol.root_idx || hidden(e, &filters, dirs) {
+                if !e.used() || i == vol.root_idx || hidden(i, e, &filters, dirs) {
                     return false;
                 }
                 let it = Item { vol, idx: i, e, dirs, full_lower: OnceCell::new(), full: OnceCell::new() };
                 matcher.eval(&it)
+                    && pruner.as_ref().is_none_or(|p| match p(vol, i) {
+                        Coverage::Candidate => true,
+                        Coverage::Rejected => false,
+                        Coverage::Uncovered => !content_only,
+                    })
             })
             .map(|i| pack(vol.id, i))
             .collect();
@@ -341,7 +397,7 @@ pub fn execute(
                 let (v, i) = unpack(id);
                 let g = guards.iter().find(|g| g.id == v)?;
                 let e = g.get(i)?;
-                if e.is_dir() {
+                if e.is_dir() || !content_readable(g.name(e), e) {
                     return None;
                 }
                 Some((id, g.full_path(i)?))
@@ -349,21 +405,41 @@ pub fn execute(
             .collect();
         drop(caches);
         drop(guards);
-        ids = content(&needs.content, items);
+        let matched = content(&needs.content, items);
+        // A leitura pode durar segundos. Revalida os candidatos contra o índice atual.
+        generation = index.generation();
+        let filters = index.filters();
+        let vols = index.volumes();
         let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
-        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, &order);
+        let volumes: HashMap<_, _> = guards.iter().map(|vol| {
+            let dirs = (needs.dirs || filters.has_path_rules()).then(|| vol.dir_cache(&filters));
+            (vol.id, (&**vol, dirs))
+        }).collect();
+        ids = matched.into_par_iter().filter_map(|(id, path)| {
+            let (volume, idx) = unpack(id);
+            let (vol, dirs) = volumes.get(&volume)?;
+            let e = vol.get(idx)?;
+            let dirs = dirs.as_deref();
+            if e.is_dir() || hidden(idx, e, &filters, dirs) || vol.full_path(idx).as_deref() != Some(&path) {
+                return None;
+            }
+            let item = Item { vol, idx, e, dirs, full_lower: OnceCell::new(), full: OnceCell::from(path) };
+            matcher.eval(&item).then_some(id)
+        }).collect();
+        let order = index.name_order(generation).filter(|_| generation == index.generation());
+        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, order.as_deref().map_or(&[], Vec::as_slice));
     } else {
-        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, &order);
+        finish(&guards, &mut ids, needs.dupe, sort, descending, &filters, order);
     }
 
-    Ok(Outcome { ids, highlights, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+    Ok(Outcome { ids, highlights, generation, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
 #[inline]
-fn hidden(e: &Entry, f: &Filters, dirs: Option<&DirCache>) -> bool {
+fn hidden(i: u32, e: &Entry, f: &Filters, dirs: Option<&DirCache>) -> bool {
     (f.exclude_hidden && e.attrs & ATTR_HIDDEN != 0)
         || (f.exclude_system && e.attrs & ATTR_SYSTEM != 0)
-        || dirs.is_some_and(|d| d.excluded(e.parent))
+        || dirs.is_some_and(|d| d.excluded(if e.is_dir() { i } else { e.parent }))
 }
 
 fn finish<G: std::ops::Deref<Target = Volume> + Sync>(
@@ -471,10 +547,10 @@ fn sort_ids<G: std::ops::Deref<Target = Volume> + Sync>(
         .collect();
     keyed.par_sort_unstable_by(|a, b| {
         let o = a.0.cmp(&b.0).then_with(|| match sort {
-            SortField::Extension => ext_full(a.2).cmp(ext_full(b.2)),
+            SortField::Extension => natural_cmp(ext_full(a.2), ext_full(b.2)),
             _ => Ordering::Equal,
         });
-        let o = o.then_with(|| a.1.cmp(&b.1)).then_with(|| name_cmp(a.2, b.2));
+        let o = o.then_with(|| a.1.cmp(&b.1)).then_with(|| name_cmp(a.2, b.2)).then_with(|| a.2.cmp(&b.2));
         if desc { o.reverse() } else { o }
     });
     *ids = keyed.into_iter().map(|k| k.2).collect();
@@ -546,7 +622,7 @@ pub fn rows(index: &Index, ids: &[ResultId]) -> Vec<Row> {
     let vols = index.volumes();
     let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
     ids.iter()
-        .map(|&id| {
+        .filter_map(|&id| {
             let (v, i) = unpack(id);
             guards
                 .iter()
@@ -567,47 +643,45 @@ pub fn rows(index: &Index, ids: &[ResultId]) -> Vec<Row> {
                         is_dir: e.is_dir(),
                     })
                 })
-                .unwrap_or_else(|| Row {
-                    name: "(removido)".into(),
-                    path: String::new(),
-                    size: 0,
-                    modified: 0,
-                    created: 0,
-                    attrs: 0,
-                    is_dir: false,
-                })
         })
         .collect()
 }
 
-/// Filtro de conteúdo simples (sem personificação). Lê até 64 MiB por arquivo,
-/// procura UTF-8 e UTF-16LE.
-pub fn content_filter_plain(terms: &[ContentTerm], items: Vec<(ResultId, String)>) -> Vec<ResultId> {
-    items.into_par_iter().filter(|(_, p)| file_contains(p, terms)).map(|(id, _)| id).collect()
+/// Filtro de conteúdo simples (sem personificação).
+pub fn content_filter_plain(terms: &[ContentTerm], items: Vec<(ResultId, String)>) -> Vec<(ResultId, String)> {
+    items.into_par_iter().filter(|(_, p)| file_contains(p, terms)).collect()
 }
 
-/// Verifica se o arquivo contém todos os termos.
+/// Verifica se o arquivo contém todos os termos. Lê até 64 MiB; arquivos
+/// binários (NUL no início, sem BOM UTF-16) são descartados. Sem `case`,
+/// ignora maiúsculas e acentos.
 pub fn file_contains(path: &str, terms: &[ContentTerm]) -> bool {
     const MAX: u64 = 64 << 20;
+    use buscaultra_content::{doc, text};
     use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else { return false };
+    let Ok(f) = doc::open_shared(std::path::Path::new(path)) else { return false };
     let mut buf = Vec::new();
     if f.take(MAX).read_to_end(&mut buf).is_err() {
         return false;
     }
-    let lower_buf = OnceCell::new();
-    terms.iter().all(|t| {
-        let (hay, needle): (&[u8], String) = if t.case {
-            (&buf, t.text.clone())
-        } else {
-            (lower_buf.get_or_init(|| buf.to_ascii_lowercase()), t.text.to_lowercase())
-        };
-        if memchr::memmem::find(hay, needle.as_bytes()).is_some() {
-            return true;
-        }
-        let utf16: Vec<u8> = needle.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        memchr::memmem::find(hay, &utf16).is_some()
-    })
+    let Some(decoded) = text::decode(&buf) else { return false };
+    let exact: Vec<&str> = terms.iter().filter(|t| t.case).map(|t| t.text.as_str()).collect();
+    let loose: Vec<&str> = terms.iter().filter(|t| !t.case).map(|t| t.text.as_str()).collect();
+    (exact.is_empty() || doc::contains_all(&decoded, &exact, true))
+        && (loose.is_empty() || doc::contains_all(&decoded, &loose, false))
+}
+
+fn only_content(n: &Node) -> bool {
+    match n {
+        Node::Leaf(Leaf::Content { .. }) => true,
+        Node::And(v) => v.iter().all(only_content),
+        _ => false,
+    }
+}
+
+/// Vale a pena abrir para procurar conteúdo? Decide só pelos metadados.
+pub fn content_readable(name: &str, e: &Entry) -> bool {
+    e.size > 0 && e.attrs & buscaultra_content::doc::ATTR_DONT_OPEN == 0 && !buscaultra_content::doc::binary_name(name)
 }
 
 #[cfg(test)]
@@ -683,10 +757,108 @@ mod tests {
         let i = idx();
         i.set_filters(&["*\\node_modules".into()], false, false);
         assert!(names(&i, "lixo").is_empty());
+        assert!(names(&i, "node_modules").is_empty());
         let s = names_opts(&i, "file:", &SearchOptions::default(), SortField::Size);
         assert_eq!(s.last().unwrap(), "Relatório Final.PDF");
         let r = rows(&i, &execute(&i, "relat", &SearchOptions::default(), SortField::Name, false, &content_filter_plain).unwrap().ids);
         assert_eq!(r[0].full_path(), r"C:\Users\Ana\Relatório Final.PDF");
+    }
+
+    #[test]
+    fn rejects_global_filters_inside_or_and_not() {
+        let i = idx();
+        for q in ["!content:teste", "<dupe: | *.pdf>"] {
+            assert!(execute(&i, q, &SearchOptions::default(), SortField::Name, false, &content_filter_plain).is_err());
+        }
+    }
+
+    #[test]
+    fn combines_regex_with_metadata_filters() {
+        let i = idx();
+        let opts = SearchOptions { regex: true, ..Default::default() };
+        let result = execute_with_filter(&i, "^relat", Some("ext:pdf size:>1mb"), &opts,
+            SortField::Name, false, &content_filter_plain).unwrap();
+        assert_eq!(result.ids.len(), 1);
+        let result = execute_with_filter(&i, "^relat", Some("ext:pdf size:<1mb"), &opts,
+            SortField::Name, false, &content_filter_plain).unwrap();
+        assert!(result.ids.is_empty());
+        let result = execute_with_filter(&i, "mp3 | relat", Some("ext:pdf"), &SearchOptions::default(),
+            SortField::Name, false, &content_filter_plain).unwrap();
+        assert_eq!(rows(&i, &result.ids)[0].name, "Relatório Final.PDF");
+        assert_eq!(result.ids.len(), 1);
+    }
+
+    #[test]
+    fn content_hint_prunes_before_reading() {
+        struct Hint;
+        impl ContentHint for Hint {
+            fn pruner(&self, _: &[ContentTerm]) -> Option<Pruner<'_>> {
+                // 4 candidato, 5 descartado, 6 fora do índice.
+                Some(Box::new(|_, i| match i {
+                    4 => Coverage::Candidate,
+                    5 => Coverage::Rejected,
+                    _ => Coverage::Uncovered,
+                }))
+            }
+        }
+        let i = idx();
+        let volume = i.volumes()[0].clone();
+        {
+            let mut v = crate::index::write(&volume);
+            for (n, parent, name) in [(4, 2, "a.txt"), (5, 2, "b.txt"), (6, 1, "c.txt")] {
+                v.set(n, parent, name, 0);
+                v.set_meta(n, 10, 0, 0);
+            }
+        }
+        i.set_content_hint(Arc::new(Hint));
+        let id = read(&volume).id;
+        let read_all = |_: &[ContentTerm], c: Vec<(ResultId, String)>| c;
+        let mut r = execute(&i, "ext:txt content:teste", &SearchOptions::default(), SortField::Name, false, &read_all).unwrap();
+        r.ids.sort();
+        assert_eq!(r.ids, vec![pack(id, 4), pack(id, 6)]);
+        let r = execute(&i, "content:teste", &SearchOptions::default(), SortField::Name, false, &read_all).unwrap();
+        assert_eq!(r.ids, vec![pack(id, 4)]);
+    }
+
+    #[test]
+    fn content_results_are_revalidated_after_index_changes() {
+        let i = idx();
+        let volume = i.volumes()[0].clone();
+        {
+            let mut v = crate::index::write(&volume);
+            for (n, name) in [(4, "a.txt"), (5, "b.txt")] {
+                v.set(n, 2, name, 0);
+                v.set_meta(n, 10, 0, 0);
+            }
+            v.set(6, 1, "c.txt", 0);
+            v.set_meta(6, 10, 0, 0);
+        }
+        let read_content = |_: &[ContentTerm], candidates: Vec<(ResultId, String)>| {
+            let mut v = crate::index::write(&volume);
+            v.set(4, 2, "renomeado.log", 0);
+            v.remove(6);
+            i.bump();
+            candidates
+        };
+        let result = execute(&i, "ext:txt content:teste", &SearchOptions::default(),
+            SortField::Name, false, &read_content).unwrap();
+        assert_eq!(result.generation, i.generation());
+        assert_eq!(result.ids, vec![pack(read(&volume).id, 5)]);
+    }
+
+    #[test]
+    fn matches_unicode_content_in_utf8_and_utf16() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let text = "RELATÓRIO";
+        let term = ContentTerm { text: "relatório".into(), case: false };
+        let mut utf16 = vec![0xFE, 0xFF];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        for bytes in [text.as_bytes(), &utf16] {
+            std::fs::write(file.path(), bytes).unwrap();
+            let path = file.path().to_str().unwrap();
+            assert!(file_contains(path, std::slice::from_ref(&term)));
+            assert!(!file_contains(path, &[ContentTerm { case: true, ..term.clone() }]));
+        }
     }
 
     #[test]

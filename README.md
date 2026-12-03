@@ -48,6 +48,8 @@ bu --size dm:hoje             com tamanho e data
 bu --status                   estado do índice
 ```
 
+`bu mcp` expõe busca e estado do índice a agentes de IA via stdio. A aba **Configurações → Agentes de IA** e o comando `bu agents` permitem instalar ou remover a integração na conta atual. Remova a integração em cada conta antes de desinstalar o aplicativo.
+
 ## Arquitetura
 
 ```
@@ -74,7 +76,7 @@ Detalhes em [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
 ## Compilar
 
-Requisitos: Rust 1.80+, Node 20+, Windows 10/11 com WebView2.
+Requisitos: Rust 1.91+ (`x86_64-pc-windows-msvc`), Node 20+, Windows 10/11 com WebView2.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -90,11 +92,12 @@ $env:BUSCAULTRA_DATA = "$PWD\target\dev-data"; cargo run -p buscaultra-service -
 cd app; npx tauri dev
 ```
 
-Testes: `cargo test -p buscaultra-core`. O teste do leitor de MFT usa uma imagem NTFS real criada por `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g); sem a imagem ele é pulado.
+Execute `cargo test --workspace --locked` para testar o núcleo, o pipe e a CLI. O teste do leitor de MFT usa uma imagem NTFS real criada por `scripts/mk-ntfs-image.sh` (WSL + ntfs-3g). Sem a imagem, esse teste é pulado.
 
 ## Segurança
 
 - O serviço roda como SYSTEM, mas o pipe aceita apenas usuários autenticados locais (conexões remotas são rejeitadas).
+- Para alterar a configuração do índice ou reindexar, saia do BuscaUltra pela bandeja e abra o aplicativo como administrador. Atualize aplicativo, CLI e serviço juntos ao instalar uma nova versão.
 - Ações sobre arquivos (abrir, excluir, renomear, copiar) são executadas pelo aplicativo com as permissões do usuário logado.
 - `content:` lê arquivos **personificando o usuário do pipe**, então ninguém lê conteúdo de arquivos aos quais não tem acesso.
 - Como no Everything, **nomes** de arquivos de todo o volume ficam visíveis para qualquer usuário local.

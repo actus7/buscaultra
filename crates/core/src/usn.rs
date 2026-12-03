@@ -65,6 +65,9 @@ struct ReadData {
     timeout: u64,
     bytes_to_wait_for: u64,
     journal_id: u64,
+    min_major: u16,
+    max_major: u16,
+    _padding: u32,
 }
 
 fn ioctl(h: &File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
@@ -89,22 +92,22 @@ fn ioctl(h: &File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize>
     }
 }
 
-fn as_bytes<T>(v: &T) -> &[u8] {
-    // SAFETY: T é #[repr(C)] sem padding relevante; leitura de bytes é sempre válida.
-    unsafe { std::slice::from_raw_parts(v as *const T as *const u8, std::mem::size_of::<T>()) }
-}
-
 /// Estado do journal: `(id, próximo USN)`. Cria o journal se não existir.
 pub fn query_journal(h: &File) -> io::Result<(u64, i64)> {
     let mut out = [0u8; std::mem::size_of::<JournalData>()];
-    match ioctl(h, FSCTL_QUERY_USN_JOURNAL, &[], &mut out) {
-        Ok(_) => {}
+    let read = match ioctl(h, FSCTL_QUERY_USN_JOURNAL, &[], &mut out) {
+        Ok(read) => read,
         Err(e) if matches!(e.raw_os_error(), Some(ERROR_JOURNAL_NOT_ACTIVE) | Some(ERROR_JOURNAL_DELETE_IN_PROGRESS)) => {
-            let create: [u64; 2] = [32 << 20, 8 << 20];
-            ioctl(h, FSCTL_CREATE_USN_JOURNAL, as_bytes(&create), &mut [])?;
-            ioctl(h, FSCTL_QUERY_USN_JOURNAL, &[], &mut out)?;
+            let mut create = [0u8; 16];
+            create[..8].copy_from_slice(&(32u64 << 20).to_le_bytes());
+            create[8..].copy_from_slice(&(8u64 << 20).to_le_bytes());
+            ioctl(h, FSCTL_CREATE_USN_JOURNAL, &create, &mut [])?;
+            ioctl(h, FSCTL_QUERY_USN_JOURNAL, &[], &mut out)?
         }
         Err(e) => return Err(e),
+    };
+    if read < 56 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "cabeçalho do USN Journal incompleto"));
     }
     let id = u64::from_le_bytes(out[0..8].try_into().unwrap_or_default());
     let next = i64::from_le_bytes(out[16..24].try_into().unwrap_or_default());
@@ -138,22 +141,31 @@ pub fn read_changes(h: &File, journal: u64, start: i64, buf: &mut [u8]) -> io::R
         timeout: 0,
         bytes_to_wait_for: 0,
         journal_id: journal,
+        min_major: 2,
+        max_major: 2,
+        _padding: 0,
     };
-    let n = match ioctl(h, FSCTL_READ_USN_JOURNAL, as_bytes(&req), buf) {
+    // SAFETY: ReadData é repr(C), tem 48 bytes e todos os bytes são inicializados.
+    const _: () = assert!(size_of::<ReadData>() == 48);
+    let input = unsafe { std::slice::from_raw_parts((&req as *const ReadData).cast::<u8>(), size_of::<ReadData>()) };
+    let n = match ioctl(h, FSCTL_READ_USN_JOURNAL, input, buf) {
         Ok(n) => n,
         Err(e) if e.raw_os_error() == Some(38) => return Ok((start, Vec::new())), // ERROR_HANDLE_EOF
         Err(e) => return Err(e),
     };
     if n < 8 {
-        return Ok((start, Vec::new()));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "resposta do USN Journal incompleta"));
     }
     let next = i64::from_le_bytes(buf[0..8].try_into().unwrap_or_default());
     let mut out = Vec::new();
     let mut off = 8;
-    while off + 60 <= n {
+    while off < n {
+        if n - off < 60 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "registro USN incompleto"));
+        }
         let len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or_default()) as usize;
         if len < 60 || off + len > n {
-            break;
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "tamanho de registro USN inválido"));
         }
         let r = &buf[off..off + len];
         let major = u16::from_le_bytes([r[4], r[5]]);
@@ -164,14 +176,19 @@ pub fn read_changes(h: &File, journal: u64, start: i64, buf: &mut [u8]) -> io::R
             let attrs = u32::from_le_bytes(r[52..56].try_into().unwrap_or_default());
             let nlen = u16::from_le_bytes([r[56], r[57]]) as usize;
             let noff = u16::from_le_bytes([r[58], r[59]]) as usize;
-            if let Some(raw) = r.get(noff..noff + nlen) {
+            if let (Ok(recno), Ok(parent), Some(raw)) = (
+                u32::try_from(frn & 0xFFFF_FFFF_FFFF),
+                u32::try_from(pfrn & 0xFFFF_FFFF_FFFF),
+                r.get(noff..noff + nlen).filter(|_| noff >= 60 && nlen.is_multiple_of(2)),
+            ) {
                 let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let Ok(name) = String::from_utf16(&units) else { off += len; continue };
                 out.push(Change {
-                    recno: (frn & 0xFFFF_FFFF_FFFF) as u32,
-                    parent: (pfrn & 0xFFFF_FFFF_FFFF) as u32,
+                    recno,
+                    parent,
                     reason,
                     attrs,
-                    name: String::from_utf16_lossy(&units),
+                    name,
                 });
             }
         }
@@ -186,9 +203,14 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
     let mut to_stat: HashSet<u32> = HashSet::new();
     let mut changed = false;
     for c in changes {
+        if c.recno < crate::mft::FIRST_USER_RECORD { continue; }
         if c.reason & REASON_FILE_DELETE != 0 {
-            if vol.get(c.recno).is_some() {
-                vol.remove(c.recno);
+            if let Some(entry) = vol.get(c.recno) {
+                if entry.is_dir() {
+                    vol.remove_subtree(c.recno);
+                } else {
+                    vol.remove(c.recno);
+                }
                 to_stat.remove(&c.recno);
                 changed = true;
             }
@@ -198,8 +220,13 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
             continue; // o registro com o nome novo vem em seguida
         }
         let parent_ok = c.parent == vol.root_idx || vol.get(c.parent).is_some_and(|p| p.is_dir());
-        if !parent_ok {
-            continue; // metadados internos ($Extend etc.)
+        if !parent_ok || !crate::index::is_searchable_name(&c.name) {
+            if let Some(e) = vol.get(c.recno) {
+                if e.is_dir() { vol.remove_subtree(c.recno); } else { vol.remove(c.recno); }
+                to_stat.remove(&c.recno);
+                changed = true;
+            }
+            continue;
         }
         const RELEVANT: u32 = REASON_FILE_CREATE
             | REASON_RENAME_NEW_NAME
@@ -208,20 +235,44 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
             | REASON_DATA_TRUNCATION
             | REASON_BASIC_INFO_CHANGE
             | REASON_CLOSE;
-        let known = vol.get(c.recno).is_some();
-        if c.reason & RELEVANT != 0 || !known {
-            // set() é barato quando nome e pai não mudaram (só atualiza atributos).
-            vol.set(c.recno, c.parent, &c.name, c.attrs);
+        let old = vol.get(c.recno);
+        if c.reason & RELEVANT != 0 || old.is_none() {
+            if old.is_none_or(|e| e.parent != c.parent || e.attrs != c.attrs || vol.name(e) != c.name) {
+                vol.set(c.recno, c.parent, &c.name, c.attrs);
+                changed = true;
+            }
             to_stat.insert(c.recno);
-            changed = true;
         }
     }
     for recno in to_stat {
         let Some(path) = vol.full_path(recno) else { continue };
         if let Ok(md) = std::fs::symlink_metadata(&path) {
             let size = if md.is_dir() { 0 } else { md.file_size() };
-            vol.set_meta(recno, size, md.last_write_time(), md.creation_time());
+            let times = (md.last_write_time(), md.creation_time());
+            if vol.get(recno).is_some_and(|e| (e.size, e.mtime, e.ctime) != (size, times.0, times.1)) {
+                vol.set_meta(recno, size, times.0, times.1);
+                changed = true;
+            }
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Method, ATTR_DIRECTORY};
+
+    #[test]
+    fn deleting_a_directory_removes_all_descendants() {
+        let root = crate::mft::ROOT_RECORD;
+        let dir = crate::mft::FIRST_USER_RECORD;
+        let mut volume = Volume::new("X:", Method::Mft, root);
+        volume.set(dir, root, "pasta", ATTR_DIRECTORY);
+        volume.set(dir + 1, dir, "arquivo.txt", 0);
+        assert!(apply(&mut volume, &[Change {
+            recno: dir, parent: root, reason: REASON_FILE_DELETE, attrs: ATTR_DIRECTORY, name: "pasta".into(),
+        }]));
+        assert!(volume.is_empty());
+    }
 }

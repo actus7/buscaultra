@@ -9,7 +9,7 @@
 //!
 //! Veja `docs/SINTAXE.md` para a referência completa.
 
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+use jiff::{civil::Date, tz::TimeZone, Span, Zoned};
 use serde::{Deserialize, Serialize};
 
 use crate::index::unix_secs_to_filetime;
@@ -33,6 +33,7 @@ pub struct Range {
 
 impl Range {
     pub const ALL: Range = Range { min: 0, max: u64::MAX };
+    const NONE: Range = Range { min: 1, max: 0 };
     #[inline]
     pub fn contains(&self, v: u64) -> bool {
         v >= self.min && v <= self.max
@@ -87,7 +88,7 @@ enum Tok {
     Close,
 }
 
-fn tokenize(q: &str) -> Vec<Tok> {
+fn tokenize(q: &str) -> Result<Vec<Tok>, ParseError> {
     let chars: Vec<char> = q.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -126,6 +127,11 @@ fn tokenize(q: &str) -> Vec<Tok> {
         while i < chars.len() {
             let ch = chars[i];
             if ch == '"' {
+                if in_quote && chars.get(i + 1) == Some(&'"') {
+                    buf.push('"');
+                    i += 2;
+                    continue;
+                }
                 in_quote = !in_quote;
                 i += 1;
                 continue;
@@ -145,6 +151,9 @@ fn tokenize(q: &str) -> Vec<Tok> {
             buf.push(ch);
             i += 1;
         }
+        if in_quote {
+            return Err(ParseError("Faltam aspas de fechamento".into()));
+        }
         if !quoted {
             match buf.as_str() {
                 "OR" => {
@@ -161,7 +170,7 @@ fn tokenize(q: &str) -> Vec<Tok> {
         }
         toks.push(Tok::Word { text: buf, quoted });
     }
-    toks
+    Ok(toks)
 }
 
 /// Erro de sintaxe com mensagem amigável.
@@ -178,10 +187,14 @@ struct Parser<'a> {
     toks: Vec<Tok>,
     pos: usize,
     opts: &'a SearchOptions,
+    depth: usize,
 }
 
 /// Converte a consulta em árvore. Consulta vazia = `None` (tudo).
 pub fn parse(query: &str, opts: &SearchOptions) -> Result<Option<Node>, ParseError> {
+    if query.len() > 16 * 1024 {
+        return Err(ParseError("Consulta longa demais (limite de 16 KiB)".into()));
+    }
     if opts.regex {
         let q = query.trim();
         if q.is_empty() {
@@ -195,8 +208,11 @@ pub fn parse(query: &str, opts: &SearchOptions) -> Result<Option<Node>, ParseErr
             regex: true,
         }))));
     }
-    let mut p = Parser { toks: tokenize(query), pos: 0, opts };
+    let mut p = Parser { toks: tokenize(query)?, pos: 0, opts, depth: 0 };
     let node = p.parse_or()?;
+    if p.peek().is_some() {
+        return Err(ParseError("Grupo fechado sem '<' correspondente".into()));
+    }
     Ok(node)
 }
 
@@ -210,6 +226,8 @@ impl Parser<'_> {
         loop {
             if let Some(n) = self.parse_and()? {
                 alts.push(n);
+            } else if !alts.is_empty() || matches!(self.peek(), Some(Tok::Or)) {
+                return Err(ParseError("Falta um termo ao lado de OU".into()));
             }
             match self.peek() {
                 Some(Tok::Or) => self.pos += 1,
@@ -242,28 +260,31 @@ impl Parser<'_> {
 
     fn parse_unary(&mut self) -> Result<Option<Node>, ParseError> {
         let mut negate = false;
+        let start = self.pos;
         while let Some(Tok::Not) = self.peek() {
             negate = !negate;
             self.pos += 1;
         }
         let node = match self.toks.get(self.pos).cloned() {
             Some(Tok::Open) => {
-                self.pos += 1;
-                let inner = self.parse_or()?;
-                if let Some(Tok::Close) = self.peek() {
-                    self.pos += 1;
+                if self.depth >= 64 {
+                    return Err(ParseError("Grupos aninhados demais (limite de 64)".into()));
                 }
-                inner
+                self.pos += 1;
+                self.depth += 1;
+                let inner = self.parse_or()?.ok_or_else(|| ParseError("O grupo está vazio".into()))?;
+                self.depth -= 1;
+                if !matches!(self.peek(), Some(Tok::Close)) {
+                    return Err(ParseError("Falta '>' para fechar o grupo".into()));
+                }
+                self.pos += 1;
+                Some(inner)
             }
             Some(Tok::Word { text, quoted }) => {
                 self.pos += 1;
                 word_to_node(&text, quoted, self.opts)?
             }
-            Some(Tok::Close) => {
-                // `>` sem `<` correspondente: ignora.
-                self.pos += 1;
-                None
-            }
+            _ if self.pos != start => return Err(ParseError("Falta um termo depois de NÃO".into())),
             _ => None,
         };
         Ok(match (node, negate) {
@@ -428,7 +449,7 @@ fn parse_attrib(v: &str) -> Option<u32> {
     (mask != 0).then_some(mask)
 }
 
-/// Lê um intervalo: `x`, `>x`, `>=x`, `<x`, `<=x`, `=x`, `a..b`, `a-b` (só números).
+/// Lê um intervalo: `x`, `>x`, `>=x`, `<x`, `<=x`, `=x`, `a..b`.
 /// `unit` devolve o intervalo coberto por um valor (ex.: "2024" = o ano inteiro).
 pub fn parse_range(v: &str, unit: fn(&str) -> Option<(u64, u64)>) -> Option<Range> {
     let v = v.trim();
@@ -444,9 +465,9 @@ pub fn parse_range(v: &str, unit: fn(&str) -> Option<(u64, u64)>) -> Option<Rang
     let (lo, hi) = unit(val.trim())?;
     Some(match op {
         ">=" => Range { min: lo, max: u64::MAX },
-        ">" => Range { min: hi.saturating_add(1), max: u64::MAX },
+        ">" => hi.checked_add(1).map_or(Range::NONE, |min| Range { min, max: u64::MAX }),
         "<=" => Range { min: 0, max: hi },
-        "<" => Range { min: 0, max: lo.saturating_sub(1) },
+        "<" => lo.checked_sub(1).map_or(Range::NONE, |max| Range { min: 0, max }),
         _ => Range { min: lo, max: hi },
     })
 }
@@ -484,52 +505,49 @@ pub fn parse_size(v: &str) -> Option<(u64, u64)> {
         "t" | "tb" | "tib" => K * K * K * K,
         _ => return None,
     };
-    let b = (n * mul as f64) as u64;
+    let b = if mul == 1 && num.bytes().all(|b| b.is_ascii_digit()) {
+        num.parse().ok()?
+    } else {
+        let bytes = n * mul as f64;
+        if bytes >= u64::MAX as f64 { return None; }
+        bytes as u64
+    };
     Some((b, b))
 }
 
-fn day_start(d: NaiveDate) -> i64 {
-    let naive = d.and_hms_opt(0, 0, 0).unwrap_or_default();
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|t| t.timestamp())
-        .unwrap_or_else(|| naive.and_utc().timestamp())
+fn day_start(date: Date, timezone: &TimeZone) -> Option<u64> {
+    let start = timezone.to_ambiguous_timestamp(date.at(0, 0, 0, 0)).compatible().ok()?;
+    Some(unix_secs_to_filetime(start.as_second()))
 }
 
-fn days_range(from: NaiveDate, to_exclusive: NaiveDate) -> (u64, u64) {
-    (unix_secs_to_filetime(day_start(from)), unix_secs_to_filetime(day_start(to_exclusive)) - 1)
-}
-
-fn add_months(d: NaiveDate, months: i32) -> NaiveDate {
-    let total = d.year() * 12 + d.month0() as i32 + months;
-    NaiveDate::from_ymd_opt(total.div_euclid(12), total.rem_euclid(12) as u32 + 1, 1).unwrap_or(d)
+fn days_range(from: Date, to_exclusive: Date, timezone: &TimeZone) -> Option<(u64, u64)> {
+    let start = day_start(from, timezone)?;
+    Some(day_start(to_exclusive, timezone)?.checked_sub(1).map_or((1, 0), |end| (start, end)))
 }
 
 /// Datas: `today`/`hoje`, `yesterday`/`ontem`, `thisweek`, `lastweek`, `thismonth`, `lastmonth`,
 /// `thisyear`, `lastyear`, `last7days`/`ultimos7dias`, `2024`, `2024-05`, `2024-05-31`, `31/05/2024`, `05/2024`.
 pub fn parse_date(v: &str) -> Option<(u64, u64)> {
     let v = v.trim().to_lowercase();
-    let today = Local::now().date_naive();
-    let week_start = today - Duration::days(today.weekday().num_days_from_monday() as i64);
-    let month_start = today.with_day(1)?;
-    let year_start = NaiveDate::from_ymd_opt(today.year(), 1, 1)?;
-    let tomorrow = today + Duration::days(1);
+    let now = Zoned::now();
+    let today = now.date();
+    let week_start = today.checked_sub(Span::new().days(today.weekday().to_monday_zero_offset())).ok()?;
+    let month_start = today.first_of_month();
+    let year_start = today.first_of_year();
+    let tomorrow = today.tomorrow().ok()?;
     let kw = match v.as_str() {
-        "today" | "hoje" => Some(days_range(today, tomorrow)),
-        "yesterday" | "ontem" => Some(days_range(today - Duration::days(1), today)),
-        "thisweek" | "estasemana" => Some(days_range(week_start, tomorrow)),
-        "lastweek" | "semanapassada" => Some(days_range(week_start - Duration::days(7), week_start)),
-        "thismonth" | "estemes" => Some(days_range(month_start, tomorrow)),
-        "lastmonth" | "mespassado" => Some(days_range(add_months(month_start, -1), month_start)),
-        "thisyear" | "esteano" => Some(days_range(year_start, tomorrow)),
-        "lastyear" | "anopassado" => {
-            Some(days_range(NaiveDate::from_ymd_opt(today.year() - 1, 1, 1)?, year_start))
-        }
+        "today" | "hoje" => Some((today, tomorrow)),
+        "yesterday" | "ontem" => Some((today.yesterday().ok()?, today)),
+        "thisweek" | "estasemana" => Some((week_start, tomorrow)),
+        "lastweek" | "semanapassada" => Some((week_start.checked_sub(Span::new().weeks(1)).ok()?, week_start)),
+        "thismonth" | "estemes" => Some((month_start, tomorrow)),
+        "lastmonth" | "mespassado" => Some((month_start.checked_sub(Span::new().months(1)).ok()?, month_start)),
+        "thisyear" | "esteano" => Some((year_start, tomorrow)),
+        "lastyear" | "anopassado" => Some((year_start.checked_sub(Span::new().years(1)).ok()?, year_start)),
         _ => None,
     };
-    if kw.is_some() {
-        return kw;
+    if let Some((start, end)) = kw {
+        return days_range(start, end, now.time_zone());
     }
     // last<N><unidade> / past<N><unidade> / ultimos<N><unidade>
     for prefix in ["last", "past", "ultimos", "ultimas"] {
@@ -546,35 +564,34 @@ pub fn parse_date(v: &str) -> Option<(u64, u64)> {
                 "year" | "years" | "anos" => 365 * 86_400,
                 _ => return None,
             };
-            let now = Local::now().timestamp();
-            return Some((unix_secs_to_filetime(now - n * secs), u64::MAX));
+            let now = now.timestamp().as_second();
+            return Some((unix_secs_to_filetime(now.saturating_sub(n.saturating_mul(secs))), u64::MAX));
         }
     }
     let nums: Vec<&str> = v.split(['-', '/', '.']).collect();
-    let p = |s: &str| s.parse::<u32>().ok();
     let (from, to) = match nums.as_slice() {
         [y] if y.len() == 4 => {
-            let y = p(y)? as i32;
-            (NaiveDate::from_ymd_opt(y, 1, 1)?, NaiveDate::from_ymd_opt(y + 1, 1, 1)?)
+            let d = Date::new(y.parse().ok()?, 1, 1).ok()?;
+            (d, d.checked_add(Span::new().years(1)).ok())
         }
         [a, b] => {
             // 2024-05 ou 05/2024
-            let (y, mo) = if a.len() == 4 { (p(a)?, p(b)?) } else { (p(b)?, p(a)?) };
-            let d = NaiveDate::from_ymd_opt(y as i32, mo, 1)?;
-            (d, add_months(d, 1))
+            let (y, mo) = if a.len() == 4 { (a, b) } else { (b, a) };
+            let d = Date::new(y.parse().ok()?, mo.parse().ok()?, 1).ok()?;
+            (d, d.checked_add(Span::new().months(1)).ok())
         }
         [a, b, c] => {
             // 2024-05-31 ou 31/05/2024 (padrão brasileiro)
-            let d = if a.len() == 4 {
-                NaiveDate::from_ymd_opt(p(a)? as i32, p(b)?, p(c)?)?
-            } else {
-                NaiveDate::from_ymd_opt(p(c)? as i32, p(b)?, p(a)?)?
-            };
-            (d, d + Duration::days(1))
+            let (y, mo, day) = if a.len() == 4 { (a, b, c) } else { (c, b, a) };
+            let d = Date::new(y.parse().ok()?, mo.parse().ok()?, day.parse().ok()?).ok()?;
+            (d, d.tomorrow().ok())
         }
         _ => return None,
     };
-    Some(days_range(from, to))
+    match to {
+        Some(to) => days_range(from, to, now.time_zone()),
+        None => Some((day_start(from, now.time_zone())?, u64::MAX)),
+    }
 }
 
 /// Converte curinga (`*`, `?`) em regex ancorada.
@@ -651,6 +668,9 @@ mod tests {
         assert_eq!(p("\"foo bar\""), Some(text("foo bar", false)));
         assert_eq!(p(r"c:\windows"), Some(text(r"c:\windows", true)));
         assert_eq!(p(r#"path:"Program Files""#), Some(text("Program Files", true)));
+        assert_eq!(p(r#"content:"chave = ""valor""""#), Some(Node::Leaf(Leaf::Content {
+            text: "chave = \"valor\"".into(), case: false,
+        })));
     }
 
     #[test]
@@ -678,6 +698,26 @@ mod tests {
         assert_eq!(parse_size("1.5kb"), Some((1536, 1536)));
         assert!(parse_date("ultimos7dias").is_some());
         assert!(parse_date("xyz").is_none());
+        assert_eq!(parse_date("0001"), Some((1, 0)));
+        assert_eq!(parse_date("last9223372036854775807years"), Some((0, u64::MAX)));
+        assert!(!parse_range("<0", parse_size).unwrap().contains(0));
+        assert!(!parse_range(">18446744073709551615", parse_size).unwrap().contains(u64::MAX));
+    }
+
+    #[test]
+    fn malformed_or_deep_groups_are_rejected() {
+        let opts = SearchOptions::default();
+        for query in ["a> b", "<a", "\"a", "<>", "a |", "| a", "!!", &"<".repeat(65)] {
+            assert!(parse(query, &opts).is_err());
+        }
+    }
+
+    #[test]
+    fn date_range_handles_daylight_saving_at_midnight() {
+        let timezone = TimeZone::get("America/Sao_Paulo").unwrap();
+        let date = Date::new(2018, 11, 4).unwrap();
+        let (start, end) = days_range(date, date.tomorrow().unwrap(), &timezone).unwrap();
+        assert_eq!(end - start + 1, 23 * 3600 * 10_000_000);
     }
 
     #[test]

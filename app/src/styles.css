@@ -154,6 +154,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 }
 .toggle:hover { background: var(--hover); color: var(--text); }
 .toggle.on { color: var(--text); background: var(--sel); border-color: var(--sel-line); }
+/* "Conteúdo" leva texto, não só símbolo: é um modo de busca, não um ajuste fino */
+.toggle.content { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; font: 600 12px var(--font-ui); }
+.toggle.content.on { color: var(--accent); }
 
 .actions { display: flex; gap: 4px; }
 .icon-btn {
@@ -315,8 +318,13 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
 .empty .btn { pointer-events: auto; margin-top: 8px; justify-self: center; }
 
 /* ------------------------------------------------------------ painel de detalhes */
+.splitter {
+  /* ocupa exatamente o gap entre a lista e o painel */
+  flex: none; width: 10px; margin: 0 -10px; z-index: 1; cursor: col-resize;
+}
 .preview {
-  width: 300px; flex: none;
+  /* largura arrastável: mínimo 300px, máximo 640px ou metade da janela */
+  width: clamp(300px, var(--preview-w, 300px), min(640px, 50vw)); flex: none;
   display: flex; flex-direction: column; gap: 12px;
   padding: 16px;
   background: var(--surface);
@@ -338,7 +346,8 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
 .preview dt { color: var(--text-3); }
 .preview dd { margin: 0; color: var(--text-2); word-break: break-all; user-select: text; }
 .preview dd.data { font-family: var(--font-data); }
-.preview .row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.preview .row-actions { display: flex; gap: 6px; }
+.preview .row-actions .btn { flex: 1 1 auto; padding: 0 8px; white-space: nowrap; }
 .preview pre {
   margin: 0; padding: 10px; max-height: 320px; overflow: auto;
   border-radius: var(--radius-s); background: var(--bg-2); border: 1px solid var(--line-soft);
@@ -462,6 +471,9 @@ mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 3px; pa
 .settings .field { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--line-soft); }
 .settings .field > div { display: flex; flex-direction: column; gap: 2px; }
 .settings .field small { color: var(--text-3); }
+.settings .field > div { min-width: 0; }
+.settings .field small { overflow-wrap: anywhere; }
+.settings .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 6px; }
 .settings .field select, .settings .field input[type="text"] {
   height: 32px; min-width: 180px; padding: 0 10px; margin: 0;
   border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-2); outline: none;

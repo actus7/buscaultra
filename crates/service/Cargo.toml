@@ -11,10 +11,13 @@ path = "src/main.rs"
 
 [dependencies]
 buscaultra-core.workspace = true
+buscaultra-content.workspace = true
+roaring = "0.10"
+rayon = "1"
 serde_json.workspace = true
 notify = "8"
 windows-service = "0.8"
-chrono = "0.4"
+jiff.workspace = true
 
 [dependencies.windows-sys]
 version = "0.59"
@@ -25,4 +28,5 @@ features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes",
   "Win32_System_IO",
+  "Win32_System_Threading",
 ]

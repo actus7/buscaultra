@@ -21,7 +21,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-drag = "2"
 png = "0.17"
 base64 = "0.22"
-chrono = "0.4"
+jiff.workspace = true
+tempfile = "3"
 
 [dependencies.windows-sys]
 version = "0.59"

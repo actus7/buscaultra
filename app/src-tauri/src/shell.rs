@@ -7,23 +7,37 @@ use std::io::Cursor;
 use std::path::Path;
 
 use base64::Engine;
+use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP,
 };
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Shell::{
-    SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_DELETE,
+    SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FO_DELETE,
     SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO, SW_SHOWNORMAL};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+pub fn literal_file_path(path: &str) -> bool {
+    use std::path::{Component, Prefix};
+
+    let rest = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let path = Path::new(path);
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(
+            prefix.kind(), Prefix::Disk(_) | Prefix::UNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _)
+        ))
+        && !rest.contains(['\0', '*', '?', '"'])
 }
 
 /// Lista de caminhos no formato "a\0b\0\0" exigido por SHFileOperation/CF_HDROP.
@@ -68,7 +82,24 @@ pub fn run_as_admin(path: &str) -> Result<(), String> {
 }
 
 pub fn open_with(path: &str) -> Result<(), String> {
-    shell_execute(None, "rundll32.exe", Some(&format!("shell32.dll,OpenAs_RunDLL {path}")), None)
+    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::UI::Shell::{SHOpenWithDialog, OPENASINFO, OAIF_ALLOW_REGISTRATION, OAIF_EXEC};
+
+    if !literal_file_path(path) {
+        return Err("Caminho inválido".into());
+    }
+    let _com = ComApartment::new().ok_or("Não foi possível iniciar o diálogo do Windows")?;
+    let path = wide(path);
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(path.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+    };
+    // SAFETY: OPENASINFO e seu caminho terminado em zero vivem durante a chamada.
+    match unsafe { SHOpenWithDialog(None, &info) } {
+        Err(e) if e.code() == HRESULT::from_win32(1223) => Ok(()),
+        result => result.map_err(|e| e.to_string()),
+    }
 }
 
 /// Abre o Explorer com o item selecionado.
@@ -78,7 +109,11 @@ pub fn reveal(path: &str) -> Result<(), String> {
 
 /// Abre o Windows Terminal (ou cmd) na pasta.
 pub fn open_terminal(dir: &str) -> Result<(), String> {
-    shell_execute(None, "wt.exe", Some(&format!("-d \"{dir}\"")), None)
+    if !literal_file_path(dir) {
+        return Err("Caminho inválido".into());
+    }
+    let terminal_dir = if dir.ends_with(['\\', '/']) { format!("{dir}.") } else { dir.to_owned() };
+    shell_execute(None, "wt.exe", Some(&format!("-d \"{terminal_dir}\"")), None)
         .or_else(|_| shell_execute(None, "cmd.exe", Some("/K"), Some(dir)))
 }
 
@@ -90,7 +125,10 @@ pub fn properties(path: &str) -> Result<(), String> {
 }
 
 /// Copia (ou recorta) arquivos para a área de transferência, como o Explorer.
-pub fn copy_files(paths: &[String], cut: bool) -> Result<(), String> {
+pub fn copy_files(hwnd: isize, paths: &[String], cut: bool) -> Result<(), String> {
+    if paths.is_empty() || paths.iter().any(|path| !literal_file_path(path)) {
+        return Err("Lista de caminhos inválida".into());
+    }
     #[repr(C)]
     struct DropFiles {
         p_files: u32,
@@ -103,19 +141,30 @@ pub fn copy_files(paths: &[String], cut: bool) -> Result<(), String> {
     let bytes = header + list.len() * 2;
     // SAFETY: memória global alocada e preenchida dentro dos limites; posse passa ao clipboard.
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        if OpenClipboard(hwnd as _) == 0 {
             return Err("Área de transferência ocupada".into());
         }
-        EmptyClipboard();
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return Err("Não foi possível limpar a área de transferência".into());
+        }
         let set = |format: u32, data: &[u8]| -> bool {
             let h = GlobalAlloc(GMEM_MOVEABLE, data.len());
             if h.is_null() {
                 return false;
             }
             let ptr = GlobalLock(h) as *mut u8;
+            if ptr.is_null() {
+                GlobalFree(h);
+                return false;
+            }
             std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
             GlobalUnlock(h);
-            !SetClipboardData(format, h).is_null()
+            if SetClipboardData(format, h).is_null() {
+                GlobalFree(h);
+                return false;
+            }
+            true
         };
         let mut buf = vec![0u8; bytes];
         let df = DropFiles { p_files: header as u32, pt: [0, 0], f_nc: 0, f_wide: 1 };
@@ -124,22 +173,26 @@ pub fn copy_files(paths: &[String], cut: bool) -> Result<(), String> {
         const CF_HDROP: u32 = 15;
         let ok = set(CF_HDROP, &buf);
         let effect_fmt = RegisterClipboardFormatW(wide("Preferred DropEffect").as_ptr());
-        let effect: u32 = if cut { 2 } else { 5 }; // MOVE : COPY|LINK
-        set(effect_fmt, &effect.to_le_bytes());
+        let effect: u32 = if cut { 2 } else { 1 }; // MOVE : COPY
+        let effect_ok = ok && effect_fmt != 0 && set(effect_fmt, &effect.to_le_bytes());
+        if cut && !effect_ok { EmptyClipboard(); }
         CloseClipboard();
-        if ok { Ok(()) } else { Err("Falha ao copiar".into()) }
+        if ok && (!cut || effect_ok) { Ok(()) } else { Err("Falha ao preparar a área de transferência".into()) }
     }
 }
 
 /// Exclui (para a Lixeira, salvo `permanent`). A confirmação é feita pela interface.
 pub fn delete(paths: &[String], permanent: bool) -> Result<bool, String> {
+    if paths.is_empty() || paths.iter().any(|path| !literal_file_path(path) || Path::new(path).file_name().is_none()) {
+        return Err("Lista de caminhos inválida".into());
+    }
     let from = multi_sz(paths);
     let mut op = SHFILEOPSTRUCTW {
         hwnd: std::ptr::null_mut(),
         wFunc: FO_DELETE,
         pFrom: from.as_ptr(),
         pTo: std::ptr::null(),
-        fFlags: (FOF_NOCONFIRMATION | if permanent { 0 } else { FOF_ALLOWUNDO }) as u16,
+        fFlags: (if permanent { FOF_NOCONFIRMATION } else { FOF_ALLOWUNDO | FOF_WANTNUKEWARNING }) as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: std::ptr::null(),
@@ -154,21 +207,38 @@ pub fn delete(paths: &[String], permanent: bool) -> Result<bool, String> {
 
 /// Renomeia mantendo a pasta. Retorna o novo caminho completo.
 pub fn rename(path: &str, new_name: &str) -> Result<String, String> {
-    let new_name = new_name.trim();
-    if new_name.is_empty() || new_name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+    if new_name.is_empty() || new_name.ends_with(['.', ' ']) || new_name.chars().any(|c| c < ' ')
+        || new_name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) || !literal_file_path(path)
+        || Path::new(path).file_name().is_none() {
         return Err("Nome inválido. Não use \\ / : * ? \" < > |".into());
     }
     let src = Path::new(path);
     let dst = src.with_file_name(new_name);
-    std::fs::rename(src, &dst).map_err(|e| format!("Não foi possível renomear: {e}"))?;
+    let src = wide(path);
+    let dest = wide(&dst.to_string_lossy());
+    // SAFETY: os dois caminhos estão terminados em zero. Sem REPLACE_EXISTING, o destino é preservado.
+    if unsafe { MoveFileExW(src.as_ptr(), dest.as_ptr(), 0) } == 0 {
+        return Err(format!("Não foi possível renomear: {}", std::io::Error::last_os_error()));
+    }
     Ok(dst.to_string_lossy().into_owned())
 }
 
 // ------------------------------------------------------------ ícones e miniaturas
 
-fn init_com() {
-    // SAFETY: inicializa COM na thread atual (chamadas repetidas são inofensivas).
-    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+struct ComApartment;
+
+impl ComApartment {
+    fn new() -> Option<Self> {
+        // SAFETY: inicializa COM na thread atual.
+        (unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0).then(|| Self)
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // SAFETY: equilibra a inicialização bem-sucedida nesta thread.
+        unsafe { CoUninitialize() };
+    }
 }
 
 /// Converte um HBITMAP 32bpp em PNG (data URL).
@@ -255,7 +325,7 @@ fn icon_for(key: &str) -> Option<String> {
 }
 
 pub fn icons(keys: Vec<String>) -> HashMap<String, String> {
-    init_com();
+    let _com = ComApartment::new();
     keys.into_iter().take(256).filter_map(|k| icon_for(&k).map(|v| (k, v))).collect()
 }
 
@@ -264,7 +334,8 @@ pub fn thumbnail(path: &str, size: i32) -> Option<String> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK};
-    init_com();
+    let _com = ComApartment::new();
+    let size = size.clamp(16, 1024);
     let w = wide(path);
     // SAFETY: chamadas COM com caminho válido; o HBITMAP é liberado após a conversão.
     unsafe {
@@ -280,12 +351,13 @@ pub fn thumbnail(path: &str, size: i32) -> Option<String> {
 /// Prévia de texto (primeiros 32 KB) se o arquivo parecer texto.
 pub fn text_preview(path: &str) -> Option<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; 32 * 1024];
-    let n = f.read(&mut buf).ok()?;
-    buf.truncate(n);
-    if buf.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(32 * 1024).read_to_end(&mut buf).ok()?;
+    if buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = buf[2..].chunks_exact(2).map(|c| {
+            if buf[0] == 0xFF { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }
+        }).collect();
         return Some(String::from_utf16_lossy(&units));
     }
     let sample = &buf[..buf.len().min(4096)];
@@ -293,5 +365,23 @@ pub fn text_preview(path: &str) -> Option<String> {
     if binary > sample.len() / 100 {
         return None;
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    let text = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
+    Some(String::from_utf8_lossy(text).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rename_does_not_replace_an_existing_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("original.txt");
+        let destination = folder.path().join("existente.txt");
+        std::fs::write(&source, b"origem").unwrap();
+        std::fs::write(&destination, b"destino").unwrap();
+        assert!(super::rename(source.to_str().unwrap(), "existente.txt").is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"origem");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"destino");
+        let new_path = super::rename(source.to_str().unwrap(), "Original.txt").unwrap();
+        assert!(new_path.ends_with("Original.txt"));
+    }
 }

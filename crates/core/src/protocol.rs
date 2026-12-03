@@ -23,6 +23,8 @@ pub const MAX_ROWS: usize = 5000;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchParams {
     pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_query: Option<String>,
     #[serde(default)]
     pub options: SearchOptions,
     #[serde(default)]
@@ -33,6 +35,8 @@ pub struct SearchParams {
     pub offset: usize,
     #[serde(default = "default_count")]
     pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 fn default_count() -> usize {
@@ -59,6 +63,8 @@ pub struct SearchResponse {
     pub highlights: Vec<String>,
     pub elapsed_ms: f64,
     pub generation: u64,
+    #[serde(default)]
+    pub snapshot: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -88,6 +94,21 @@ pub struct StatusResponse {
     pub generation: u64,
     pub volumes: Vec<VolumeStatus>,
     pub elevated: bool,
+    #[serde(default)]
+    pub can_manage_index: bool,
+    /// Índice de conteúdo (ausente quando desativado ou sem volumes NTFS).
+    #[serde(default)]
+    pub content: Option<ContentStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ContentStatus {
+    pub indexed: u64,
+    /// Arquivos aguardando leitura.
+    pub pending: u64,
+    pub bytes_on_disk: u64,
+    /// Tudo conferido e indexado: `content:` sem outro filtro é confiável.
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,11 +123,23 @@ pub enum Response {
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
-    let data = serde_json::to_vec(msg).map_err(io::Error::other)?;
-    let mut frame = Vec::with_capacity(4 + data.len());
-    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    frame.extend_from_slice(&data);
-    w.write_all(&frame)?;
+    struct Frame(Vec<u8>);
+    impl Write for Frame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > MAX_RESPONSE + 4 - self.0.len() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "mensagem grande demais"));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut frame = Frame(vec![0; 4]);
+    serde_json::to_writer(&mut frame, msg).map_err(io::Error::other)?;
+    let len = (frame.0.len() - 4) as u32;
+    // O servidor personifica o autor da última mensagem lida do pipe.
+    frame.0[..4].copy_from_slice(&len.to_le_bytes());
+    w.write_all(&frame.0)?;
     w.flush()
 }
 
@@ -127,13 +160,81 @@ pub struct Client {
     pipe: std::fs::File,
 }
 
+#[cfg(windows)]
+fn validate_pipe_owner(pipe: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION};
+
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: o pipe permite READ_CONTROL e o descritor retornado mantém o SID vivo.
+    let result = unsafe {
+        GetSecurityInfo(pipe.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+            &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor)
+    };
+    if result != 0 { return Err(io::Error::from_raw_os_error(result as i32)); }
+    let trusted = !owner.is_null() && (unsafe {
+        IsWellKnownSid(owner, WinLocalSystemSid) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+    } || owned_by_current_standard_user(owner));
+    unsafe { LocalFree(descriptor) };
+    if trusted { Ok(()) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, "proprietário do pipe não confiável")) }
+}
+
+#[cfg(windows)]
+fn owned_by_current_standard_user(owner: windows_sys::Win32::Security::PSID) -> bool {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = null_mut();
+    // SAFETY: handle do processo atual e ponteiro de saída válido.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 { return false; }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut read = 0;
+    // SAFETY: buffers alinhados e tamanho fornecido para as duas consultas ao token.
+    unsafe {
+        if GetTokenInformation(token.as_raw_handle(), TokenElevation, (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32, &mut read) == 0 || elevation.TokenIsElevated != 0
+        {
+            return false;
+        }
+        let mut user = [0usize; 24]; // Espaço para TOKEN_USER seguido de um SID (até 68 bytes).
+        if GetTokenInformation(token.as_raw_handle(), TokenUser, user.as_mut_ptr().cast(), size_of_val(&user) as u32, &mut read) == 0 {
+            return false;
+        }
+        let user = &*user.as_ptr().cast::<TOKEN_USER>();
+        EqualSid(owner, user.User.Sid) != 0
+    }
+}
+
 impl Client {
     /// Conecta ao serviço, esperando até `timeout` se todas as instâncias estiverem ocupadas.
     pub fn connect(timeout: Duration) -> io::Result<Client> {
         let start = Instant::now();
         loop {
-            match std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
-                Ok(pipe) => return Ok(Client { pipe }),
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_APPEND_DATA, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION,
+                };
+                // FILE_APPEND_DATA equivale a FILE_CREATE_PIPE_INSTANCE para named pipes.
+                options.access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA)
+                    .security_qos_flags(SECURITY_IMPERSONATION);
+            }
+            match options.open(PIPE_NAME) {
+                Ok(pipe) => {
+                    #[cfg(windows)]
+                    validate_pipe_owner(&pipe)?;
+                    return Ok(Client { pipe });
+                }
                 // 231 = ERROR_PIPE_BUSY
                 Err(e) if e.raw_os_error() == Some(231) && start.elapsed() < timeout => {
                     std::thread::sleep(Duration::from_millis(20));

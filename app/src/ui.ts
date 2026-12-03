@@ -83,27 +83,51 @@ export function toast(msg: string, kind: "info" | "error" = "info"): void {
 /** Abre um diálogo modal; resolve quando fechado. */
 export function modal(build: (close: () => void) => HTMLElement, onClose?: () => void): () => void {
   const root = document.getElementById("modal-root")!;
+  const app = document.getElementById("app")!;
   const overlay = el("div", { class: "overlay" });
   const prevFocus = document.activeElement as HTMLElement | null;
+  const previousOverlay = root.lastElementChild as HTMLElement | null;
+  closeMenu();
   const close = () => {
+    if (root.lastElementChild !== overlay) return;
     overlay.remove();
     document.removeEventListener("keydown", onKey, true);
+    app.inert = root.childElementCount > 0;
+    if (previousOverlay) previousOverlay.inert = false;
     onClose?.();
     prevFocus?.focus();
   };
   const onKey = (e: KeyboardEvent) => {
+    if (root.lastElementChild !== overlay) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       close();
+    } else if (e.key === "Tab") {
+      const controls = [...overlay.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [tabindex]")]
+        .filter((control) => control.tabIndex >= 0 && !control.matches(":disabled") && control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      const active = document.activeElement;
+      if (!first || !overlay.contains(active) || active === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
+      }
     }
   };
   overlay.addEventListener("mousedown", (e) => {
     if (e.target === overlay) close();
   });
   document.addEventListener("keydown", onKey, true);
-  overlay.append(build(close));
+  const dialog = build(close);
+  dialog.setAttribute("aria-modal", "true");
+  const heading = dialog.querySelector("h2");
+  if (heading?.textContent) dialog.setAttribute("aria-label", heading.textContent);
+  overlay.append(dialog);
   root.append(overlay);
+  app.inert = true;
+  if (previousOverlay) previousOverlay.inert = true;
+  dialog.querySelector<HTMLElement>("button, input, select, a[href]")?.focus();
   return close;
 }
 
@@ -120,7 +144,7 @@ export function confirmDialog(title: string, text: string, okLabel: string, dang
         };
         cancel.onclick = close;
         const d = el("div", { class: "dialog", role: "dialog" }, el("h2", {}, title), el("p", {}, text), el("div", { class: "buttons" }, cancel, ok));
-        setTimeout(() => ok.focus());
+        setTimeout(() => (danger ? cancel : ok).focus());
         return d;
       },
       () => resolve(result),
@@ -133,7 +157,7 @@ export function promptDialog(title: string, value: string, okLabel: string, sele
     let result: string | null = null;
     modal(
       (close) => {
-        const input = el("input", { type: "text", value });
+        const input = el("input", { type: "text", value, ariaLabel: title });
         const ok = el("button", { class: "btn primary", textContent: okLabel });
         const cancel = el("button", { class: "btn", textContent: "Cancelar" });
         const submit = () => {

@@ -1,11 +1,13 @@
 // Lista virtualizada de resultados: só as linhas visíveis existem no DOM e as
 // páginas são buscadas no serviço sob demanda enquanto o usuário rola.
-import { api, fullPath, type Row, type SearchParams, type SortField } from "./api";
+import { api, errorText, fullPath, type Row, type SearchParams, type SearchResponse, type SortField } from "./api";
 import { prefs, savePrefs } from "./prefs";
 import { el, extOf, fmtDate, fmtSize, highlight } from "./ui";
 
 const PAGE = 200;
 const OVERSCAN = 8;
+// Limite conservador para o tamanho de elementos no WebView2.
+const MAX_SCROLL_HEIGHT = 8_000_000;
 
 interface Column {
   id: string;
@@ -36,10 +38,11 @@ export class Results {
   cursor = -1;
   private anchor = -1;
   private pages = new Map<number, Row[]>();
-  private stale = new Map<number, Row[]>();
-  private inflight = new Set<number>();
+  private inflight = new Map<number, Promise<void>>();
+  private snapshot = "";
   private params: SearchParams | null = null;
   private epoch = 0;
+  private selectionVersion = 0;
   private pool: HTMLElement[] = [];
   private iconQueue = new Set<string>();
   private iconTimer = 0;
@@ -49,6 +52,8 @@ export class Results {
   onOpen: (index: number, e: MouseEvent | KeyboardEvent) => void = () => {};
   onContextMenu: (x: number, y: number) => void = () => {};
   onSortChange: () => void = () => {};
+  onSnapshotExpired: () => void = () => {};
+  onPageError: (message: string) => void = () => {};
   onDragOut: (indices: number[]) => void = () => {};
 
   constructor(
@@ -56,6 +61,7 @@ export class Results {
     private spacer: HTMLElement,
     private thead: HTMLElement,
   ) {
+    spacer.style.overflow = "clip";
     viewport.addEventListener("scroll", () => this.schedule());
     new ResizeObserver(() => this.schedule()).observe(viewport);
     viewport.addEventListener("mousedown", (e) => this.onMouseDown(e));
@@ -66,7 +72,8 @@ export class Results {
     viewport.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const i = this.indexAt(e);
-      if (i >= 0 && !this.selected.has(i)) this.selectOnly(i);
+      if (i < 0) return;
+      if (!this.selected.has(i)) this.selectOnly(i);
       if (this.selected.size) this.onContextMenu(e.clientX, e.clientY);
     });
     this.buildColumns();
@@ -149,9 +156,11 @@ export class Results {
           this.renderHeader();
           this.onSortChange();
         };
-        const grip = el("div", { class: "grip" });
-        grip.onmousedown = (e) => this.startResize(e, idx);
-        th.append(grip);
+        if (idx + 1 < this.columns.length) {
+          const grip = el("div", { class: "grip" });
+          grip.onmousedown = (e) => this.startResize(e, idx);
+          th.append(grip);
+        }
         return th;
       }),
     );
@@ -167,7 +176,8 @@ export class Results {
     const a = ws[idx], b = ws[idx + 1];
     const move = (ev: MouseEvent) => {
       const delta = ((ev.clientX - startX) / total) * sum;
-      const na = Math.max(5, a + delta), nb = Math.max(5, b - (na - a));
+      const na = Math.max(5, Math.min(a + b - 5, a + delta));
+      const nb = a + b - na;
       prefs.widths[this.columns[idx].id] = na;
       prefs.widths[this.columns[idx + 1].id] = nb;
       this.applyWidths();
@@ -182,13 +192,30 @@ export class Results {
   }
 
   // ------------------------------------------------------------ dados
-  /** Instala um novo resultado. `keep` = atualização silenciosa (mantém rolagem e seleção). */
-  setResult(params: SearchParams, total: number, rows: Row[], highlights: string[], keep: boolean): void {
-    this.epoch++;
+  /** Instala um novo resultado. Em atualizações, conserva só seleções identificadas por caminho. */
+  setResult(params: SearchParams, result: SearchResponse | null, keep: boolean): void {
+    const total = result?.total ?? 0;
+    const rows = result?.rows ?? [];
+    const pathAt = (i: number) => {
+      const row = this.row(i);
+      return row && fullPath(row);
+    };
+    const selectedPaths = new Set<string>();
+    if (keep) {
+      for (const i of this.selected) {
+        const path = pathAt(i);
+        if (path !== undefined) selectedPaths.add(path);
+      }
+    }
+    const cursorPath = keep ? pathAt(this.cursor) : undefined;
+    const anchorPath = keep ? pathAt(this.anchor) : undefined;
+    const cursorPage = Math.floor(this.cursor / PAGE);
+    const epoch = ++this.epoch;
+    const selectionVersion = this.selectionVersion;
     this.params = params;
     this.total = total;
-    this.highlights = highlights;
-    this.stale = keep ? this.pages : new Map();
+    this.highlights = result?.highlights ?? [];
+    this.snapshot = result?.snapshot ?? "";
     this.pages = new Map([[0, rows]]);
     this.inflight.clear();
     if (!keep) {
@@ -198,10 +225,27 @@ export class Results {
       if (this.cursor === 0) this.selected.add(0);
       this.viewport.scrollTop = 0;
     } else {
-      for (const i of [...this.selected]) if (i >= total) this.selected.delete(i);
-      if (this.cursor >= total) this.cursor = total - 1;
+      this.selected.clear();
+      this.cursor = this.anchor = -1;
+      const restore = (page: number) => {
+        this.pages.get(page)?.forEach((row, offset) => {
+          const index = page * PAGE + offset;
+          const path = fullPath(row);
+          if (selectedPaths.has(path)) this.selected.add(index);
+          if (path === cursorPath) this.cursor = index;
+          if (path === anchorPath) this.anchor = index;
+        });
+      };
+      restore(0);
+      if (cursorPage > 0 && cursorPage * PAGE < total && cursorPath && this.cursor < 0) {
+        void this.fetchPage(cursorPage).then(() => {
+          if (epoch !== this.epoch || selectionVersion !== this.selectionVersion || !this.pages.has(cursorPage)) return;
+          restore(cursorPage);
+          this.render();
+          this.onSelectionChange();
+        });
+      }
     }
-    this.spacer.style.height = `${total * this.rowH()}px`;
     this.render();
     this.onSelectionChange();
   }
@@ -210,32 +254,57 @@ export class Results {
     return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h")) || 30;
   }
 
+  private scrollMetrics(height: number): { physicalHeight: number; scale: number } {
+    const logicalHeight = this.total * height;
+    const physicalHeight = Math.min(logicalHeight, MAX_SCROLL_HEIGHT);
+    const viewport = this.viewport.clientHeight;
+    const scale = logicalHeight > physicalHeight && physicalHeight > viewport
+      ? (logicalHeight - viewport) / (physicalHeight - viewport)
+      : 1;
+    return { physicalHeight, scale };
+  }
+
   row(i: number): Row | undefined {
     const p = Math.floor(i / PAGE);
-    return (this.pages.get(p) ?? this.stale.get(p))?.[i % PAGE];
+    return this.pages.get(p)?.[i % PAGE];
   }
 
   /** Garante as linhas carregadas (para ações sobre seleções grandes). */
   async rows(indices: number[]): Promise<Row[]> {
     const need = new Set(indices.map((i) => Math.floor(i / PAGE)).filter((p) => !this.pages.has(p)));
-    await Promise.all([...need].map((p) => this.fetchPage(p)));
-    return indices.map((i) => this.row(i)).filter((r): r is Row => !!r);
+    const epoch = this.epoch;
+    for (const page of need) {
+      await this.fetchPage(page);
+      if (epoch !== this.epoch || !this.pages.has(page)) return [];
+    }
+    const rows = indices.map((i) => this.row(i)).filter((r): r is Row => !!r);
+    return rows.length === indices.length ? rows : [];
   }
 
-  private async fetchPage(p: number): Promise<void> {
-    if (!this.params || this.inflight.has(p)) return;
-    this.inflight.add(p);
+  private fetchPage(p: number): Promise<void> {
+    if (this.pages.has(p)) return Promise.resolve();
+    const pending = this.inflight.get(p);
+    if (pending) return pending;
+    if (!this.params || !this.snapshot) return Promise.resolve();
     const epoch = this.epoch;
-    try {
-      const res = await api.search({ ...this.params, offset: p * PAGE, count: PAGE });
+    const request = api.search({ ...this.params, offset: p * PAGE, count: PAGE, snapshot: this.snapshot }).then((res) => {
       if (epoch !== this.epoch) return;
       this.pages.set(p, res.rows);
       this.schedule();
-    } catch {
-      /* a próxima rolagem tenta de novo */
-    } finally {
+    }).catch((error) => {
+      if (epoch !== this.epoch || !this.snapshot) return;
+      const message = errorText(error);
+      if (message === "search_snapshot_expired") {
+        this.snapshot = "";
+        this.onSnapshotExpired();
+      } else {
+        this.onPageError(message);
+      }
+    }).finally(() => {
       if (epoch === this.epoch) this.inflight.delete(p);
-    }
+    });
+    this.inflight.set(p, request);
+    return request;
   }
 
   // ------------------------------------------------------------ renderização
@@ -248,13 +317,16 @@ export class Results {
 
   render(): void {
     const h = this.rowH();
-    const top = this.viewport.scrollTop;
+    const { physicalHeight, scale } = this.scrollMetrics(h);
+    this.spacer.style.height = `${physicalHeight}px`;
+    const physicalTop = this.viewport.scrollTop;
+    const top = physicalTop * scale;
     const first = Math.max(0, Math.floor(top / h) - OVERSCAN);
     const last = Math.min(this.total - 1, Math.ceil((top + this.viewport.clientHeight) / h) + OVERSCAN);
     const count = Math.max(0, last - first + 1);
     while (this.pool.length < count) {
       const r = el("div", { class: "row", role: "row" });
-      for (let k = 0; k < this.columns.length; k++) r.append(el("div", { class: "cell" }));
+      for (let k = 0; k < this.columns.length; k++) r.append(el("div", { class: "cell", role: "gridcell" }));
       this.spacer.append(r);
       this.pool.push(r);
     }
@@ -266,17 +338,24 @@ export class Results {
         continue;
       }
       node.style.display = "";
-      node.style.transform = `translateY(${i * h}px)`;
+      node.style.transform = `translateY(${physicalTop + i * h - top}px)`;
       node.dataset.i = String(i);
       const r = this.row(i);
       node.classList.toggle("sel", this.selected.has(i));
       node.classList.toggle("cursor", i === this.cursor);
+      node.setAttribute("aria-selected", String(this.selected.has(i)));
+      node.setAttribute("aria-rowindex", String(i + 1));
       if (!r) {
         node.classList.add("loading");
+        node.classList.remove("hidden-attr");
+        delete node.dataset.key;
+        for (const cell of node.children) {
+          cell.textContent = "";
+          cell.removeAttribute("title");
+        }
         this.fetchPage(Math.floor(i / PAGE));
         continue;
       }
-      if (!this.pages.has(Math.floor(i / PAGE))) this.fetchPage(Math.floor(i / PAGE));
       node.classList.remove("loading");
       node.classList.toggle("hidden-attr", (r.attrs & 0x2) !== 0);
       const key = `${this.epoch}|${r.path}|${r.name}|${r.size}|${r.modified}`;
@@ -310,10 +389,12 @@ export class Results {
   // ------------------------------------------------------------ seleção
   private indexAt(e: MouseEvent): number {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".row");
-    return row?.dataset.i ? Number(row.dataset.i) : -1;
+    return row?.dataset.i && !row.classList.contains("loading") ? Number(row.dataset.i) : -1;
   }
 
   selectOnly(i: number): void {
+    if (i < 0 || i >= this.total) return;
+    this.selectionVersion++;
     this.selected = new Set([i]);
     this.cursor = this.anchor = i;
     this.render();
@@ -321,6 +402,7 @@ export class Results {
   }
 
   selectAll(): void {
+    this.selectionVersion++;
     this.selected = new Set(Array.from({ length: Math.min(this.total, 1_000_000) }, (_, i) => i));
     this.render();
     this.onSelectionChange();
@@ -331,6 +413,7 @@ export class Results {
     if (i < 0) return;
     this.viewport.focus({ preventScroll: true });
     if (e.button !== 0) return;
+    this.selectionVersion++;
     if (e.shiftKey && this.anchor >= 0) {
       const [a, b] = [Math.min(this.anchor, i), Math.max(this.anchor, i)];
       if (!e.ctrlKey) this.selected.clear();
@@ -370,11 +453,12 @@ export class Results {
   /** Move o cursor (setas, PgUp/PgDn, Home/End); `extend` = Shift. */
   move(delta: number | "home" | "end", extend: boolean): void {
     if (!this.total) return;
+    this.selectionVersion++;
     const page = Math.max(1, Math.floor(this.viewport.clientHeight / this.rowH()) - 1);
     let n = delta === "home" ? 0 : delta === "end" ? this.total - 1 : this.cursor + delta * (Math.abs(delta) === 1 ? 1 : page);
     n = Math.max(0, Math.min(this.total - 1, n));
     if (extend) {
-      if (this.anchor < 0) this.anchor = this.cursor;
+      if (this.anchor < 0) this.anchor = this.cursor < 0 ? n : this.cursor;
       this.selected.clear();
       const [a, b] = [Math.min(this.anchor, n), Math.max(this.anchor, n)];
       for (let k = a; k <= b; k++) this.selected.add(k);
@@ -390,9 +474,11 @@ export class Results {
 
   ensureVisible(i: number): void {
     const h = this.rowH();
+    const { scale } = this.scrollMetrics(h);
     const top = i * h;
-    if (top < this.viewport.scrollTop) this.viewport.scrollTop = top;
-    else if (top + h > this.viewport.scrollTop + this.viewport.clientHeight) this.viewport.scrollTop = top + h - this.viewport.clientHeight;
+    const current = this.viewport.scrollTop * scale;
+    if (top < current) this.viewport.scrollTop = top / scale;
+    else if (top + h > current + this.viewport.clientHeight) this.viewport.scrollTop = Math.ceil((top + h - this.viewport.clientHeight) / scale);
   }
 
   selectedIndices(): number[] {

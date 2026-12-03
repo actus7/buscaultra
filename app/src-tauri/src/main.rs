@@ -10,6 +10,7 @@
 mod shell;
 
 use std::collections::HashMap;
+use std::io::{BufWriter, Write};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -20,7 +21,12 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+#[derive(Default)]
+struct ActiveShortcut(Mutex<Option<Shortcut>>);
+
+struct InitialQuery(Mutex<Option<String>>);
 
 /// Conexão com o serviço, recriada automaticamente se cair.
 #[derive(Default)]
@@ -37,8 +43,12 @@ impl Service {
             match client.call(&req) {
                 Ok(Response::Error { message }) => return Err(message),
                 Ok(r) => return Ok(r),
-                Err(_) if attempt == 0 => *guard = None,
-                Err(e) => return Err(format!("Falha de comunicação com o serviço: {e}")),
+                Err(e) => {
+                    *guard = None;
+                    if attempt != 0 || matches!(req, Request::SetConfig { .. } | Request::Rescan) {
+                        return Err(format!("Falha de comunicação com o serviço: {e}"));
+                    }
+                }
             }
         }
         Err("service_unavailable".into())
@@ -86,6 +96,11 @@ async fn rescan(app: AppHandle) -> Result<(), String> {
     blocking(move || app.state::<Service>().call(Request::Rescan).map(|_| ())).await?
 }
 
+fn csv_text(value: &str) -> String {
+    let formula = value.trim_start().starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r', '\n']);
+    format!("\"{}{}\"", if formula { "'" } else { "" }, value.replace('"', "\"\""))
+}
+
 /// Exporta todos os resultados para CSV, TXT ou EFU (lista do Everything).
 #[tauri::command]
 async fn export_results(app: AppHandle, params: SearchParams) -> Result<Option<String>, String> {
@@ -102,31 +117,39 @@ async fn export_results(app: AppHandle, params: SearchParams) -> Result<Option<S
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
     blocking(move || -> Result<Option<String>, String> {
-        let svc = app.state::<Service>();
+        // Conexão dedicada: a busca interativa tem seu próprio cache de páginas.
+        let svc = Service::default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let mut out = String::new();
-        if ext == "txt" {
-            if let Response::Export { paths } = svc.call(Request::Export(params))? {
-                for p in paths {
-                    out.push_str(&p);
-                    out.push_str("\r\n");
-                }
-            }
-        } else {
+        let parent = path.parent().ok_or("Destino da exportação inválido")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file.as_file_mut());
+        // BOM para Excel e Bloco de Notas reconhecerem UTF-8.
+        writer.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+        {
+            let txt = ext == "txt";
             let efu = ext == "efu";
-            out.push_str(if efu {
+            let mut out = String::from(if txt { "" } else if efu {
                 "Filename,Size,Date Modified,Date Created,Attributes\r\n"
             } else {
                 "Nome,Pasta,Tamanho,Modificado,Criado\r\n"
             });
             let mut offset = 0;
+            let mut snapshot = None;
             loop {
-                let page = SearchParams { offset, count: 5000, ..params.clone() };
-                let Response::Search(r) = svc.call(Request::Search(page))? else { break };
+                let page = SearchParams { offset, count: buscaultra_core::protocol::MAX_ROWS, snapshot, ..params.clone() };
+                let reply = svc.call(Request::Search(page)).map_err(|message| {
+                    if matches!(message.as_str(), "search_snapshot_expired" | "search_index_changed") { "O índice mudou durante a exportação. Tente novamente.".into() }
+                    else { message }
+                })?;
+                let Response::Search(r) = reply else { return Err("Resposta inesperada do serviço".into()) };
+                snapshot = (!r.snapshot.is_empty()).then_some(r.snapshot);
                 for row in &r.rows {
                     let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-                    if efu {
-                        let ft = |ms: i64| if ms == 0 { 0 } else { (ms + 11_644_473_600_000) * 10_000 };
+                    if txt {
+                        out.push_str(&row.full_path());
+                        out.push_str("\r\n");
+                    } else if efu {
+                        let ft = |ms: i64| if ms == 0 { 0 } else { ((i128::from(ms) + 11_644_473_600_000) * 10_000).clamp(0, i128::from(u64::MAX)) as u64 };
                         out.push_str(&format!(
                             "{},{},{},{},{}\r\n",
                             q(&row.full_path()),
@@ -137,30 +160,31 @@ async fn export_results(app: AppHandle, params: SearchParams) -> Result<Option<S
                         ));
                     } else {
                         let d = |ms: i64| {
-                            chrono::DateTime::from_timestamp_millis(ms)
-                                .map(|t| t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
+                            if ms == 0 { return String::new(); }
+                            jiff::Timestamp::from_millisecond(ms)
+                                .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%d/%m/%Y %H:%M").to_string())
                                 .unwrap_or_default()
                         };
                         out.push_str(&format!(
                             "{},{},{},{},{}\r\n",
-                            q(&row.name),
-                            q(&row.path),
+                            csv_text(&row.name),
+                            csv_text(&row.path),
                             if row.is_dir { String::new() } else { row.size.to_string() },
                             d(row.modified),
                             d(row.created)
                         ));
                     }
                 }
+                writer.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+                out.clear();
                 offset += r.rows.len();
                 if r.rows.is_empty() || offset >= r.total {
                     break;
                 }
             }
         }
-        // BOM para o Excel reconhecer UTF-8.
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(out.as_bytes());
-        std::fs::write(&path, bytes).map_err(|e| format!("Não foi possível salvar: {e}"))?;
+        writer.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+        file.persist(&path).map_err(|e| format!("Não foi possível salvar: {e}"))?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await?
@@ -169,6 +193,7 @@ async fn export_results(app: AppHandle, params: SearchParams) -> Result<Option<S
 #[tauri::command]
 async fn file_action(action: String, path: String) -> Result<(), String> {
     blocking(move || match action.as_str() {
+        _ if !shell::literal_file_path(&path) => Err("Caminho inválido".into()),
         "open" => shell::open(&path),
         "open_with" => shell::open_with(&path),
         "reveal" => shell::reveal(&path),
@@ -181,8 +206,9 @@ async fn file_action(action: String, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn copy_files(paths: Vec<String>, cut: bool) -> Result<(), String> {
-    blocking(move || shell::copy_files(&paths, cut)).await?
+async fn copy_files(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Result<(), String> {
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    blocking(move || shell::copy_files(hwnd, &paths, cut)).await?
 }
 
 #[tauri::command]
@@ -227,13 +253,24 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn set_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
+fn set_hotkey(app: AppHandle, hotkey: String, active: tauri::State<'_, ActiveShortcut>) -> Result<(), String> {
     let gs = app.global_shortcut();
-    gs.unregister_all().map_err(|e| e.to_string())?;
-    if hotkey.trim().is_empty() {
-        return Ok(());
+    let next = if hotkey.trim().is_empty() { None } else {
+        Some(hotkey.parse::<Shortcut>().map_err(|e| format!("Atalho inválido: {e}"))?)
+    };
+    let mut current = active.0.lock().unwrap_or_else(|p| p.into_inner());
+    if *current == next { return Ok(()); }
+    if let Some(shortcut) = next {
+        gs.register(shortcut).map_err(|e| format!("Atalho em uso: {e}"))?;
     }
-    gs.register(hotkey.as_str()).map_err(|e| format!("Atalho inválido ou em uso: {e}"))
+    if let Some(shortcut) = *current {
+        if let Err(e) = gs.unregister(shortcut) {
+            if let Some(next) = next { let _ = gs.unregister(next); }
+            return Err(e.to_string());
+        }
+    }
+    *current = next;
+    Ok(())
 }
 
 #[tauri::command]
@@ -258,6 +295,39 @@ fn install_service() -> Result<(), String> {
     shell::run_elevated(&svc.to_string_lossy(), "install")
 }
 
+// ------------------------------------------------------------ agentes de IA (MCP)
+/// `bu.exe` instalado ao lado do app: é ele que os agentes executam (`bu mcp`).
+fn bu_exe() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("bu.exe");
+    if exe.exists() { Ok(exe) } else { Err("bu.exe não encontrado ao lado do aplicativo".into()) }
+}
+
+#[tauri::command]
+fn agents_list() -> Vec<buscaultra_core::agents::AgentInfo> {
+    buscaultra_core::agents::list()
+}
+
+/// Instala ou remove o MCP do BuscaUltra nos agentes indicados; devolve os erros por agente.
+#[tauri::command]
+fn agents_set(ids: Vec<String>, enabled: bool) -> Result<Vec<String>, String> {
+    let exe = if enabled { Some(bu_exe()?) } else { None };
+    Ok(ids
+        .iter()
+        .filter_map(|id| {
+            let r = match &exe {
+                Some(exe) => buscaultra_core::agents::install(id, exe),
+                None => buscaultra_core::agents::uninstall(id),
+            };
+            r.err().map(|e| format!("{id}: {e}"))
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn agents_snippet() -> Result<String, String> {
+    Ok(buscaultra_core::agents::snippet(&bu_exe()?))
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -277,30 +347,39 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
-/// Trata argumentos `--folder <pasta>` e `--search <consulta>` (menu do Explorer / linha de comando).
-fn handle_args(app: &AppHandle, args: &[String]) {
+fn query_from_args(args: &[String]) -> Option<String> {
     let mut it = args.iter().skip(1);
+    let mut query = None;
     while let Some(a) = it.next() {
-        let query = match a.as_str() {
+        let next = match a.as_str() {
             "--folder" => it.next().map(|f| {
-                let f = f.trim_matches('"').trim_end_matches('\\');
+                let f = f.trim_matches('"');
+                let f = f.strip_suffix("\\.").unwrap_or(f).trim_end_matches('\\');
                 format!("\"{f}\\\" ")
             }),
             "--search" => it.next().cloned(),
             _ => None,
         };
-        if let Some(q) = query {
-            let _ = app.emit("app://set-query", q);
-            show_main(app);
-        }
+        if next.is_some() { query = next; }
     }
+    query
+}
+
+#[tauri::command]
+fn take_initial_query(state: tauri::State<'_, InitialQuery>) -> Option<String> {
+    state.0.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let initial_query = query_from_args(&args);
+    let hidden = args.iter().any(|a| a == "--hidden") && initial_query.is_none();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main(app);
-            handle_args(app, &args);
+            if let Some(query) = query_from_args(&args) {
+                let _ = app.emit("app://set-query", query);
+            }
         }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_autostart::init(
@@ -319,7 +398,9 @@ fn main() {
                 .build(),
         )
         .manage(Service::default())
-        .setup(|app| {
+        .manage(ActiveShortcut::default())
+        .manage(InitialQuery(Mutex::new(initial_query)))
+        .setup(move |app| {
             let handle = app.handle().clone();
             let show = MenuItem::with_id(app, "show", "Abrir BuscaUltra", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Configurações", true, None::<&str>)?;
@@ -346,17 +427,9 @@ fn main() {
                 })
                 .build(app)?;
 
-            let args: Vec<String> = std::env::args().collect();
-            let hidden = args.iter().any(|a| a == "--hidden");
             if !hidden {
                 show_main(&handle);
             }
-            let h2 = handle.clone();
-            // Espera a interface carregar antes de mandar a consulta inicial.
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(900));
-                handle_args(&h2, &args);
-            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -367,6 +440,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            take_initial_query,
             search,
             status,
             get_config,
@@ -385,6 +459,9 @@ fn main() {
             get_autostart,
             set_autostart,
             install_service,
+            agents_list,
+            agents_set,
+            agents_snippet,
             pick_folder,
             quit_app
         ])
@@ -395,4 +472,24 @@ fn main() {
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_arguments_keep_drive_and_folder_boundaries() {
+        for (path, expected) in [(r"C:\\.", "\"C:\\\" "), (r"E:\Teste A\.", "\"E:\\Teste A\\\" ")] {
+            let args = ["BuscaUltra.exe".into(), "--folder".into(), path.into()];
+            assert_eq!(query_from_args(&args).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn csv_quotes_text_and_disables_formulas() {
+        assert_eq!(csv_text("normal,\"arquivo\""), "\"normal,\"\"arquivo\"\"\"");
+        assert_eq!(csv_text("=1+2.txt"), "\"'=1+2.txt\"");
+        assert_eq!(csv_text(" @arquivo"), "\"' @arquivo\"");
+    }
 }

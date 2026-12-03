@@ -51,6 +51,10 @@ Podem ser combinados: `case:ww:Ata`.
 | `content:` / `conteudo:` | `content:"senha" ext:txt` — lê os arquivos; combine com outros filtros para ser rápido |
 | `dupe:` / `duplicados:` | `dupe: ext:mp3` — nomes que aparecem mais de uma vez |
 
+Use `content:` e `dupe:` como filtros combinados com E, fora de alternativas ou negações. A busca por conteúdo lê até 64 MiB por arquivo e reconhece texto UTF-8 e UTF-16 com marca de codificação.
+
+Dentro de um termo entre aspas, digite duas aspas para procurar uma aspa literal. Por exemplo, `content:"chave = ""valor"""` procura `chave = "valor"`.
+
 Tamanhos aceitam `b`, `kb`, `mb`, `gb`, `tb` (base 1024) e decimais (`1,5gb`). Palavras de tamanho do Everything: `empty`, `tiny` (≤10 KB), `small` (≤100 KB), `medium` (≤1 MB), `large` (≤16 MB), `huge` (≤128 MB), `gigantic`.
 
 ## Tipos (macros)
@@ -74,7 +78,7 @@ Clique no cabeçalho da coluna. Nomes usam ordem natural (`arquivo2` antes de `a
 *.iso size:>1gb                     imagens de disco grandes
 dm:hoje !ext:tmp;log                o que mudou hoje, sem temporários
 pasta: node_modules depth:<4        pastas node_modules perto da raiz
-ext:docx content:"contrato"         documentos que mencionam "contrato"
+ext:txt content:"contrato"          arquivos de texto que mencionam "contrato"
 dupe: pic:                          fotos com nome repetido
 regex:"^IMG_\d{8}"                  fotos de celular
 "C:\Users\" ext:pst                 arquivos do Outlook

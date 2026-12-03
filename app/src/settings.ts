@@ -1,17 +1,33 @@
 // Janela de configurações: aparência, comportamento, índice (serviço) e sobre.
-import { api, errorText, type ServiceConfig, type StatusResponse } from "./api";
+import { api, errorText, type AgentInfo, type ServiceConfig, type StatusResponse } from "./api";
 import { applyTheme, prefs, savePrefs } from "./prefs";
 import { el, fmtCount, modal, toast } from "./ui";
 
-type Tab = "geral" | "indice" | "exclusoes" | "sobre";
+type Tab = "geral" | "indice" | "exclusoes" | "agentes" | "sobre";
 
-function sw(checked: boolean, onChange: (v: boolean) => void): HTMLElement {
+function sw(checked: boolean, onChange: (v: boolean) => void | Promise<void>): HTMLElement {
   const input = el("input", { type: "checkbox", checked });
-  input.onchange = () => onChange(input.checked);
+  input.onchange = async () => {
+    const next = input.checked;
+    try {
+      const change = onChange(next);
+      if (change) {
+        input.disabled = true;
+        await change;
+      }
+    } catch (e) {
+      input.checked = !next;
+      toast(errorText(e), "error");
+    } finally {
+      input.disabled = false;
+    }
+  };
   return el("label", { class: "switch" }, input, el("span"));
 }
 
 function field(title: string, hint: string, control: HTMLElement): HTMLElement {
+  const input = control.matches("input, select") ? control : control.querySelector("input, select");
+  input?.setAttribute("aria-label", title);
   return el("div", { class: "field" }, el("div", {}, el("span", {}, title), hint ? el("small", {}, hint) : ""), control);
 }
 
@@ -50,7 +66,7 @@ function editableList(items: string[], placeholder: string, onChange: (v: string
       };
       list.append(el("div", { class: "li" }, el("span", { class: "grow", title: it }, it), rm));
     });
-    const input = el("input", { type: "text", placeholder });
+    const input = el("input", { type: "text", placeholder, ariaLabel: placeholder });
     const add = el("button", { class: "btn small primary", textContent: "Adicionar" });
     const push = (v: string) => {
       const t = v.trim();
@@ -78,6 +94,55 @@ function editableList(items: string[], placeholder: string, onChange: (v: string
   return wrap;
 }
 
+/** Aba "Agentes de IA": instala o servidor MCP (bu mcp) nos agentes do usuário. */
+async function renderAgents(pane: HTMLElement): Promise<void> {
+  const agents = await api.agentsList().catch((e) => {
+    toast(errorText(e), "error");
+    return [] as AgentInfo[];
+  });
+  const apply = async (ids: string[], enabled: boolean) => {
+    if (!ids.length) return;
+    pane.inert = true;
+    try {
+      const failures = await api.agentsSet(ids, enabled);
+      failures.forEach((f) => toast(f, "error"));
+      if (failures.length < ids.length) toast(enabled ? "MCP instalado. Reinicie o agente para ele aparecer." : "MCP removido");
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      await renderAgents(pane);
+      pane.inert = false;
+    }
+  };
+  const detected = agents.filter((a) => a.detected && !a.installed);
+  const installAll = el("button", { class: "btn small primary", textContent: `Instalar em todos os detectados (${detected.length})`, disabled: !detected.length });
+  installAll.onclick = () => apply(detected.map((a) => a.id), true);
+  const removeAll = el("button", { class: "btn small", textContent: "Remover de todos", disabled: !agents.some((a) => a.installed) });
+  removeAll.onclick = () => apply(agents.filter((a) => a.installed).map((a) => a.id), false);
+  const copy = el("button", { class: "btn small", textContent: "Copiar configuração JSON" });
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(await api.agentsSnippet());
+      toast("Configuração copiada");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  };
+  pane.replaceChildren(
+    el("h3", {}, "Agentes de IA"),
+    el("p", { class: "hint" }, "Conecta o BuscaUltra aos seus agentes de IA pelo protocolo MCP. Eles passam a achar arquivos pelo índice em milissegundos, em vez de varrer pastas. A configuração é global (vale para todos os projetos)."),
+    el("div", { class: "row-actions" }, installAll, removeAll),
+    ...agents.map((a) => field(
+      a.name,
+      a.detected ? a.config_path : "Não encontrado neste computador",
+      a.detected || a.installed ? sw(a.installed, (v) => apply([a.id], v)) : el("span", { class: "hint" }, "—"),
+    )),
+    el("div", { class: "section-title" }, "Outros agentes"),
+    el("div", { class: "hint" }, "Para agentes que não estão na lista, cole esta configuração no arquivo de servidores MCP dele (comando: bu.exe mcp)."),
+    el("div", { class: "row-actions" }, copy),
+  );
+}
+
 export async function openSettings(onChanged: () => void, initial: Tab = "geral"): Promise<void> {
   let config: ServiceConfig | null = null;
   let status: StatusResponse | null = null;
@@ -86,30 +151,38 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
   } catch {
     /* serviço indisponível: só as abas locais funcionam */
   }
-  const autostart = await api.getAutostart().catch(() => false);
-  let dirty = false;
+  let autostart = await api.getAutostart().catch(() => false);
+  let revision = 0;
+  let savedRevision = 0;
+  let saving = false;
   const saveConfig = async () => {
-    if (!config || !dirty) return;
+    if (!config || saving || revision === savedRevision) return;
+    const attempt = revision;
+    saving = true;
     try {
       await api.setConfig(config);
-      dirty = false;
+      savedRevision = attempt;
       toast("Configuração do índice salva");
       onChanged();
     } catch (e) {
       toast(errorText(e), "error");
+    } finally {
+      saving = false;
+      if (revision !== attempt) void saveConfig();
     }
   };
   const touch = () => {
-    dirty = true;
+    revision++;
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(saveConfig, 600);
   };
   let saveTimer = 0;
 
-  modal(
+  await new Promise<void>((resolve) => modal(
     (close) => {
       const pane = el("div", { class: "pane" });
-      const tabs: [Tab, string][] = [["geral", "Geral"], ["indice", "Índice"], ["exclusoes", "Exclusões"], ["sobre", "Sobre"]];
+      const adminHint = () => el("p", { class: "hint" }, "Para alterar o índice, saia do aplicativo pela bandeja e abra o BuscaUltra como administrador.");
+      const tabs: [Tab, string][] = [["geral", "Geral"], ["indice", "Índice"], ["exclusoes", "Exclusões"], ["agentes", "Agentes de IA"], ["sobre", "Sobre"]];
       const nav = el("nav", {}, el("h2", {}, "Configurações"));
       const buttons = tabs.map(([id, label]) => {
         const b = el("button", { textContent: label });
@@ -127,8 +200,11 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
         buttons.forEach(([id, b]) => b.classList.toggle("on", id === tab));
         if (tab === "geral") {
           const hk = el("input", { type: "text", value: prefs.hotkey, readOnly: true, placeholder: "Pressione a combinação" });
+          let changingHotkey = false;
           hk.onkeydown = async (e) => {
+            if (e.key === "Tab" || e.key === "Escape") return;
             e.preventDefault();
+            if (changingHotkey || e.isComposing) return;
             if (e.key === "Backspace" || e.key === "Delete") {
               hk.value = "";
             } else {
@@ -136,14 +212,18 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
               if (!acc) return;
               hk.value = acc;
             }
+            changingHotkey = true;
+            const next = hk.value;
             try {
-              await api.setHotkey(hk.value);
-              prefs.hotkey = hk.value;
+              await api.setHotkey(next);
+              prefs.hotkey = next;
               savePrefs();
               toast(hk.value ? `Atalho definido: ${hk.value}` : "Atalho removido");
             } catch (err) {
               toast(errorText(err), "error");
               hk.value = prefs.hotkey;
+            } finally {
+              changingHotkey = false;
             }
           };
           pane.replaceChildren(
@@ -166,11 +246,8 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
             })),
             field("Atalho global", "Mostra/oculta o BuscaUltra de qualquer lugar. Backspace remove.", hk),
             field("Iniciar com o Windows", "Abre minimizado na bandeja ao entrar", sw(autostart, async (v) => {
-              try {
-                await api.setAutostart(v);
-              } catch (e) {
-                toast(errorText(e), "error");
-              }
+              await api.setAutostart(v);
+              autostart = v;
             })),
             field("Fechar envia para a bandeja", "O X da janela apenas esconde o aplicativo", sw(prefs.closeToTray, (v) => {
               prefs.closeToTray = v;
@@ -197,6 +274,10 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
               el("td", { class: "data" }, fmtCount(v.entries)),
             ))),
           );
+          if (!status.can_manage_index) {
+            pane.replaceChildren(el("h3", {}, "Índice"), table, adminHint());
+            return;
+          }
           const drives = [...new Set([...status.volumes.map((v) => v.root).filter((r) => /^[A-Z]:$/.test(r)), ...cfg.excluded_drives])].sort();
           const driveToggles = drives.map((d) => field(`Indexar ${d}`, "", sw(!cfg.excluded_drives.includes(d), (v) => {
             cfg.excluded_drives = v ? cfg.excluded_drives.filter((x) => x !== d) : [...cfg.excluded_drives, d];
@@ -204,8 +285,12 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
           })));
           const rescan = el("button", { class: "btn small", textContent: "Reindexar tudo agora" });
           rescan.onclick = async () => {
-            await api.rescan().catch((e) => toast(errorText(e), "error"));
-            toast("Reindexação iniciada");
+            try {
+              await api.rescan();
+              toast("Reindexação iniciada");
+            } catch (e) {
+              toast(errorText(e), "error");
+            }
           };
           pane.replaceChildren(
             el("h3", {}, "Índice"),
@@ -229,6 +314,10 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
             pane.replaceChildren(el("h3", {}, "Exclusões"), noService());
             return;
           }
+          if (!status?.can_manage_index) {
+            pane.replaceChildren(el("h3", {}, "Exclusões"), adminHint());
+            return;
+          }
           const cfg = config;
           pane.replaceChildren(
             el("h3", {}, "Exclusões"),
@@ -247,6 +336,10 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
               touch();
             }, api.pickFolder),
           );
+        } else if (tab === "agentes") {
+          const agentsPane = el("div");
+          pane.replaceChildren(agentsPane);
+          void renderAgents(agentsPane);
         } else {
           pane.replaceChildren(
             el("h3", {}, "Sobre"),
@@ -263,7 +356,8 @@ export async function openSettings(onChanged: () => void, initial: Tab = "geral"
     },
     () => {
       window.clearTimeout(saveTimer);
-      saveConfig();
+      void saveConfig();
+      resolve();
     },
-  );
+  ));
 }

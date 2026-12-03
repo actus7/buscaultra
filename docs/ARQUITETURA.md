@@ -32,7 +32,7 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 
 - Antes de ler a MFT, o serviço anota o próximo USN; depois lê o journal a partir dali, então nada que mude durante a leitura se perde.
 - A cada 400 ms lê o journal (`FSCTL_READ_USN_JOURNAL`), aplica criações/renomeações/exclusões e atualiza tamanho/datas com `stat` dos itens alterados.
-- Journal recriado ou registros descartados → reindexa o volume.
+- Journal recriado ou registros descartados → reindexa o volume. Se a MFT ou o journal estiver indisponível, o serviço tenta monitorar o volume por varredura.
 - Volumes não NTFS (FAT/exFAT), pastas extras e o modo sem administrador usam varredura paralela (`core::walker`) + `ReadDirectoryChangesW` (crate `notify`).
 - A cada 4 s o serviço reavalia as unidades (pendrives entrando/saindo, mudanças de configuração).
 
@@ -43,7 +43,7 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 3. Todas as entradas de todos os volumes são filtradas em paralelo (rayon).
 4. `content:` é aplicado depois (só nos candidatos), lendo os arquivos personificando o cliente do pipe.
 5. `dupe:` agrupa por nome; depois ordena em paralelo (ordem natural para nomes).
-6. O serviço guarda o último resultado por conexão; a interface pede páginas de 200 linhas enquanto rola (lista virtualizada).
+6. O serviço guarda o último resultado por conexão e devolve um identificador para as páginas seguintes. A interface refaz a busca se a conexão ou a geração do índice mudar. A CLI e a exportação informam a interrupção se o índice mudar durante a leitura das páginas.
 
 ## Interface (`app/`)
 
@@ -52,7 +52,7 @@ TypeScript sem framework (Vite). Lista virtualizada com pool de linhas reutiliza
 ## Limites conhecidos e próximos passos
 
 - Hard links: apenas um nome por registro da MFT é indexado.
-- Consultas que retornam o índice inteiro (busca vazia) ordenam milhões de itens: ~0,3 s para 2 milhões. Um índice pré-ordenado por nome resolveria se isso incomodar.
+- Consultas que retornam o índice inteiro ordenam milhões de itens. Buscas reaproveitam a ordem por nome enquanto ela corresponde à geração do índice.
 - Tamanho de pastas não é calculado.
 - O índice é reconstruído quando o serviço inicia (a leitura da MFT leva poucos segundos); não há banco de dados em disco.
-- Qualquer usuário local pode alterar a configuração do serviço pelo pipe (pensado para PCs de um usuário).
+- A configuração é global e somente clientes elevados podem alterá-la ou pedir reindexação. A pasta de dados do serviço pertence a SYSTEM ou Administradores.

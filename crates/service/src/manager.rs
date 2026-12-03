@@ -27,17 +27,29 @@ enum Kind {
     Walk,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Target {
     root: String,
     kind: Kind,
     label: String,
     fs: String,
+    serial: Option<u32>,
 }
 
 struct Worker {
     stop: Arc<AtomicBool>,
-    kind: Kind,
+    volume: Arc<Mutex<Option<u32>>>,
+    target: Target,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Worker {
+    fn stop(&self, index: &Index) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(id) = self.volume.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            index.remove_volume(id);
+        }
+    }
 }
 
 pub struct Manager {
@@ -51,10 +63,13 @@ pub struct Manager {
 
 impl Manager {
     pub fn new() -> Arc<Manager> {
-        let config = ServiceConfig::load();
+        let elevated = system_drive().and_then(|c| usn::open_volume(c).ok()).is_some();
+        Self::with_config(ServiceConfig::load(), elevated)
+    }
+
+    pub(crate) fn with_config(config: ServiceConfig, elevated: bool) -> Arc<Manager> {
         let index = Arc::new(Index::new());
         index.set_filters(&config.exclude_paths, config.exclude_hidden, config.exclude_system);
-        let elevated = system_drive().and_then(|c| usn::open_volume(c).ok()).is_some();
         Arc::new(Manager {
             index,
             config: RwLock::new(config),
@@ -81,10 +96,10 @@ impl Manager {
 
     pub fn set_config(self: &Arc<Self>, cfg: ServiceConfig) -> std::io::Result<()> {
         let cfg = cfg.sanitized();
+        let mut current = index::write(&self.config);
         cfg.save()?;
         self.index.set_filters(&cfg.exclude_paths, cfg.exclude_hidden, cfg.exclude_system);
-        *index::write(&self.config) = cfg;
-        self.refresh();
+        *current = cfg;
         Ok(())
     }
 
@@ -92,17 +107,19 @@ impl Manager {
         self.rescan.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn status(&self) -> StatusResponse {
+    pub fn status(&self, can_manage_index: bool) -> StatusResponse {
         StatusResponse {
             version: env!("CARGO_PKG_VERSION").to_string(),
             total: self.index.total(),
             generation: self.index.generation(),
             volumes: self.status.lock().unwrap_or_else(|p| p.into_inner()).values().cloned().collect(),
             elevated: self.elevated,
+            can_manage_index,
+            content: crate::content::get().map(|c| c.status()),
         }
     }
 
-    fn set_status(&self, t: &Target, method: Method, state: VolumeState, entries: usize, scan_ms: u64, error: Option<String>) {
+    fn set_status(&self, t: &Target, stop: &AtomicBool, method: Method, state: VolumeState, (entries, scan_ms): (usize, u64), error: Option<String>) {
         let st = VolumeStatus {
             root: t.root.clone(),
             label: t.label.clone(),
@@ -113,7 +130,10 @@ impl Manager {
             scan_ms,
             error,
         };
-        self.status.lock().unwrap_or_else(|p| p.into_inner()).insert(t.root.clone(), st);
+        let mut status = self.status.lock().unwrap_or_else(|p| p.into_inner());
+        if !stop.load(Ordering::Relaxed) {
+            status.insert(t.root.clone(), st);
+        }
     }
 
     fn targets(&self) -> Vec<Target> {
@@ -136,14 +156,16 @@ impl Manager {
             if !(ty == DRIVE_FIXED || (ty == DRIVE_REMOVABLE && cfg.include_removable)) {
                 continue;
             }
-            let Some((label, fs)) = volume_info(&wroot) else { continue };
+            let Some((label, fs, serial)) = volume_info(&wroot) else { continue };
             let kind = if fs.eq_ignore_ascii_case("NTFS") && self.elevated { Kind::Ntfs(letter) } else { Kind::Walk };
-            out.push(Target { root, kind, label, fs });
+            out.push(Target { root, kind, label, fs, serial: Some(serial) });
         }
         for f in &cfg.folders {
             let root = f.trim_end_matches('\\').to_string();
-            if std::path::Path::new(&format!("{root}\\")).is_dir() {
-                out.push(Target { root, kind: Kind::Walk, label: "Pasta".into(), fs: String::new() });
+            if !out.iter().any(|target| target.root.eq_ignore_ascii_case(&root))
+                && std::path::Path::new(&format!("{root}\\")).is_dir()
+            {
+                out.push(Target { root, kind: Kind::Walk, label: "Pasta".into(), fs: String::new(), serial: None });
             }
         }
         out
@@ -158,74 +180,87 @@ impl Manager {
             let keep = wanted.contains(root.as_str());
             if !keep {
                 log(&format!("removendo {root}"));
-                w.stop.store(true, Ordering::Relaxed);
+                w.stop(&self.index);
                 self.status.lock().unwrap_or_else(|p| p.into_inner()).remove(root);
             }
             keep
         });
         for t in targets {
-            if workers.get(&t.root).is_some_and(|w| w.kind == t.kind) {
+            if workers.get(&t.root).is_some_and(|w| w.target == t && !w.thread.is_finished()) {
                 continue;
             }
             if let Some(old) = workers.remove(&t.root) {
-                old.stop.store(true, Ordering::Relaxed);
+                old.stop(&self.index);
+                self.status.lock().unwrap_or_else(|p| p.into_inner()).remove(&t.root);
             }
             let stop = Arc::new(AtomicBool::new(false));
-            workers.insert(t.root.clone(), Worker { stop: stop.clone(), kind: t.kind.clone() });
             let me = self.clone();
-            std::thread::Builder::new()
+            let target = t.clone();
+            let worker_stop = stop.clone();
+            let volume = Arc::new(Mutex::new(None));
+            let worker_volume = volume.clone();
+            match std::thread::Builder::new()
                 .name(format!("vol {}", t.root))
-                .spawn(move || me.worker(t, stop))
-                .ok();
+                .spawn(move || me.worker(t, worker_stop, worker_volume))
+            {
+                Ok(thread) => { workers.insert(target.root.clone(), Worker { stop, volume, target, thread }); }
+                Err(e) => log(&format!("Não foi possível iniciar o indexador de {}: {e}", target.root)),
+            }
         }
     }
 
-    fn worker(self: Arc<Self>, t: Target, stop: Arc<AtomicBool>) {
-        let mut vol_id: Option<u32> = None;
+    fn worker(self: Arc<Self>, t: Target, stop: Arc<AtomicBool>, volume: Arc<Mutex<Option<u32>>>) {
         while !stop.load(Ordering::Relaxed) {
             let rescan_at = self.rescan.load(Ordering::Relaxed);
             let result = match t.kind {
-                Kind::Ntfs(letter) => self.run_ntfs(&t, letter, &stop, rescan_at, &mut vol_id),
-                Kind::Walk => self.run_walk(&t, &stop, rescan_at, &mut vol_id),
+                Kind::Ntfs(letter) => self.run_ntfs(&t, letter, &stop, rescan_at, &volume).or_else(|e| {
+                    log(&format!("{}: MFT/USN indisponível ({e}), usando varredura", t.root));
+                    if stop.load(Ordering::Relaxed) { return Ok(()); }
+                    self.run_walk(&t, &stop, rescan_at, &volume)
+                }),
+                Kind::Walk => self.run_walk(&t, &stop, rescan_at, &volume),
             };
             if let Err(e) = result {
                 log(&format!("{}: {e}", t.root));
                 let method = if matches!(t.kind, Kind::Ntfs(_)) { Method::Mft } else { Method::Walk };
-                self.set_status(&t, method, VolumeState::Error, 0, 0, Some(e.to_string()));
+                self.set_status(&t, &stop, method, VolumeState::Error, (0, 0), Some(e.to_string()));
                 sleep_unless(&stop, Duration::from_secs(15));
             }
         }
-        if let Some(id) = vol_id {
+        if let Some(id) = volume.lock().unwrap_or_else(|p| p.into_inner()).take() {
             self.index.remove_volume(id);
-        }
-    }
-
-    fn install(&self, vol: Volume, vol_id: &mut Option<u32>) -> Arc<RwLock<Volume>> {
-        let vol = match vol_id {
-            Some(id) => vol.with_id(*id),
-            None => vol,
         };
-        *vol_id = Some(vol.id);
-        let arc = Arc::new(RwLock::new(vol));
-        self.index.put_volume(arc.clone());
-        arc
     }
 
-    fn run_ntfs(&self, t: &Target, letter: char, stop: &AtomicBool, rescan_at: u64, vol_id: &mut Option<u32>) -> std::io::Result<()> {
-        self.set_status(t, Method::Mft, VolumeState::Scanning, 0, 0, None);
+    fn install(&self, vol: Volume, stop: &AtomicBool, active: &Mutex<Option<u32>>) -> Option<Arc<RwLock<Volume>>> {
+        let mut active = active.lock().unwrap_or_else(|p| p.into_inner());
+        if stop.load(Ordering::Relaxed) { return None; }
+        let old = active.replace(vol.id);
+        let arc = Arc::new(RwLock::new(vol));
+        self.index.replace_volume(arc.clone(), old);
+        Some(arc)
+    }
+
+    fn run_ntfs(&self, t: &Target, letter: char, stop: &AtomicBool, rescan_at: u64, active: &Mutex<Option<u32>>) -> std::io::Result<()> {
+        self.set_status(t, stop, Method::Mft, VolumeState::Scanning, (0, 0), None);
         let t0 = Instant::now();
         let h = usn::open_volume(letter)?;
         let (journal, mut next) = usn::query_journal(&h)?;
         let reader = usn::open_volume(letter)?;
         let vol = mft::scan(reader, &t.root)?;
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
         let ms = t0.elapsed().as_millis() as u64;
         log(&format!("{}: {} itens via MFT em {ms} ms", t.root, vol.len()));
-        let arc = self.install(vol, vol_id);
+        let Some(arc) = self.install(vol, stop, active) else { return Ok(()) };
+        if let Some(c) = crate::content::get() {
+            c.attach(&arc);
+        }
         let mut buf = vec![0u8; 1 << 20];
-        let mut last_count = 0;
+        let mut last_count = None;
         while !stop.load(Ordering::Relaxed) && self.rescan.load(Ordering::Relaxed) == rescan_at {
             let mut any = false;
-            loop {
+            for _ in 0..16 {
+                if stop.load(Ordering::Relaxed) || self.rescan.load(Ordering::Relaxed) != rescan_at { break; }
                 let (n, changes) = match usn::read_changes(&h, journal, next, &mut buf) {
                     Ok(r) => r,
                     Err(e) if usn::needs_rescan(&e) => {
@@ -238,49 +273,77 @@ impl Manager {
                     break;
                 }
                 next = n;
-                if !changes.is_empty() && usn::apply(&mut index::write(&arc), &changes) {
-                    any = true;
+                if !changes.is_empty() {
+                    let mut vol = index::write(&arc);
+                    let content = crate::content::get();
+                    if let Some(c) = content {
+                        c.changed(letter.to_ascii_uppercase(), changes.iter().map(|c| c.recno));
+                    }
+                    if usn::apply(&mut vol, &changes) {
+                        self.index.bump();
+                        any = true;
+                    }
+                    if let Some(c) = content {
+                        const RENAME_NEW_NAME: u32 = 0x2000;
+                        let moved: HashSet<u32> = changes.iter()
+                            .filter(|c| c.attrs & index::ATTR_DIRECTORY != 0 && c.reason & RENAME_NEW_NAME != 0)
+                            .map(|c| c.recno).collect();
+                        c.dirs_moved(letter.to_ascii_uppercase(), &vol, &moved);
+                    }
                 }
             }
-            if any {
-                self.index.bump();
-            }
             let count = index::read(&arc).len();
-            if count != last_count || any {
-                last_count = count;
-                self.set_status(t, Method::Mft, VolumeState::Ready, count, ms, None);
+            if Some(count) != last_count || any {
+                last_count = Some(count);
+                self.set_status(t, stop, Method::Mft, VolumeState::Ready, (count, ms), None);
             }
             std::thread::sleep(POLL);
         }
         Ok(())
     }
 
-    fn run_walk(&self, t: &Target, stop: &AtomicBool, rescan_at: u64, vol_id: &mut Option<u32>) -> std::io::Result<()> {
-        self.set_status(t, Method::Walk, VolumeState::Scanning, 0, 0, None);
+    fn run_walk(&self, t: &Target, stop: &AtomicBool, rescan_at: u64, active: &Mutex<Option<u32>>) -> std::io::Result<()> {
+        self.set_status(t, stop, Method::Walk, VolumeState::Scanning, (0, 0), None);
         // Observa antes de varrer para não perder mudanças feitas durante a varredura.
-        let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-        let mut watcher = notify::recommended_watcher(tx).map_err(std::io::Error::other)?;
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let sender_overflow = overflow.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Err(mpsc::TrySendError::Full(_)) = tx.try_send(event) {
+                sender_overflow.store(true, Ordering::Relaxed);
+            }
+        }).map_err(std::io::Error::other)?;
         let root_path = PathBuf::from(format!("{}\\", t.root));
         let watching = watcher.watch(&root_path, RecursiveMode::Recursive).is_ok();
         let t0 = Instant::now();
-        let (mut walker, vol) = Walker::scan(&t.root);
+        let Some((mut walker, vol)) = Walker::scan_until(&t.root, stop)? else { return Ok(()); };
         let ms = t0.elapsed().as_millis() as u64;
         log(&format!("{}: {} itens via varredura em {ms} ms (monitorando: {watching})", t.root, vol.len()));
-        let arc = self.install(vol, vol_id);
-        self.set_status(t, Method::Walk, VolumeState::Ready, index::read(&arc).len(), ms, None);
+        let Some(arc) = self.install(vol, stop, active) else { return Ok(()) };
+        self.set_status(t, stop, Method::Walk, VolumeState::Ready, (index::read(&arc).len(), ms), None);
         let started = Instant::now();
         while !stop.load(Ordering::Relaxed) && self.rescan.load(Ordering::Relaxed) == rescan_at {
+            if overflow.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             // Sem monitoramento (ex.: rede), revarre a cada 10 minutos.
             if !watching && started.elapsed() > Duration::from_secs(600) {
                 return Ok(());
             }
             let mut paths: HashSet<PathBuf> = HashSet::new();
             let deadline = Instant::now() + POLL;
-            while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                let ev = match rx.recv_timeout(wait) {
+                    Ok(ev) => ev,
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(std::io::Error::other("monitor de diretórios desconectado"));
+                    }
+                };
                 match ev {
                     Ok(ev) if ev.need_rescan() => return Ok(()),
                     Ok(ev) => paths.extend(ev.paths),
-                    Err(_) => return Ok(()),
+                    Err(e) => return Err(std::io::Error::other(e)),
                 }
                 if paths.len() > 50_000 {
                     break;
@@ -291,12 +354,15 @@ impl Manager {
             }
             {
                 let mut vol = index::write(&arc);
-                for p in &paths {
-                    walker.sync_path(&mut vol, p);
+                let mut paths: Vec<_> = paths.into_iter().collect();
+                paths.sort_unstable_by_key(|path| path.components().count());
+                let mut changed = false;
+                for p in paths {
+                    changed |= walker.sync_path(&mut vol, &p);
                 }
+                if changed { self.index.bump(); }
             }
-            self.index.bump();
-            self.set_status(t, Method::Walk, VolumeState::Ready, index::read(&arc).len(), ms, None);
+            self.set_status(t, stop, Method::Walk, VolumeState::Ready, (index::read(&arc).len(), ms), None);
         }
         Ok(())
     }
@@ -329,16 +395,17 @@ fn system_drive() -> Option<char> {
     std::env::var("SystemDrive").ok()?.chars().next()
 }
 
-fn volume_info(wroot: &[u16]) -> Option<(String, String)> {
+fn volume_info(wroot: &[u16]) -> Option<(String, String, u32)> {
     let mut label = [0u16; 261];
     let mut fs = [0u16; 261];
+    let mut serial = 0;
     // SAFETY: buffers com o tamanho informado; wroot termina em zero.
     let ok = unsafe {
         GetVolumeInformationW(
             wroot.as_ptr(),
             label.as_mut_ptr(),
             label.len() as u32,
-            std::ptr::null_mut(),
+            &mut serial,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             fs.as_mut_ptr(),
@@ -349,5 +416,5 @@ fn volume_info(wroot: &[u16]) -> Option<(String, String)> {
         return None;
     }
     let s = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
-    Some((s(&label), s(&fs)))
+    Some((s(&label), s(&fs), serial))
 }

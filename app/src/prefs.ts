@@ -8,6 +8,9 @@ export interface Prefs {
   closeToTray: boolean;
   escHides: boolean;
   showPreview: boolean;
+  /** Busca o texto digitado dentro dos arquivos (content:). */
+  searchContent: boolean;
+  previewWidth: number;
   showCreated: boolean;
   options: SearchOptions;
   sort: SortField;
@@ -21,6 +24,7 @@ export interface SavedSearch {
   chip: string;
   date: string;
   size: string;
+  searchContent?: boolean;
 }
 
 const DEFAULTS: Prefs = {
@@ -30,6 +34,8 @@ const DEFAULTS: Prefs = {
   closeToTray: true,
   escHides: true,
   showPreview: true,
+  searchContent: false,
+  previewWidth: 300,
   showCreated: false,
   options: { match_case: false, whole_word: false, match_path: false, regex: false },
   sort: "name",
