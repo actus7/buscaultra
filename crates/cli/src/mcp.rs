@@ -6,7 +6,8 @@
 use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
-use buscaultra_core::protocol::{Client, Request, Response, SearchParams, MAX_ROWS};
+use buscaultra_core::index::Method;
+use buscaultra_core::protocol::{Client, Request, Response, SearchParams, StatusResponse, VolumeState, VolumeStatus, MAX_ROWS};
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::SortField;
 use serde_json::{json, Value};
@@ -126,7 +127,9 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Consulta (veja a descrição da ferramenta)." },
+                    "query": { "type": "string", "description": "Consulta de nome/caminho (veja a descrição da ferramenta). Pode ficar vazia se usar folder ou content." },
+                    "folder": { "type": "string", "description": "Só itens dentro desta pasta (e subpastas), ex.: C:\\Users\\ana\\Documentos." },
+                    "content": { "type": "string", "description": "Texto que precisa aparecer DENTRO dos arquivos (mais lento; combine com folder ou extensão)." },
                     "max_results": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "default": DEFAULT_RESULTS },
                     "sort": { "type": "string", "enum": ["name", "path", "size", "extension", "modified", "created"], "default": "name" },
                     "descending": { "type": "boolean", "default": false, "description": "Ordem decrescente (ex.: sort=modified + descending=true para os mais recentes)." },
@@ -134,8 +137,7 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
                     "whole_word": { "type": "boolean", "default": false },
                     "match_path": { "type": "boolean", "default": false, "description": "Casar os termos com o caminho completo, não só o nome." },
                     "regex": { "type": "boolean", "default": false, "description": "A consulta inteira é uma expressão regular." }
-                },
-                "required": ["query"]
+                }
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
@@ -161,8 +163,35 @@ fn flag(args: &Value, key: &str) -> Result<bool, String> {
     }
 }
 
+fn text_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(v) => v.as_str().map(str::trim).ok_or_else(|| format!("{key} precisa ser um texto")),
+    }
+}
+
+/// `folder` e `content` viram o filtro da busca (mesma sintaxe que a interface usa).
+fn filter_of(folder: &str, content: &str) -> Result<Option<String>, String> {
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(format!("content:\"{}\"", content.replace('"', "\"\"")));
+    }
+    if !folder.is_empty() {
+        if folder.contains('"') {
+            return Err("folder não pode conter aspas".into());
+        }
+        // Barra final: casa com o que está DENTRO da pasta, não com "projetos-antigos".
+        parts.push(format!("\"{}\\\"", folder.trim_end_matches(['\\', '/'])));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join(" ")))
+}
+
 fn search_files(args: &Value) -> Result<String, String> {
-    let query = args.get("query").and_then(Value::as_str).ok_or("o parâmetro \"query\" é obrigatório")?;
+    let query = text_arg(args, "query")?;
+    let filter_query = filter_of(text_arg(args, "folder")?, text_arg(args, "content")?)?;
+    if query.is_empty() && filter_query.is_none() {
+        return Err("informe query, folder ou content".into());
+    }
     let limit = match args.get("max_results") {
         None => DEFAULT_RESULTS,
         Some(value) => value.as_u64().filter(|&n| (1..=MAX_RESULTS as u64).contains(&n))
@@ -174,7 +203,7 @@ fn search_files(args: &Value) -> Result<String, String> {
     };
     let params = SearchParams {
         query: query.to_owned(),
-        filter_query: None,
+        filter_query,
         options: SearchOptions {
             match_case: flag(args, "match_case")?,
             whole_word: flag(args, "whole_word")?,
@@ -211,16 +240,42 @@ fn search_files(args: &Value) -> Result<String, String> {
 
 fn index_status() -> Result<String, String> {
     match connect()?.call(&Request::Status).map_err(|e| e.to_string())? {
-        Response::Status(s) => {
-            let mut text = format!("BuscaUltra {} — {} itens indexados\n", s.version, s.total);
-            for v in s.volumes {
-                text.push_str(&format!("{} {} {:?} {:?} {} itens{}\n", v.root, v.filesystem, v.method, v.state, v.entries, v.error.map(|e| format!(" ({e})")).unwrap_or_default()));
-            }
-            Ok(text)
-        }
+        Response::Status(s) => Ok(status_text(&s)),
         Response::Error { message } => Err(message),
         _ => Err("Resposta inesperada do serviço".into()),
     }
+}
+
+/// "C: · NTFS · tempo real (MFT) · pronto · 4431181 itens".
+fn volume_line(v: &VolumeStatus) -> String {
+    let method = if v.method == Method::Mft { "tempo real (MFT)" } else { "varredura" };
+    let state = match v.state {
+        VolumeState::Ready => "pronto".to_string(),
+        VolumeState::Scanning => "indexando".to_string(),
+        VolumeState::Error => format!("erro: {}", v.error.as_deref().unwrap_or("desconhecido")),
+    };
+    [v.root.as_str(), v.filesystem.as_str(), method, &state, &format!("{} itens", v.entries)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn status_text(s: &StatusResponse) -> String {
+    let mut text = format!("BuscaUltra {} · {} itens indexados\n", s.version, s.total);
+    for v in &s.volumes {
+        text.push_str(&volume_line(v));
+        text.push('\n');
+    }
+    if let Some(c) = &s.content {
+        let pct = (c.indexed * 100).checked_div(c.indexed + c.pending).unwrap_or(100);
+        text.push_str(&if c.ready {
+            format!("Conteúdo: pronto ({} arquivos)\n", c.indexed)
+        } else {
+            format!("Conteúdo: {pct}% indexado ({} arquivos, {} na fila); content: sem folder pode ser parcial\n", c.indexed, c.pending)
+        });
+    }
+    text
 }
 
 #[cfg(test)]
@@ -239,5 +294,28 @@ mod tests {
         assert_eq!(bad["error"]["code"], -32601);
         let missing = handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_files","arguments":{}}})).unwrap();
         assert_eq!(missing["result"]["isError"], true);
+    }
+
+    #[test]
+    fn folder_and_content_become_the_filter() {
+        assert_eq!(filter_of("", "").unwrap(), None);
+        assert_eq!(filter_of(r"C:\Users\ana\", "").unwrap().as_deref(), Some(r#""C:\Users\ana\""#));
+        assert_eq!(filter_of(r"C:\Users\ana", r#"diz "oi""#).unwrap().as_deref(), Some(r#"content:"diz ""oi""" "C:\Users\ana\""#));
+        assert!(filter_of(r#"C:\a"b"#, "").is_err());
+    }
+
+    #[test]
+    fn status_lines_are_readable() {
+        let v = VolumeStatus {
+            root: "C:".into(),
+            label: String::new(),
+            filesystem: "NTFS".into(),
+            method: Method::Mft,
+            state: VolumeState::Ready,
+            entries: 42,
+            scan_ms: 0,
+            error: None,
+        };
+        assert_eq!(volume_line(&v), "C: · NTFS · tempo real (MFT) · pronto · 42 itens");
     }
 }
