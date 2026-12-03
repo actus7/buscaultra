@@ -32,7 +32,6 @@ pub struct Range {
 }
 
 impl Range {
-    pub const ALL: Range = Range { min: 0, max: u64::MAX };
     const NONE: Range = Range { min: 1, max: 0 };
     #[inline]
     pub fn contains(&self, v: u64) -> bool {

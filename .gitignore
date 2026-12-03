@@ -2,4 +2,3 @@ target/
 .remember/
 /graft/
 *.img
-.playwright-mcp/

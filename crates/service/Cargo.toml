@@ -14,7 +14,6 @@ buscaultra-core.workspace = true
 buscaultra-content.workspace = true
 roaring = "0.10"
 rayon = "1"
-serde_json.workspace = true
 notify = "8"
 windows-service = "0.8"
 jiff.workspace = true

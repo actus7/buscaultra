@@ -17,7 +17,6 @@ use regex::Regex;
 /// Marca de "sem pai" (usada pela raiz do volume).
 pub const NO_PARENT: u32 = u32::MAX;
 
-pub const ATTR_READONLY: u32 = 0x1;
 pub const ATTR_HIDDEN: u32 = 0x2;
 pub const ATTR_SYSTEM: u32 = 0x4;
 pub const ATTR_DIRECTORY: u32 = 0x10;

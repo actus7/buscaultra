@@ -15,7 +15,6 @@ serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
-egui_extras = "0.38"
 # ponytail: 0.27+ exige gtk 0.19 e o crate `drag` ainda usa gtk 0.18 (mesma lib nativa)
 tray-icon = "0.26"
 global-hotkey = "0.11"
@@ -36,7 +35,6 @@ features = [
   "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_System_Memory",
-  "Win32_System_Ole",
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes",
   "Win32_System_IO",

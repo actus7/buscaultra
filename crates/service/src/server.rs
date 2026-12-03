@@ -23,8 +23,6 @@ use crate::log;
 use crate::manager::Manager;
 use crate::pipe::Pipe;
 
-/// Máximo de caminhos devolvidos numa exportação.
-const MAX_EXPORT: usize = 2_000_000;
 const MAX_CLIENTS: usize = 32;
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -164,7 +162,6 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
             },
             Request::Search(p) => search(&mgr, raw, p, &mut cache),
-            Request::Export(p) => export(&mgr, raw, p),
             Request::Status => Response::Status(mgr.status(is_admin(raw))),
             Request::GetConfig => Response::Config { config: mgr.config() },
             Request::SetConfig { config } => match mgr.set_config(config) {
@@ -246,23 +243,6 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
         generation: c.generation,
         snapshot: c.snapshot.clone(),
     }))
-}
-
-fn export(mgr: &Manager, raw: isize, p: SearchParams) -> Response {
-    match run(mgr, raw, &p) {
-        Ok(c) => {
-            if c.ids.len() > MAX_EXPORT {
-                return Response::Error { message: "Exportação direta excedeu o limite de 2 milhões de caminhos".into() };
-            }
-            let rows = search::rows(&mgr.index, &c.ids);
-            if rows.len() != c.ids.len() || c.generation != mgr.index.generation() {
-                return Response::Error { message: "search_index_changed".into() };
-            }
-            let paths = rows.into_iter().map(|r| r.full_path()).collect();
-            Response::Export { paths }
-        }
-        Err(message) => Response::Error { message },
-    }
 }
 
 /// Busca por conteúdo lendo os arquivos COM AS PERMISSÕES DO CLIENTE

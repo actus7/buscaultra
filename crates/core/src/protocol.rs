@@ -47,8 +47,6 @@ fn default_count() -> usize {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Search(SearchParams),
-    /// Todos os caminhos completos do resultado (para exportar/CLI).
-    Export(SearchParams),
     Status,
     GetConfig,
     SetConfig { config: ServiceConfig },
@@ -115,7 +113,6 @@ pub struct ContentStatus {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Search(SearchResponse),
-    Export { paths: Vec<String> },
     Status(StatusResponse),
     Config { config: ServiceConfig },
     Ok,
