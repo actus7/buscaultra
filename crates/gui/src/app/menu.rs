@@ -12,6 +12,8 @@ use crate::theme;
 
 use crate::widgets::menu_item as item;
 
+const CONTEXT_MENU_W: f32 = 260.0;
+
 /// O que o menu de contexto pediu (aplicado depois, fora do empréstimo da lista).
 pub(super) enum MenuChoice {
     Act(Action),
@@ -23,7 +25,8 @@ pub(super) fn context_menu(ui: &mut egui::Ui, single: Option<&Row>) -> Option<Me
     let p = theme::palette(ui.ctx());
     let mut choice = None;
     let mut pick = |c: MenuChoice| choice = Some(c);
-    ui.set_min_width(240.0);
+    // Largura fixa: os itens ocupam a largura disponível e o menu cresceria.
+    ui.set_width(CONTEXT_MENU_W);
     if item(ui, "Abrir", "Enter") {
         pick(MenuChoice::Act(Action::Open { reveal: false }));
     }
@@ -67,8 +70,7 @@ pub(super) fn context_menu(ui: &mut egui::Ui, single: Option<&Row>) -> Option<Me
             pick(MenuChoice::Act(Action::Rename(String::new())));
         }
     }
-    let delete = egui::Button::new(RichText::new("Excluir").color(p.danger)).shortcut_text("Del");
-    if ui.add(delete).clicked() {
+    if item(ui, RichText::new("Excluir").color(p.danger), "Del") {
         pick(MenuChoice::Act(Action::Delete { permanent: false }));
     }
     if single.is_some() {

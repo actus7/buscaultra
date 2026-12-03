@@ -34,10 +34,16 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let center = egui::pos2(x, rect.center().y);
     painter.circle_filled(center + egui::vec2(0.0, 0.5), KNOB_R + 0.5, Color32::from_black_alpha(40));
     painter.circle_filled(center, KNOB_R, Color32::WHITE);
-    if resp.has_focus() {
-        painter.rect_stroke(rect.expand(2.0), rect.height() / 2.0 + 2.0, Stroke::new(2.0, p.accent_line), egui::StrokeKind::Outside);
-    }
+    focus_ring(ui, &resp, rect.height() / 2.0);
     resp
+}
+
+/// Anel de foco do teclado (Tab) em volta do controle.
+fn focus_ring(ui: &egui::Ui, resp: &egui::Response, radius: f32) {
+    if resp.has_focus() {
+        let p = theme::palette(ui.ctx());
+        ui.painter().rect_stroke(resp.rect.expand(2.0), radius + 2.0, Stroke::new(2.0, p.accent_line), egui::StrokeKind::Outside);
+    }
 }
 
 /// Controle segmentado (`[ Nome | Conteúdo ]`); o fundo da opção escolhida desliza.
@@ -52,8 +58,12 @@ pub fn segmented(ui: &mut egui::Ui, selected: &mut usize, labels: &[&str], heigh
     let inset = 3.0;
     let size = egui::vec2(seg_w * labels.len() as f32 + 2.0 * inset, height);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked()) {
-        let i = (((pos.x - rect.left() - inset) / seg_w) as usize).min(labels.len() - 1);
+    if resp.clicked() {
+        // Pelo teclado (Espaço/Enter) não há ponteiro: passa para a próxima opção.
+        let i = match resp.interact_pointer_pos() {
+            Some(pos) => (((pos.x - rect.left() - inset) / seg_w) as usize).min(labels.len() - 1),
+            None => (*selected + 1) % labels.len(),
+        };
         if i != *selected {
             *selected = i;
             resp.mark_changed();
@@ -81,9 +91,7 @@ pub fn segmented(ui: &mut egui::Ui, selected: &mut usize, labels: &[&str], heigh
         let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + inset + i as f32 * seg_w, rect.top()), egui::vec2(seg_w, rect.height()));
         painter.galley(cell.center() - galley.size() / 2.0, galley, color);
     }
-    if resp.has_focus() {
-        painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(2.0, p.accent_line), egui::StrokeKind::Outside);
-    }
+    focus_ring(ui, &resp, radius);
     resp
 }
 
@@ -100,7 +108,9 @@ pub fn pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
         egui::Align::Center,
     );
     let (fill, stroke) = if active { (p.accent_soft, p.accent_line) } else { (p.surface, p.line) };
-    ui.add(egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(PILL_RADIUS))
+    let resp = ui.add(egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(PILL_RADIUS));
+    focus_ring(ui, &resp, f32::from(PILL_RADIUS));
+    resp
 }
 
 /// "✕" pequeno ao lado de uma pílula ativa.
@@ -115,11 +125,13 @@ pub fn capsule(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let p = theme::palette(ui.ctx());
     let text = RichText::new(label).color(if on { p.accent } else { p.text2 });
     let fill = if on { p.accent_soft } else { Color32::TRANSPARENT };
-    ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(PILL_RADIUS))
+    let resp = ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(PILL_RADIUS));
+    focus_ring(ui, &resp, f32::from(PILL_RADIUS));
+    resp
 }
 
 /// Item de menu com atalho à direita.
-pub fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str) -> bool {
+pub fn menu_item(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, shortcut: &str) -> bool {
     let p = theme::palette(ui.ctx());
     let resp = ui.add(egui::Button::new(label).frame(false).shortcut_text(RichText::new(shortcut).color(p.text3)).min_size(egui::vec2(ui.available_width(), 26.0)));
     resp.clicked()

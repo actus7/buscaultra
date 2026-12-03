@@ -22,6 +22,8 @@ const CELL_PAD: f32 = 10.0;
 const ROW_INSET: f32 = 4.0;
 const ROW_RADIUS: f32 = 6.0;
 const ICON_W: f32 = 22.0;
+/// Recuo do menu de contexto aberto pelo teclado (fica sob o nome).
+const MENU_INDENT: f32 = 40.0;
 const ATTR_HIDDEN: u32 = 0x2;
 /// Largura relativa mínima de uma coluna ao redimensionar.
 const MIN_COL: f32 = 5.0;
@@ -80,6 +82,8 @@ pub struct ListState {
     /// Pedidos para o próximo quadro.
     pub want_focus: bool,
     pub open_menu: bool,
+    /// Menu aberto pelo teclado: fica na linha do cursor, não no ponteiro.
+    menu_at: Option<egui::Pos2>,
 }
 
 impl ListState {
@@ -172,10 +176,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut ListState, input: ListInput<'_>, menu
         }
     }
     if results.total > 0 {
+        let id = egui::Popup::default_response_id(&resp);
         if std::mem::take(&mut state.open_menu) {
-            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+            // `open_id` não guarda posição e o menu de contexto, ancorado no
+            // ponteiro, não apareceria: ancora na linha do cursor.
+            let i = results.cursor.unwrap_or(first).clamp(first, last.saturating_sub(1));
+            let y = rows_rect.top() + (i - first + 1) as f32 * row_h - offset;
+            state.menu_at = Some(egui::pos2(rows_rect.left() + MENU_INDENT, y.clamp(rows_rect.top(), rows_rect.bottom())));
+            egui::Popup::open_id(ui.ctx(), id);
         }
-        resp.context_menu(menu);
+        if resp.secondary_clicked() || !egui::Popup::is_id_open(ui.ctx(), id) {
+            state.menu_at = None;
+        }
+        match state.menu_at {
+            Some(at) => {
+                egui::Popup::context_menu(&resp).at_position(at).show(menu);
+            }
+            None => {
+                resp.context_menu(menu);
+            }
+        }
     }
     events
 }
