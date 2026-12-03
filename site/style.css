@@ -74,7 +74,7 @@ h1 { font-size: clamp(38px, 6.4vw, 72px); line-height: 1.05; letter-spacing: -0.
 .grid article { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px; transition: border-color 0.2s ease, transform 0.2s ease; }
 .grid article:hover { border-color: rgba(76, 194, 255, 0.45); transform: translateY(-2px); }
 .grid i { font-style: normal; font-size: 26px; }
-.grid h3 { margin: 10px 0 6px; font-size: 19px; }
+.grid h3 { margin: 10px 0 6px; font-size: 20px; }
 .grid p { margin: 0; color: var(--muted); font-size: 15.5px; }
 
 .split { display: grid; grid-template-columns: 0.8fr 1.2fr; gap: 40px; align-items: center; }
