@@ -86,6 +86,9 @@ struct State {
     /// Arquivos indexados e em dia (por letra).
     covered: HashMap<char, RoaringBitmap>,
     queue: VecDeque<(char, u32)>,
+    /// Pendentes que uma busca precisou ler do disco: vão na frente de `queue`
+    /// (podem repetir itens dela; vale quem ainda está em `queued`).
+    urgent: VecDeque<(char, u32)>,
     queued: HashSet<(char, u32)>,
     /// Volumes ainda em reconciliação.
     reconciling: HashSet<char>,
@@ -107,6 +110,19 @@ impl State {
         if self.queued.insert(item) {
             self.queue.push_back(item);
         }
+    }
+
+    /// Até `n` pendentes, os urgentes primeiro.
+    fn take(&mut self, n: usize) -> Vec<(char, u32)> {
+        let mut batch = Vec::with_capacity(n);
+        while batch.len() < n {
+            let Some(item) = self.urgent.pop_front().or_else(|| self.queue.pop_front()) else { break };
+            // Já tirado pela outra fila: ignora a cópia.
+            if self.queued.remove(&item) {
+                batch.push(item);
+            }
+        }
+        batch
     }
 }
 
@@ -294,23 +310,19 @@ impl ContentIndex {
     /// Espera trabalho; devolve vazio após um tempo ocioso (hora de gravar).
     fn next_batch(&self) -> Vec<(char, u32)> {
         let mut st = lock(&self.state);
-        if st.queue.is_empty() {
+        if st.queued.is_empty() {
             st = self.wake.wait_timeout(st, FLUSH_EVERY).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
-            if st.queue.is_empty() {
+            if st.queued.is_empty() {
                 return Vec::new();
             }
         }
-        if st.queue.len() < BATCH {
+        if st.urgent.is_empty() && st.queue.len() < BATCH {
             // Poucas mudanças: provavelmente o usuário salvando; espera assentar.
             drop(st);
             std::thread::sleep(DEBOUNCE);
             st = lock(&self.state);
         }
-        let n = st.queue.len().min(BATCH);
-        let batch: Vec<_> = st.queue.drain(..n).collect();
-        for item in &batch {
-            st.queued.remove(item);
-        }
+        let batch = st.take(BATCH);
         st.busy = batch.len();
         batch
     }
@@ -434,6 +446,18 @@ impl ContentIndex {
 }
 
 impl ContentHint for ContentIndex {
+    fn prioritize(&self, vol: &Volume, items: &[u32]) {
+        let Some(l) = letter_of(vol) else { return };
+        let mut st = lock(&self.state);
+        let st = &mut *st;
+        // A busca mais recente manda (sem acumular cópias de buscas repetidas).
+        st.urgent.retain(|item| item.0 != l);
+        st.urgent.extend(items.iter().map(|&i| (l, i)).filter(|item| st.queued.contains(item)));
+        if !st.urgent.is_empty() {
+            self.wake.notify_one();
+        }
+    }
+
     fn pruner(&self, terms: &[ContentTerm]) -> Option<Pruner<'_>> {
         let texts: Vec<&str> = terms.iter().map(|t| t.text.as_str()).collect();
         let q = GramQuery::all_of(&texts);
@@ -497,5 +521,17 @@ mod tests {
         assert!(wanted(&v, 5, &l, &mut memo).is_none());
         assert_eq!(wanted(&v, 7, &l, &mut memo), Some((10, 1)));
         assert_eq!(letter_of(&v), Some('C'));
+    }
+
+    #[test]
+    fn urgent_items_are_indexed_first_and_only_once() {
+        let mut st = State::default();
+        for r in 1..=5 {
+            st.enqueue(('C', r));
+        }
+        st.urgent.extend([('C', 4), ('C', 9)]); // 9 não está pendente
+        assert_eq!(st.take(2), [('C', 4), ('C', 1)]);
+        assert_eq!(st.take(10), [('C', 2), ('C', 3), ('C', 5)]);
+        assert!(st.queued.is_empty());
     }
 }

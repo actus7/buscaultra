@@ -91,6 +91,8 @@ pub type Pruner<'a> = Box<dyn Fn(&Volume, u32) -> Coverage + Sync + 'a>;
 pub trait ContentHint: Send + Sync {
     /// `None` quando o índice não restringe estes termos (curtos demais, desligado...).
     fn pruner(&self, terms: &[ContentTerm]) -> Option<Pruner<'_>>;
+    /// Arquivos de `vol` que a busca vai conferir no disco: o índice pode adiantá-los.
+    fn prioritize(&self, _vol: &Volume, _items: &[u32]) {}
 }
 
 type ContentFilter<'a> = dyn Fn(&[ContentTerm], Vec<(ResultId, String)>) -> Vec<(ResultId, String)> + Sync + 'a;
@@ -369,7 +371,7 @@ pub fn execute_with_filter(
     for (g, cache) in guards.iter().zip(&caches) {
         let vol: &Volume = g;
         let dirs = cache.as_deref();
-        let found: Vec<ResultId> = (0..vol.entries.len() as u32)
+        let found: Vec<u32> = (0..vol.entries.len() as u32)
             .into_par_iter()
             .with_min_len(4096)
             .filter(|&i| {
@@ -385,9 +387,11 @@ pub fn execute_with_filter(
                         Coverage::Uncovered => !content_only,
                     })
             })
-            .map(|i| pack(vol.id, i))
             .collect();
-        ids.extend(found);
+        if let (Some(h), false) = (&hint, needs.content.is_empty()) {
+            h.prioritize(vol, &found);
+        }
+        ids.extend(found.into_iter().map(|i| pack(vol.id, i)));
     }
 
     if !needs.content.is_empty() {

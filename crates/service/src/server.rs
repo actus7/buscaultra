@@ -261,24 +261,32 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
 fn content_as_client(raw: isize, terms: &[ContentTerm], items: Vec<(ResultId, String)>) -> Vec<(ResultId, String)> {
     static CONTENT_JOB: Mutex<()> = Mutex::new(());
     let _job = CONTENT_JOB.lock().unwrap_or_else(|p| p.into_inner());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
-    let chunk = items.len().div_ceil(threads).max(1);
-    let scan = |part: &[(ResultId, String)]| {
+    // Leitura é E/S: até 8 threads, nunca mais que os núcleos.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(items.len()).max(1);
+    // Fila dinâmica: cada thread pega o próximo arquivo livre, então um arquivo
+    // lento não deixa as outras paradas, e a leitura segue a ordem da MFT.
+    let next = AtomicUsize::new(0);
+    let scan = || {
         let Some(_identity) = ClientIdentity::impersonate(raw) else { return Vec::new() };
-        part.iter().filter(|(_, path)| search::file_contains(path, terms)).cloned().collect::<Vec<_>>()
-    };
-    std::thread::scope(|s| {
-        let mut handles = Vec::new();
         let mut found = Vec::new();
-        for part in items.chunks(chunk) {
-            match std::thread::Builder::new().spawn_scoped(s, move || scan(part)) {
-                Ok(handle) => handles.push(handle),
-                Err(_) => found.extend(scan(part)),
+        loop {
+            let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else { return found };
+            if search::file_contains(&item.1, terms) {
+                found.push(item.clone());
             }
         }
-        for handle in handles { found.extend(handle.join().unwrap_or_default()); }
+    };
+    let mut found = std::thread::scope(|s| {
+        let handles: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, scan).ok()).collect();
+        let mut found = scan();
+        for handle in handles {
+            found.extend(handle.join().unwrap_or_default());
+        }
         found
-    })
+    });
+    // Ordem estável (a das threads varia).
+    found.sort_unstable_by_key(|(id, _)| *id);
+    found
 }
 
 #[cfg(test)]
