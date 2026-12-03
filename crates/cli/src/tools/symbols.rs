@@ -280,6 +280,9 @@ pub fn impact(args: &Value) -> Result<String, String> {
 pub fn file_outline(args: &Value) -> Result<String, String> {
     let path = required(args, "path")?;
     let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(format!("path precisa ser um caminho absoluto (recebido: {path})"));
+    }
     let lang = Lang::from_path(p).ok_or("linguagem sem análise (Rust, TS/TSX, JS, Python, C#, Go, Java); use grep")?;
     let text = grep::read_text(p).ok_or_else(|| format!("não foi possível ler {path} como texto"))?;
     let lines = text.lines().count();
