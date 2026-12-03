@@ -41,7 +41,9 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let launch = instance::launch_from_args(&args);
     let settings_tab = args.iter().position(|a| a == "--elevated").map(|i| args.get(i + 1).and_then(|t| t.parse().ok()).unwrap_or(0));
-    let listener = if settings_tab.is_some() { instance::take_over().ok_or(()) } else { instance::claim(launch.as_ref()) };
+    // `--takeover`: a instância elevada devolvendo a janela ao modo normal.
+    let take_over = settings_tab.is_some() || args.iter().any(|a| a == "--takeover");
+    let listener = if take_over { instance::take_over().ok_or(()) } else { instance::claim(launch.as_ref()) };
     let Ok(listener) = listener else {
         return Ok(());
     };

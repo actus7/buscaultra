@@ -89,6 +89,8 @@ pub struct App {
     empty: Empty,
     visible: bool,
     quitting: bool,
+    /// Aberto como administrador só para as Configurações (`--elevated`).
+    admin_mode: bool,
     hwnd: isize,
     /// Tema da moldura do DWM já aplicado (reaplica ao trocar).
     chrome_dark: Option<bool>,
@@ -192,6 +194,7 @@ impl App {
             empty: Empty::Normal,
             visible: !start.hidden,
             quitting: false,
+            admin_mode: start.settings_tab.is_some(),
             hwnd: window_hwnd(cc),
             chrome_dark: None,
             focused: true,

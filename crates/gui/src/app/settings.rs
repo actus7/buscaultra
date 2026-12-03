@@ -326,6 +326,15 @@ impl App {
                             s.capturing_hotkey = false;
                         }
                     }
+                    if self.admin_mode {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(theme::icon::LOCK).font(theme::icon_font(11.0)).color(p.warn));
+                            ui.label(RichText::new("Modo administrador").small().color(p.warn));
+                        })
+                        .response
+                        .on_hover_text("Ao fechar as Configurações, o BuscaUltra volta ao modo normal.");
+                    }
                 });
                 ui.separator();
                 // `vertical`: senão o conteúdo herda o layout horizontal da linha.
@@ -360,6 +369,9 @@ impl App {
             }
             self.settings = None;
             self.focus_search = true;
+            if self.admin_mode {
+                self.leave_admin_mode(ctx);
+            }
             return;
         }
         if due {
@@ -499,6 +511,21 @@ impl App {
                 true
             }
             Some(Some(_)) => false,
+        }
+    }
+
+    /// Fora das Configurações a elevação só atrapalha (arrastar e soltar entre
+    /// o Explorador e uma janela elevada é bloqueado): volta ao modo normal.
+    fn leave_admin_mode(&mut self, ctx: &egui::Context) {
+        let result = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| shell::run_unelevated(&exe.to_string_lossy(), "--takeover"));
+        match result {
+            Ok(()) => self.quit(ctx),
+            Err(e) => {
+                self.admin_mode = false;
+                self.toast_error(format!("Reabra o BuscaUltra para sair do modo administrador ({e})"));
+            }
         }
     }
 

@@ -75,6 +75,62 @@ pub fn run_elevated(file: &str, params: &str) -> Result<(), String> {
     shell_execute(Some("runas"), file, Some(params), None)
 }
 
+/// Abre `file` sem privilégio de administrador, com o token do Explorador
+/// (de um processo elevado, ShellExecute herdaria a elevação).
+pub fn run_unelevated(file: &str, args: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessWithTokenW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: handle aberto por nós e fechado uma única vez.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+    let fail = |what: &str| format!("{what} ({})", std::io::Error::last_os_error());
+    // SAFETY: chamadas Win32 com ponteiros para locais válidos; handles fechados por `Handle`.
+    unsafe {
+        let shell = GetShellWindow();
+        let mut pid = 0;
+        if shell.is_null() || GetWindowThreadProcessId(shell, &mut pid) == 0 {
+            return Err("Explorador do Windows não encontrado".into());
+        }
+        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if process.0.is_null() {
+            return Err(fail("OpenProcess"));
+        }
+        let mut token = Handle(std::ptr::null_mut());
+        if OpenProcessToken(process.0, TOKEN_DUPLICATE, &mut token.0) == 0 {
+            return Err(fail("OpenProcessToken"));
+        }
+        let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+        let mut primary = Handle(std::ptr::null_mut());
+        if DuplicateTokenEx(token.0, access, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary.0) == 0 {
+            return Err(fail("DuplicateTokenEx"));
+        }
+        let exe = wide(file);
+        let mut cmd = wide(&format!("\"{file}\" {args}"));
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..std::mem::zeroed() };
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        if CreateProcessWithTokenW(primary.0, 0, exe.as_ptr(), cmd.as_mut_ptr(), 0, std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 {
+            return Err(fail("CreateProcessWithTokenW"));
+        }
+        drop((Handle(pi.hProcess), Handle(pi.hThread)));
+    }
+    Ok(())
+}
+
 pub fn run_as_admin(path: &str) -> Result<(), String> {
     shell_execute(Some("runas"), path, None, None)
 }
