@@ -19,11 +19,17 @@ pub(super) const ADMIN_MSG: &str =
 pub(super) struct StartupState {
     /// `None` até a primeira coleta terminar.
     pub entries: Option<Vec<StartupEntry>>,
-    /// Índice em `entries` do item escolhido.
-    pub selected: Option<usize>,
+    /// Índices em `entries` dos itens escolhidos (em ordem crescente).
+    pub selected: Vec<usize>,
+    /// Âncora do Shift+clique: último item clicado sem Shift.
+    pub anchor: Option<usize>,
     pub table: TableState,
     /// Uma coleta ou ação está em andamento.
     pub busy: bool,
+    /// Itens aguardando confirmação para serem desabilitados.
+    pub confirm: Option<Vec<StartupEntry>>,
+    /// Item cujas propriedades estão abertas.
+    pub props: Option<StartupEntry>,
     /// Aviso pendente para a interface: texto e se é erro.
     pub notice: Option<(String, bool)>,
 }
@@ -47,16 +53,28 @@ pub(super) fn refresh(ctx: &egui::Context, shared: &Shared) {
     run(ctx, shared, || None);
 }
 
-/// Habilita ou desabilita o item; depois recoleta e guarda o resultado para o aviso.
-pub(super) fn toggle(ctx: &egui::Context, shared: &Shared, item: StartupEntry) {
-    let enabled = !item.enabled;
-    run(ctx, shared, move || {
-        Some(match startup::set_enabled(&item, enabled) {
-            Ok(()) if enabled => ("Item habilitado".to_owned(), false),
-            Ok(()) => ("Item desabilitado".to_owned(), false),
-            Err(error) => (message(error), true),
-        })
-    });
+/// Habilita ou desabilita todos os itens; depois recoleta e guarda o resultado para o aviso.
+pub(super) fn set_enabled(ctx: &egui::Context, shared: &Shared, items: Vec<StartupEntry>, enabled: bool) {
+    run(ctx, shared, move || Some(apply(&items, enabled)));
+}
+
+/// Aplica a todos, parando no primeiro erro. O aviso traz a contagem ou o motivo.
+fn apply(items: &[StartupEntry], enabled: bool) -> (String, bool) {
+    for item in items {
+        if let Err(error) = startup::set_enabled(item, enabled) {
+            return (message(error), true);
+        }
+    }
+    (done_text(items.len(), enabled), false)
+}
+
+/// "Item habilitado" ou "3 itens desabilitados".
+fn done_text(count: usize, enabled: bool) -> String {
+    let base = if enabled { "habilitado" } else { "desabilitado" };
+    match count {
+        1 => format!("Item {base}"),
+        n => format!("{n} itens {base}s"),
+    }
 }
 
 /// Roda `job` (pode ser só uma recoleta) numa thread, depois recolhe a lista atual.

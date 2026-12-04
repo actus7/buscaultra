@@ -14,6 +14,7 @@ use buscaultra_view::process_model::{self, friendly_name, Grouping, Query, Row, 
 use eframe::egui;
 
 use super::commands::{self, Reply, Verb};
+use super::header::{self, Io};
 use super::net_data::NetFeed;
 use super::rules::{self, RuleForm};
 use super::selection::Selection;
@@ -43,6 +44,8 @@ pub struct ProcessesState {
     pub order: Vec<Option<ProcessKey>>,
     pub procs: Arc<[Process]>,
     pub totals: Totals,
+    /// Disco e rede somados sobre o roster (cartões do cabeçalho).
+    pub(super) io: Io,
     pub facts: HashMap<ProcessKey, Option<ProcessFacts>>,
     /// Caminhos já conhecidos (só dos processos consultados): o filtro casa com eles.
     pub paths: HashMap<ProcessKey, String>,
@@ -85,6 +88,7 @@ impl Default for ProcessesState {
             order: Vec::new(),
             procs: Arc::from(Vec::new()),
             totals: Totals::default(),
+            io: Io::default(),
             facts: HashMap::new(),
             paths: HashMap::new(),
             labels: HashMap::new(),
@@ -134,6 +138,7 @@ impl ProcessesState {
         let query = Query { grouping: self.grouping, sort: self.sort, filter: &self.filter, collapsed: &self.collapsed, paths: &self.paths };
         let rows = process_model::build(&self.procs, &query);
         self.totals = process_model::totals(&self.procs);
+        self.io = header::io_totals(&self.procs);
         self.order = rows
             .iter()
             .map(|r| match r {
@@ -255,6 +260,14 @@ impl ProcessesState {
             return;
         }
         let keys = self.selection.sorted();
+        self.request_for(ctx, verb, shift, keys);
+    }
+
+    /// Como `request`, para processos dados (ex.: a linha sob o menu de contexto).
+    pub fn request_for(&mut self, ctx: &egui::Context, verb: Verb, shift: bool, keys: Vec<ProcessKey>) {
+        if keys.is_empty() {
+            return;
+        }
         let system = self.procs.iter().any(|p| p.system && keys.contains(&p.key));
         if verb.needs_confirm(shift, system) {
             self.confirm = Some(Confirm { verb, keys });

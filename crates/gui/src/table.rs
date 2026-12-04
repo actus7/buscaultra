@@ -14,6 +14,20 @@ use std::ops::Range;
 use eframe::egui::{self, text::LayoutJob, text::TextWrapping, Align, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, TextFormat};
 
 use crate::theme::{self, Palette};
+use crate::widgets::{entries_ui, MenuEntry};
+
+mod columns;
+mod draw;
+mod input;
+
+pub use input::MenuTarget;
+pub use columns::visible_columns;
+use columns::{column_edges, resize};
+#[cfg(test)]
+use columns::{edges, width_of};
+pub use draw::simple_job;
+use draw::{header_ui, paint_rows};
+use input::{menu_ui, pointer, scrollbar, tooltip_at};
 
 const HEADER_H: f32 = 28.0;
 const HEADER_SIZE: f32 = 12.0;
@@ -118,6 +132,8 @@ pub struct TableState {
     pub open_menu: bool,
     /// Menu aberto pelo teclado: fica na linha do cursor, não no ponteiro.
     menu_at: Option<Pos2>,
+    /// Alvo do menu aberto (só existe enquanto o menu está aberto).
+    menu_target: Option<MenuTarget>,
 }
 
 impl TableState {
@@ -163,6 +179,31 @@ pub fn show<S: TableSource>(
     src: &S,
     widths: &mut HashMap<String, f32>,
     menu: impl FnOnce(&mut egui::Ui),
+) -> Vec<TableEvent> {
+    draw_table(ui, state, cfg, src, widths, |ui, _| menu(ui))
+}
+
+/// Como `show`, mas o menu é montado a partir do alvo (linhas afetadas). Devolve também a ação escolhida.
+pub fn show_with_menu<S: TableSource, A: Copy>(
+    ui: &mut egui::Ui,
+    state: &mut TableState,
+    cfg: &TableConfig<'_>,
+    src: &S,
+    widths: &mut HashMap<String, f32>,
+    menu: impl FnOnce(&MenuTarget) -> Vec<MenuEntry<A>>,
+) -> (Vec<TableEvent>, Option<A>) {
+    let mut chosen = None;
+    let events = draw_table(ui, state, cfg, src, widths, |ui, target| chosen = entries_ui(ui, &menu(target)));
+    (events, chosen)
+}
+
+fn draw_table<S: TableSource>(
+    ui: &mut egui::Ui,
+    state: &mut TableState,
+    cfg: &TableConfig<'_>,
+    src: &S,
+    widths: &mut HashMap<String, f32>,
+    menu: impl FnOnce(&mut egui::Ui, &MenuTarget),
 ) -> Vec<TableEvent> {
     let p = theme::palette(ui.ctx());
     let row_h = cfg.row_h;
@@ -211,288 +252,9 @@ pub fn show<S: TableSource>(
         resp.clone().on_hover_text(text);
     }
     if total > 0 {
-        menu_ui(ui, state, &resp, &grid, src, menu);
+        menu_ui(ui, state, &resp, &grid, src, hit, menu);
     }
     events
-}
-
-/// Dica da célula da linha `row` sob o ponteiro (a coluna é a que contém o x do ponteiro).
-fn tooltip_at<S: TableSource>(ui: &egui::Ui, grid: &Grid<'_>, src: &S, row: usize) -> Option<String> {
-    let x = ui.input(|i| i.pointer.interact_pos())?.x;
-    let k = grid.xs.windows(2).position(|w| (w[0]..w[1]).contains(&x))?;
-    src.tooltip(row, grid.cols[k].key)
-}
-
-fn menu_ui<S: TableSource>(
-    ui: &egui::Ui,
-    state: &mut TableState,
-    resp: &egui::Response,
-    grid: &Grid<'_>,
-    src: &S,
-    menu: impl FnOnce(&mut egui::Ui),
-) {
-    let id = egui::Popup::default_response_id(resp);
-    if std::mem::take(&mut state.open_menu) {
-        // `open_id` não guarda posição e o menu de contexto, ancorado no
-        // ponteiro, não apareceria: ancora na linha do cursor.
-        let i = src.cursor().unwrap_or(grid.first).clamp(grid.first, grid.last.saturating_sub(1));
-        let y = (grid.y(i) + grid.row_h).clamp(grid.rect.top(), grid.rect.bottom());
-        state.menu_at = Some(egui::pos2(grid.rect.left() + MENU_INDENT, y));
-        egui::Popup::open_id(ui.ctx(), id);
-    }
-    if resp.secondary_clicked() || !egui::Popup::is_id_open(ui.ctx(), id) {
-        state.menu_at = None;
-    }
-    match state.menu_at {
-        Some(at) => {
-            egui::Popup::context_menu(resp).at_position(at).show(menu);
-        }
-        None => {
-            resp.context_menu(menu);
-        }
-    }
-}
-
-/// Bordas x a partir das larguras (proporcionais, ocupam `width`).
-fn edges(ws: &[f32], left: f32, width: f32) -> Vec<f32> {
-    let sum: f32 = ws.iter().sum();
-    let mut x = left;
-    let mut out = vec![x];
-    for w in ws {
-        x += width * w / sum;
-        out.push(x);
-    }
-    out
-}
-
-fn column_edges(cfg: &TableConfig<'_>, widths: &HashMap<String, f32>, left: f32, width: f32) -> Vec<f32> {
-    let ws: Vec<f32> = cfg.cols.iter().map(|c| width_of(widths, cfg.id, c)).collect();
-    edges(&ws, left, width)
-}
-
-fn width_key(id: &str, col: &Column) -> String {
-    format!("{id}.{}", col.key)
-}
-
-/// Largura salva, se for válida (finita e não menor que o mínimo); senão, a padrão.
-/// Prefs editado à mão não pode produzir NaN nem divisão por zero.
-fn width_of(widths: &HashMap<String, f32>, id: &str, col: &Column) -> f32 {
-    widths
-        .get(&width_key(id, col))
-        .copied()
-        .filter(|w| w.is_finite() && *w >= MIN_COL)
-        .unwrap_or(col.default)
-}
-
-fn header_ui(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    rect: Rect,
-    cfg: &TableConfig<'_>,
-    xs: &[f32],
-    widths: &mut HashMap<String, f32>,
-    events: &mut Vec<TableEvent>,
-) {
-    let painter = ui.painter_at(rect);
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
-    let font = theme::semibold(HEADER_SIZE);
-    for (k, col) in cfg.cols.iter().enumerate() {
-        let cell = Rect::from_x_y_ranges(xs[k]..=xs[k + 1], rect.y_range());
-        let resp = ui.interact(cell, ui.make_persistent_id(("tabela-th", cfg.id, col.key)), Sense::click());
-        let desc = match cfg.sort {
-            Some((key, desc)) if key == col.key => Some(desc),
-            _ => None,
-        };
-        let color = if desc.is_some() || resp.hovered() { p.text2 } else { p.text3 };
-        let align_right = col.numeric;
-        let mut job = simple_job(col.title, font.clone(), color);
-        if let Some(desc) = desc {
-            let chevron = if desc { theme::icon::CHEVRON } else { theme::icon::CHEVRON_UP };
-            job.append(&format!("  {chevron}"), 0.0, TextFormat { font_id: theme::icon_font(CHEVRON_SIZE), color, valign: Align::Center, ..Default::default() });
-        }
-        cell_text(&painter, cell, job, align_right);
-        if resp.clicked() {
-            events.push(TableEvent::Sort(col.key));
-        }
-        // Alça para redimensionar entre esta coluna e a próxima.
-        if k + 1 < cfg.cols.len() {
-            let grip = Rect::from_center_size(egui::pos2(xs[k + 1], rect.center().y), egui::vec2(GRIP_W, rect.height()));
-            let g = ui.interact(grip, ui.make_persistent_id(("tabela-grip", cfg.id, col.key)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeColumn);
-            // Divisória só aparece ao passar o mouse na alça.
-            if g.hovered() || g.dragged() {
-                painter.vline(xs[k + 1], rect.y_range().shrink(7.0), Stroke::new(1.0, p.line));
-            }
-            if g.dragged() {
-                resize(cfg, k, g.drag_delta().x, xs, widths);
-            }
-        }
-    }
-}
-
-/// Passa `dx` pixels da coluna `k` para a `k + 1`, sem tirar a soma nem passar do mínimo.
-fn resize(cfg: &TableConfig<'_>, k: usize, dx: f32, xs: &[f32], widths: &mut HashMap<String, f32>) {
-    let ws: Vec<f32> = cfg.cols.iter().map(|c| width_of(widths, cfg.id, c)).collect();
-    let sum: f32 = ws.iter().sum();
-    let total_px = xs[xs.len() - 1] - xs[0];
-    let (a, b) = (ws[k], ws[k + 1]);
-    if total_px <= 0.0 {
-        return;
-    }
-    // `max().min()` e não `clamp`: com a + b < 2 * MIN_COL, `clamp` entraria em pânico.
-    let na = (a + dx / total_px * sum).max(MIN_COL).min(a + b - MIN_COL);
-    widths.insert(width_key(cfg.id, &cfg.cols[k]), na);
-    widths.insert(width_key(cfg.id, &cfg.cols[k + 1]), a + b - na);
-}
-
-fn pointer(ui: &egui::Ui, resp: &egui::Response, state: &mut TableState, hit: Option<usize>, events: &mut Vec<TableEvent>) {
-    let (pressed, released, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.modifiers));
-    if pressed && resp.hovered() {
-        resp.request_focus();
-        state.pressed = hit;
-        if let Some(row) = hit {
-            events.push(TableEvent::Pressed { row, ctrl: mods.ctrl, shift: mods.shift });
-        }
-    }
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        if let Some(row) = state.pressed.take() {
-            events.push(TableEvent::DragStarted(row));
-        }
-    }
-    if released {
-        if let (Some(row), Some(h)) = (state.pressed.take(), hit) {
-            if row == h {
-                events.push(TableEvent::Released { row, ctrl: mods.ctrl, shift: mods.shift });
-            }
-        }
-    }
-    if resp.double_clicked() {
-        if let Some(row) = hit {
-            events.push(TableEvent::Activated { row, ctrl: mods.ctrl });
-        }
-    }
-    if resp.secondary_clicked() {
-        resp.request_focus();
-        if let Some(row) = hit {
-            events.push(TableEvent::SecondaryClicked(row));
-        }
-    }
-}
-
-fn scrollbar(ui: &egui::Ui, p: &Palette, body: Rect, id: &str, total: usize, state: &mut TableState, max_top: f64) {
-    let track = Rect::from_min_max(egui::pos2(body.right() - SCROLLBAR_W, body.top()), body.max);
-    if max_top <= 0.0 {
-        return;
-    }
-    let thumb_h = (track.height() * state.page_rows as f32 / total as f32).max(MIN_THUMB).min(track.height());
-    let room = (track.height() - thumb_h).max(1.0);
-    let resp = ui.interact(track, ui.make_persistent_id(("tabela-rolagem", id)), Sense::click_and_drag());
-    if let Some(pos) = resp.interact_pointer_pos() {
-        if resp.drag_started() || resp.clicked() {
-            let thumb_y = track.top() + room * (state.top / max_top) as f32;
-            // Clique fora do polegar: pula para a posição; dentro: arrasta a partir dali.
-            if !(thumb_y..=thumb_y + thumb_h).contains(&pos.y) {
-                state.top = f64::from(((pos.y - track.top() - thumb_h / 2.0) / room).clamp(0.0, 1.0)) * max_top;
-            }
-            state.scroll_drag = Some((pos.y, state.top));
-        } else if let Some((y0, top0)) = state.scroll_drag {
-            state.top = top0 + f64::from((pos.y - y0) / room) * max_top;
-        }
-    }
-    if !resp.dragged() {
-        state.scroll_drag = None;
-    }
-    let thumb_y = track.top() + room * (state.top.clamp(0.0, max_top) / max_top) as f32;
-    let thumb = Rect::from_min_size(egui::pos2(track.left() + 2.0, thumb_y), egui::vec2(SCROLLBAR_W - 4.0, thumb_h));
-    let color = if resp.hovered() || resp.dragged() { p.text3 } else { p.surface3 };
-    ui.painter().rect_filled(thumb, THUMB_RADIUS, color);
-}
-
-fn paint_rows<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src: &S, focused: bool, hover: Option<Pos2>) {
-    // Calculado uma vez por quadro: `cursor()` pode ser uma busca linear sobre todas as linhas.
-    let cursor = if focused { src.cursor() } else { None };
-    for i in g.first..g.last {
-        let rect = Rect::from_min_size(egui::pos2(g.rect.left(), g.y(i)), egui::vec2(g.rect.width(), g.row_h));
-        let pill = rect.shrink2(egui::vec2(ROW_INSET, 1.0));
-        if i % 2 == 1 {
-            painter.rect_filled(pill, ROW_RADIUS, p.stripe);
-        }
-        if src.selected(i) {
-            // Com foco, tingida do destaque; sem foco, cinza (como no Finder).
-            painter.rect_filled(pill, ROW_RADIUS, if focused { p.sel } else { p.surface3 });
-        } else if hover.is_some_and(|h| rect.contains(h)) {
-            painter.rect_filled(pill, ROW_RADIUS, p.hover);
-        }
-        if cursor == Some(i) {
-            painter.rect_stroke(pill, ROW_RADIUS, Stroke::new(1.0, p.sel_line), egui::StrokeKind::Inside);
-        }
-        paint_cells(painter, p, g, src, rect, i);
-    }
-}
-
-fn paint_cells<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src: &S, rect: Rect, i: usize) {
-    for (k, col) in g.cols.iter().enumerate() {
-        let Some(cell) = src.cell(i, col.key, p) else { continue };
-        let span = Rect::from_x_y_ranges(g.xs[k]..=g.xs[k + 1], rect.y_range());
-        let text = match &cell.lead {
-            Some(lead) => {
-                draw_lead(painter, span, lead);
-                Rect::from_x_y_ranges(span.left() + lead_width(lead)..=span.right(), span.y_range())
-            }
-            None => span,
-        };
-        cell_text(painter, text, cell.job, cell.right);
-    }
-}
-
-fn lead_width(lead: &Lead) -> f32 {
-    match lead {
-        Lead::Tree { .. } => TREE_W,
-        Lead::Image(..) | Lead::Glyph(..) => LEAD_W,
-    }
-}
-
-fn draw_lead(painter: &Painter, span: Rect, lead: &Lead) {
-    let center = egui::pos2(span.left() + CELL_PAD + LEAD_SIZE / 2.0, span.center().y);
-    match lead {
-        Lead::Image(tex, tint) => draw_image(painter, center, *tex, *tint),
-        Lead::Glyph(glyph, color) => {
-            painter.text(center, Align2::CENTER_CENTER, glyph, theme::icon_font(LEAD_GLYPH), *color);
-        }
-        Lead::Tree { chevron, icon } => {
-            let y = span.center().y;
-            if let Some((glyph, color)) = chevron {
-                let at = egui::pos2(span.left() + TREE_CHEVRON_X, y);
-                painter.text(at, Align2::CENTER_CENTER, glyph, theme::icon_font(TREE_CHEVRON_SIZE), *color);
-            }
-            if let Some((tex, tint)) = icon {
-                draw_image(painter, egui::pos2(span.left() + TREE_ICON_X, y), *tex, *tint);
-            }
-        }
-    }
-}
-
-fn draw_image(painter: &Painter, center: Pos2, tex: egui::TextureId, tint: Color32) {
-    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-    painter.image(tex, Rect::from_center_size(center, egui::vec2(LEAD_SIZE, LEAD_SIZE)), uv, tint);
-}
-
-/// Texto simples de uma linha, sem quebra.
-pub fn simple_job(text: &str, font: FontId, color: Color32) -> LayoutJob {
-    LayoutJob::simple_singleline(text.to_owned(), font, color)
-}
-
-/// Texto em uma linha, cortado com "…" e centralizado na vertical.
-fn cell_text(painter: &Painter, cell: Rect, mut job: LayoutJob, right: bool) {
-    let inner = cell.shrink2(egui::vec2(CELL_PAD, 0.0));
-    if inner.width() <= 0.0 {
-        return;
-    }
-    job.wrap = TextWrapping { max_width: inner.width(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    job.halign = Align::LEFT;
-    let galley = painter.layout_job(job);
-    let x = if right { inner.right() - galley.size().x } else { inner.left() };
-    let y = inner.center().y - galley.size().y / 2.0;
-    painter.galley(egui::pos2(x, y), galley, Color32::PLACEHOLDER);
 }
 
 pub mod csv;

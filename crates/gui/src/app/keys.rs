@@ -82,7 +82,7 @@ impl App {
             self.toggle_content_mode();
         }
         if take(ctx, Modifiers::ALT, Key::P) {
-            self.toggle_preview();
+            self.toggle_preview(ctx);
         }
         for (k, (_, _, key)) in super::filters::OPTIONS.iter().enumerate() {
             if take(ctx, Modifiers::ALT, *key) {

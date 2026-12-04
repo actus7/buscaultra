@@ -6,6 +6,7 @@ pub(crate) mod commands;
 mod details;
 pub(crate) mod dialog;
 mod export;
+mod header;
 mod keys;
 mod menu;
 pub(crate) mod net_data;
@@ -14,9 +15,10 @@ mod rules_dialog;
 mod selection;
 pub(crate) mod state;
 
+use std::collections::HashMap;
 use std::process::Command;
 
-use buscaultra_sys::process::ProcessKey;
+use buscaultra_sys::process::{Process, ProcessFacts, ProcessKey};
 use buscaultra_sys::snapshot::Roster;
 use buscaultra_view::format;
 use buscaultra_view::process_model::Grouping;
@@ -25,10 +27,11 @@ use eframe::egui::{self, RichText};
 use super::layout::empty_view;
 use super::App;
 use crate::prefs::Tab;
-use crate::table::{self, TableConfig, TableEvent};
+use crate::table::{self, MenuTarget, TableConfig, TableEvent};
 use crate::theme;
+use crate::widgets::entries_ui;
 use columns::ProcRows;
-use menu::{MenuCtx, Pick};
+use menu::{MenuCtx, ProcAct};
 use rules::RuleForm;
 
 pub(super) use state::ProcessesState;
@@ -77,6 +80,7 @@ impl App {
                 return;
             }
         }
+        self.header(ui, &snap);
         self.toolbar(ui);
         ui.add_space(6.0);
         details::details(ui, &self.processes);
@@ -95,6 +99,16 @@ impl App {
             self.toast_error(text);
         }
         self.confirm_pending(&ctx);
+    }
+
+    /// Cartões de CPU, memória, disco e rede. Sem medição de rede, diz por quê.
+    fn header(&mut self, ui: &mut egui::Ui, snap: &buscaultra_sys::snapshot::Snapshot) {
+        let reason = self.net.unavailable();
+        header::show(ui, snap, &self.processes.io, reason.as_deref(), self.processes.totals.processes);
+        if let Some(reason) = reason {
+            let p = theme::palette(ui.ctx());
+            ui.label(RichText::new(format!("Rede por processo indisponível: {reason}")).color(p.text3).font(theme::data_font(11.5)));
+        }
     }
 
     /// Caixa de filtro, troca de agrupamento, menu ⋯ e totais.
@@ -124,10 +138,10 @@ impl App {
     fn more_menu(&mut self, ui: &mut egui::Ui) {
         let more = Self::tool_button(ui, theme::icon::MORE, "Mais ações de processos");
         let mut pick = None;
-        egui::Popup::menu(&more).width(240.0).show(|ui| pick = menu::more_items(ui));
-        if let Some(pick) = pick {
+        egui::Popup::menu(&more).width(240.0).show(|ui| pick = entries_ui(ui, &menu::more_menu()));
+        if let Some(act) = pick {
             egui::Popup::close_all(ui.ctx());
-            self.apply_pick(ui.ctx(), pick);
+            self.apply_act(ui.ctx(), act, &MenuCtx::default());
         }
     }
 
@@ -137,11 +151,12 @@ impl App {
         self.processes.set_grouping(grouping);
     }
 
-    /// Desenha a tabela e devolve os eventos (o menu de contexto é montado aqui).
+    /// Desenha a tabela e devolve os eventos. O menu de contexto é montado a partir da linha
+    /// clicada, e a ação escolhida é aplicada aqui com o mesmo contexto.
     fn table(&mut self, ui: &mut egui::Ui, row_h: f32) -> Vec<TableEvent> {
         let cols = columns::columns();
         let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: columns::sort_column(self.processes.sort), row_h };
-        let menu_ctx = self.menu_context();
+        let net_tip = self.net.unavailable().unwrap_or_else(|| net_data::NO_DATA_TIP.to_owned());
         let icons = &self.icons;
         let st = &mut self.processes;
         // ponytail: o ícone sai do caminho já conhecido (fatos consultados); sem fatos, sem ícone.
@@ -154,26 +169,18 @@ impl App {
             labels: &st.labels,
             icon: &icon,
             peak_memory: st.totals.peak_working_set,
+            net_tip: &net_tip,
         };
-        let mut pick: Option<Pick> = None;
-        let events = table::show(ui, &mut st.table, &cfg, &src, &mut self.prefs.widths, |ui| pick = menu::draw(ui, &menu_ctx));
-        if let Some(pick) = pick {
-            self.apply_pick(ui.ctx(), pick);
+        let mut used = MenuCtx::default();
+        let (order, procs, facts) = (&st.order, &st.procs, &st.facts);
+        let (events, pick) = table::show_with_menu(ui, &mut st.table, &cfg, &src, &mut self.prefs.widths, |target| {
+            used = menu_ctx(order, procs, facts, target);
+            menu::process_menu(&used)
+        });
+        if let Some(act) = pick {
+            self.apply_act(ui.ctx(), act, &used);
         }
         events
-    }
-
-    /// Estado da seleção para o menu (contagem, eficiência, pasta e nome do processo único).
-    fn menu_context(&self) -> MenuCtx {
-        let st = &self.processes;
-        let facts = st.single_key().and_then(|k| st.facts_of(k)).and_then(Option::as_ref);
-        let name = st.single_key().and_then(|k| st.procs.iter().find(|p| p.key == k)).map(|p| p.name.to_string());
-        MenuCtx {
-            count: st.selection.len(),
-            efficiency: facts.map(|f| f.efficiency_mode),
-            image: facts.and_then(|f| f.image_path.clone()),
-            name,
-        }
     }
 
     /// Traduz eventos da tabela em seleção e ordenação.
@@ -201,27 +208,41 @@ impl App {
         }
     }
 
-    /// Aplica a escolha do menu (da tabela ou do ⋯).
-    fn apply_pick(&mut self, ctx: &egui::Context, pick: Pick) {
-        match pick {
-            Pick::Verb(verb) => self.processes.request(ctx, verb, false),
-            Pick::Locate(folder) => {
-                self.search_in(&folder);
-                self.set_tab(Tab::Busca);
-            }
-            Pick::Reveal(path) => {
-                if let Err(e) = Command::new("explorer").arg(format!("/select,{path}")).spawn() {
-                    self.toast_error(format!("Não foi possível abrir o Explorer: {e}"));
+    /// Aplica a ação escolhida num menu. `m` é o contexto do menu que a mostrou.
+    fn apply_act(&mut self, ctx: &egui::Context, act: ProcAct, m: &MenuCtx) {
+        match act {
+            ProcAct::Verb(verb) => self.processes.request_for(ctx, verb, false, m.keys.clone()),
+            ProcAct::Locate => {
+                if let Some(folder) = m.image.as_deref().and_then(menu::parent_dir) {
+                    self.search_in(&folder);
+                    self.set_tab(Tab::Busca);
                 }
             }
-            Pick::SpaceOf(folder) => {
-                self.set_tab(Tab::Espaco);
-                self.space_open(folder, true);
+            ProcAct::Reveal => {
+                if let Some(path) = &m.image {
+                    if let Err(e) = Command::new("explorer").arg(format!("/select,{path}")).spawn() {
+                        self.toast_error(format!("Não foi possível abrir o Explorer: {e}"));
+                    }
+                }
             }
-            Pick::Rule(name) => self.open_rules(name),
-            Pick::RestartExplorer => commands::spawn_restart_explorer(ctx, &self.processes.reply_sender()),
-            Pick::NewTask => dialog::open_new_task(ctx),
-            Pick::Export => {
+            ProcAct::SpaceOf => {
+                if let Some(folder) = m.image.as_deref().and_then(menu::parent_dir) {
+                    self.set_tab(Tab::Espaco);
+                    self.space_open(folder, true);
+                }
+            }
+            ProcAct::Rule => self.open_rules(m.name.clone()),
+            ProcAct::RulesWindow => self.open_rules(None),
+            ProcAct::CopyPid => {
+                if let Some(pid) = m.pid {
+                    ctx.copy_text(pid.to_string());
+                }
+            }
+            ProcAct::CopyName => copy_opt(ctx, m.name.as_deref()),
+            ProcAct::CopyPath => copy_opt(ctx, m.image.as_deref()),
+            ProcAct::RestartExplorer => commands::spawn_restart_explorer(ctx, &self.processes.reply_sender()),
+            ProcAct::NewTask => dialog::open_new_task(ctx),
+            ProcAct::Export => {
                 let result = export::save_csv(ctx, &self.processes);
                 self.after_export(result);
             }
@@ -255,4 +276,25 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Copia o texto se houver (sem valor, a ação do menu já está desabilitada).
+fn copy_opt(ctx: &egui::Context, text: Option<&str>) {
+    if let Some(text) = text {
+        ctx.copy_text(text.to_owned());
+    }
+}
+
+/// Contexto do menu para as linhas alvo: processos, e dados do processo único quando há um só.
+fn menu_ctx(order: &[Option<ProcessKey>], procs: &[Process], facts: &HashMap<ProcessKey, Option<ProcessFacts>>, target: &MenuTarget) -> MenuCtx {
+    let keys: Vec<ProcessKey> = target.rows.iter().filter_map(|&row| order.get(row).copied().flatten()).collect();
+    let mut m = MenuCtx { count: keys.len(), keys: keys.clone(), ..MenuCtx::default() };
+    if let [key] = keys.as_slice() {
+        let known = facts.get(key).and_then(Option::as_ref);
+        m.pid = Some(key.pid);
+        m.name = procs.iter().find(|p| p.key == *key).map(|p| p.name.to_string());
+        m.efficiency = known.map(|f| f.efficiency_mode);
+        m.image = known.and_then(|f| f.image_path.clone());
+    }
+    m
 }

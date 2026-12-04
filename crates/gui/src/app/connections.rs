@@ -3,6 +3,8 @@
 
 mod actions;
 mod columns;
+mod header;
+mod menu;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,10 +22,11 @@ use eframe::egui::{self, Id, RichText};
 use super::App;
 use super::layout::empty_view;
 use crate::prefs::Tab;
-use crate::table::{self, csv, TableConfig, TableEvent, TableState};
+use crate::table::{self, csv, MenuTarget, TableConfig, TableEvent, TableState};
 use crate::theme;
-use actions::{Dialog, MenuCtx, Pick};
+use actions::Dialog;
 use columns::{ConnRows, Entry};
+use menu::{connection_menu, MenuCtx};
 
 const TABLE_ID: &str = "conexoes";
 const GLYPH: &str = "\u{E774}";
@@ -128,8 +131,16 @@ impl App {
             ui.label(RichText::new(format!("Amostra atual falhou, mostrando a anterior: {error}")).color(theme::palette(&ctx).danger));
         }
         let entries = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes));
+        self.net.touch();
+        let rates = self.net.rates();
+        let reason = self.net.unavailable();
+        let traffic = rates.as_deref().map(|r| header::traffic(r, &owners));
+        header::show(ui, &conns, traffic.as_ref(), reason.as_deref());
+        if let Some(reason) = &reason {
+            let p = theme::palette(&ctx);
+            ui.label(RichText::new(format!("Rede por processo indisponível: {reason}")).color(p.text3).font(theme::data_font(11.5)));
+        }
         let state = &mut *guard;
-        let menu = MenuCtx::new(state.selected.clone(), &owners);
         let shown = entries.iter().filter(|e| matches!(e, Entry::Conn(_))).count();
         let export = toolbar(ui, shown, &mut state.grouped);
         ui.add_space(6.0);
@@ -147,15 +158,11 @@ impl App {
             icons: &self.icons,
             selected: state.selected.as_ref(),
         };
-        let mut pick: Option<Pick> = None;
-        let events = table::show(
-            ui,
-            &mut state.table,
-            &cfg,
-            &src,
-            &mut self.prefs.widths,
-            |ui| pick = actions::menu(ui, &menu),
-        );
+        let mut used = MenuCtx::default();
+        let (events, pick) = table::show_with_menu(ui, &mut state.table, &cfg, &src, &mut self.prefs.widths, |target| {
+            used = menu_ctx(&entries, &conns, &owners, target);
+            connection_menu(&used)
+        });
         if export {
             let flat: Vec<Entry> = entries.iter().filter(|e| matches!(e, Entry::Conn(_))).cloned().collect();
             let flat_src = ConnRows { entries: &flat, ..src };
@@ -164,11 +171,21 @@ impl App {
         }
         drop(guard);
         apply_events(&shared, &conns, &entries, events);
-        if let Some(pick) = pick {
-            self.connection_pick(&ctx, &shared, pick);
+        if let Some(act) = pick {
+            self.connection_act(&ctx, &shared, act, &used);
         }
         self.connection_dialog(&ctx, &shared);
     }
+}
+
+/// Linha sob o menu: a conexão do alvo e o dono dela (se ainda estiver no roster).
+fn menu_ctx(entries: &[Entry], conns: &[Connection], owners: &HashMap<u32, Owner>, target: &MenuTarget) -> MenuCtx {
+    let conn = target.rows.first().and_then(|&row| match entries.get(row) {
+        Some(Entry::Conn(i)) => conns.get(*i).cloned(),
+        _ => None,
+    });
+    let owner = conn.as_ref().and_then(|c| owners.get(&c.pid).cloned());
+    MenuCtx { conn, owner }
 }
 
 /// Contagem de conexões na linha de cima da aba.

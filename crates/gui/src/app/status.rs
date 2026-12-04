@@ -5,6 +5,7 @@ use buscaultra_core::protocol::{ContentStatus, StatusResponse, VolumeState};
 use eframe::egui::{self, Align, Layout, RichText};
 
 use super::{settings, App, Empty};
+use crate::prefs::Tab;
 use crate::{theme};
 use buscaultra_view::format;
 
@@ -45,7 +46,36 @@ fn activity(s: &StatusResponse) -> Activity {
 }
 
 impl App {
+    /// Rodapé da aba atual: Busca e Espaço mostram o índice; as demais, o próprio estado.
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        match self.prefs.tab {
+            Tab::Busca | Tab::Espaco => self.index_status(ui),
+            tab => {
+                let text = footer_for(&self.tab_facts(tab));
+                if !text.is_empty() {
+                    ui.label(RichText::new(text).color(theme::palette(ui.ctx()).text2));
+                }
+            }
+        }
+    }
+
+    /// Fatos do rodapé de cada aba (só o que já está em memória, sem coleta nova).
+    fn tab_facts(&self, tab: Tab) -> FooterFacts {
+        match tab {
+            Tab::Processos => {
+                let t = &self.processes.totals;
+                FooterFacts {
+                    items: Some(format!("{} processos", format::count(t.processes))),
+                    extra: Some(format!("CPU {:.0}%", t.cpu_percent)),
+                    updated_secs: None,
+                }
+            }
+            _ => FooterFacts::default(),
+        }
+    }
+
+    /// Contagem, tempo e atividade do índice (rodapé da Busca e do Espaço).
+    fn index_status(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.count_text).color(p.text2));
@@ -176,5 +206,42 @@ mod tests {
         assert_eq!(content_percent(&content(62, 38)), 62);
         assert_eq!(content_percent(&content(1, 2)), 33);
         assert_eq!(content_percent(&content(0, 5)), 0);
+    }
+}
+
+/// Fatos da aba atual para o rodapé. Cada aba preenche os seus com uma função pura.
+#[derive(Default)]
+pub struct FooterFacts {
+    /// Ex.: "326 conexões".
+    pub items: Option<String>,
+    /// Ex.: "CPU 6%" ou "2 MB/s"; mostrado só quando há dado.
+    pub extra: Option<String>,
+    /// Segundos desde a última atualização do snapshot.
+    pub updated_secs: Option<u64>,
+}
+
+/// Texto do rodapé: "326 conexões · 2 MB/s · atualizado há 1 s". Partes sem dado somem.
+pub fn footer_for(facts: &FooterFacts) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    parts.extend(facts.items.clone());
+    parts.extend(facts.extra.clone());
+    if let Some(secs) = facts.updated_secs {
+        parts.push(format!("atualizado há {secs} s"));
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::*;
+
+    #[test]
+    fn footer_joins_available_parts_and_skips_missing_ones() {
+        let full = FooterFacts { items: Some("326 conexões".into()), extra: Some("2 MB/s".into()), updated_secs: Some(1) };
+        assert_eq!(footer_for(&full), "326 conexões · 2 MB/s · atualizado há 1 s");
+        let none = FooterFacts::default();
+        assert_eq!(footer_for(&none), "");
+        let only_time = FooterFacts { updated_secs: Some(3), ..Default::default() };
+        assert_eq!(footer_for(&only_time), "atualizado há 3 s");
     }
 }

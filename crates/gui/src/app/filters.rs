@@ -3,11 +3,15 @@
 
 use eframe::egui::{self, RichText};
 
+use super::layout::{width_class, WidthClass};
 use super::App;
 use super::scope;
 use crate::theme;
 use crate::prefs::Tab;
 use crate::widgets::{capsule, clear_button, pill, segmented, switch};
+
+/// Quantos tipos ficam como cápsulas; o resto vai para o "Mais".
+const PRIMARY_CHIPS: usize = 3;
 
 /// Filtros por tipo: (prefixo na consulta, rótulo).
 const CHIPS: [(&str, &str); 8] = [
@@ -20,6 +24,37 @@ const CHIPS: [(&str, &str); 8] = [
     ("zip:", "Compactados"),
     ("exe:", "Executáveis"),
 ];
+
+/// Rótulo da pílula "Mais": o tipo escolhido, se for um dos que estão no menu.
+fn more_label(chip: &str) -> &'static str {
+    CHIPS[PRIMARY_CHIPS..].iter().find(|(prefix, _)| *prefix == chip).map_or("Mais", |(_, label)| *label)
+}
+
+/// Pílula "Mais" com os tipos que não cabem como cápsula; devolve se o tipo mudou.
+fn more_chips_pill(ui: &mut egui::Ui, chip: &mut String) -> bool {
+    let active = CHIPS[PRIMARY_CHIPS..].iter().any(|(prefix, _)| *prefix == chip.as_str());
+    let resp = pill(ui, more_label(chip), active);
+    let mut picked = None;
+    egui::Popup::menu(&resp).width(190.0).show(|ui| {
+        for (prefix, label) in &CHIPS[PRIMARY_CHIPS..] {
+            if check_row(ui, *prefix == chip.as_str(), label) {
+                picked = Some((*prefix).to_string());
+            }
+        }
+    });
+    match picked {
+        Some(v) if v != *chip => {
+            egui::Popup::close_all(ui.ctx());
+            *chip = v;
+            true
+        }
+        Some(_) => {
+            egui::Popup::close_all(ui.ctx());
+            false
+        }
+        None => false,
+    }
+}
 
 /// (filtro, rótulo); o primeiro é "sem filtro" e dá nome à pílula.
 const DATES: [(&str, &str); 7] = [
@@ -98,9 +133,19 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
     ]),
 ];
 
+/// Linha de menu com marca de seleção à esquerda; devolve se foi clicada.
+fn check_row(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
+    let p = theme::palette(ui.ctx());
+    let check = RichText::new(if on { theme::icon::CHECK } else { " " }).font(theme::icon_font(11.0)).color(p.accent);
+    ui.horizontal(|ui| {
+        ui.add_sized([14.0, 22.0], egui::Label::new(check));
+        ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 22.0))).clicked()
+    })
+    .inner
+}
+
 /// Pílula com menu de opções; devolve se o valor mudou.
 fn menu_pill(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) -> bool {
-    let p = theme::palette(ui.ctx());
     let active = !value.is_empty();
     let label = options.iter().find(|(v, _)| v == value).map_or(options[0].1, |(_, l)| l);
     let resp = pill(ui, label, active);
@@ -108,14 +153,9 @@ fn menu_pill(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) ->
     egui::Popup::menu(&resp).width(190.0).show(|ui| {
         for (i, (v, l)) in options.iter().enumerate() {
             let text = if i == 0 { format!("Qualquer {}", l.to_lowercase()) } else { (*l).to_string() };
-            let on = v == value;
-            let check = RichText::new(if on { theme::icon::CHECK } else { " " }).font(theme::icon_font(11.0)).color(p.accent);
-            ui.horizontal(|ui| {
-                ui.add_sized([14.0, 22.0], egui::Label::new(check));
-                if ui.add(egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 22.0))).clicked() {
-                    picked = Some((*v).to_string());
-                }
-            });
+            if check_row(ui, v == value, &text) {
+                picked = Some((*v).to_string());
+            }
         }
     });
     if active && clear_button(ui, "Limpar filtro") {
@@ -229,27 +269,36 @@ impl App {
     }
 
     pub(super) fn filter_bar(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        // Quebra em linhas quando a janela é estreita, em vez de sobrepor.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            self.scope_button(ui);
-            ui.add_space(10.0);
-            for (prefix, label) in CHIPS {
-                let on = self.chip == prefix;
-                if capsule(ui, label, on).clicked() && !on {
-                    self.chip = prefix.to_string();
-                    changed = true;
-                }
-            }
-            ui.add_space(10.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            changed |= menu_pill(ui, &mut self.date_filter, &DATES);
-            changed |= menu_pill(ui, &mut self.size_filter, &SIZES);
-        });
+        // Janela estreita: uma linha que rola na horizontal (chips não quebram). Larga: quebra em linhas.
+        let changed = if width_class(ui.available_width()) == WidthClass::Compact {
+            egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| ui.horizontal(|ui| self.filter_row(ui)).inner).inner
+        } else {
+            ui.horizontal_wrapped(|ui| self.filter_row(ui)).inner
+        };
         if changed {
             self.search(false);
         }
+    }
+
+    /// Escopo, tipos, data e tamanho. Devolve se algum filtro mudou.
+    fn filter_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.spacing_mut().item_spacing.x = 2.0;
+        self.scope_button(ui);
+        ui.add_space(10.0);
+        for (prefix, label) in &CHIPS[..PRIMARY_CHIPS] {
+            let on = self.chip == *prefix;
+            if capsule(ui, label, on).clicked() && !on {
+                self.chip = (*prefix).to_string();
+                changed = true;
+            }
+        }
+        changed |= more_chips_pill(ui, &mut self.chip);
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        changed |= menu_pill(ui, &mut self.date_filter, &DATES);
+        changed |= menu_pill(ui, &mut self.size_filter, &SIZES);
+        changed
     }
 
     pub(super) fn help_button(&mut self, ui: &mut egui::Ui) {
@@ -319,6 +368,14 @@ pub(super) fn filter_query(scope: Option<&str>, bar: &[&str]) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::filter_query;
+
+    #[test]
+    fn more_label_names_the_chosen_extra_type_or_falls_back_to_mais() {
+        assert_eq!(super::more_label(""), "Mais");
+        assert_eq!(super::more_label("doc:"), "Mais");
+        assert_eq!(super::more_label("pic:"), "Imagens");
+        assert_eq!(super::more_label("exe:"), "Executáveis");
+    }
 
     #[test]
     fn filter_query_puts_scope_first_and_skips_empty() {

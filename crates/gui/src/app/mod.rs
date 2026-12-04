@@ -8,7 +8,7 @@ mod filelock;
 mod filters;
 mod history;
 mod keys;
-mod layout;
+pub(crate) mod layout;
 mod menu;
 mod performance;
 mod preview;
@@ -105,6 +105,8 @@ pub struct App {
     preview: preview::Preview,
     space: space::SpaceView,
     open_help: bool,
+    /// Janela estreita: painel de detalhes aberto em tela cheia (não é salvo em prefs).
+    compact_preview: bool,
     settings: Option<settings::Settings>,
     logo: egui::TextureHandle,
     /// Busca atual (respostas de buscas antigas são descartadas).
@@ -199,6 +201,7 @@ impl App {
             preview: preview::Preview::new(ctx),
             space: space::SpaceView::default(),
             open_help: false,
+            compact_preview: false,
             settings: None,
             logo: ctx.load_texture(
                 "logo",
@@ -404,7 +407,10 @@ impl eframe::App for App {
                 self.quitting = true;
             }
         }
-        self.filelock.show(ctx);
+        if let Some(name) = self.filelock.show(ctx) {
+            self.processes.focus_name = Some(name);
+            self.set_tab(Tab::Processos);
+        }
         self.sync_sampler(ctx);
         self.sync_sensors();
         self.system.apply_shell(ctx, &self.prefs);

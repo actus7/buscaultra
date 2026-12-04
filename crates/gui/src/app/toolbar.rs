@@ -5,12 +5,12 @@ use super::*;
 impl App {
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
         self.tab_bar(ui);
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S2);
         // Da direita para a esquerda: ferramentas, modo e, com o resto, a busca.
         let size = egui::vec2(ui.available_width(), SEARCH_BOX_H);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), |ui| {
             self.tools(ui);
-            ui.add_space(4.0);
+            ui.add_space(theme::space::S1);
             let tab = self.prefs.tab;
             if !has_search_box(tab) {
                 self.tab_filter_box(ui, tab);
@@ -19,7 +19,7 @@ impl App {
             if tab == Tab::Busca {
                 self.mode_switch(ui, SEARCH_BOX_H);
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::space::S1);
             ui.allocate_ui(egui::vec2(ui.available_width(), SEARCH_BOX_H), |ui| self.search_box(ui));
         });
     }
@@ -76,7 +76,7 @@ impl App {
         if resp.clicked() {
             self.updater.install();
         }
-        ui.add_space(6.0);
+        ui.add_space(theme::space::S2);
     }
 
     /// Em ordem inversa (o layout é da direita para a esquerda): ⋯ fica na ponta.
@@ -103,8 +103,18 @@ impl App {
             egui::Popup::close_all(ui.ctx());
             if settings { self.open_settings() } else { self.export() }
         }
-        if Self::tool_button(ui, theme::icon::PREVIEW, "Painel de detalhes (Alt+P)").clicked() {
-            self.toggle_preview();
+        // Rotulado quando há largura; na compacta, só o ícone com a dica.
+        let details = widgets::Action {
+            id: "detalhes",
+            label: "Detalhes",
+            icon: theme::icon::PREVIEW,
+            variant: widgets::Variant::Ghost,
+            enabled: true,
+            disabled_reason: None,
+            shortcut: Some("Alt+P"),
+        };
+        if widgets::action_bar(ui, &[details], &[]).is_some() {
+            self.toggle_preview(ui.ctx());
         }
         self.help_button(ui);
         let fav = Self::tool_button(ui, theme::icon::STAR, "Favoritos e recentes");
@@ -117,7 +127,13 @@ impl App {
         self.update_button(ui);
     }
 
-    pub(super) fn toggle_preview(&mut self) {
+    /// Alterna o painel de detalhes do modo que estiver visível: na faixa Compact é `compact_preview`
+    /// (só da sessão); nas demais, a preferência salva `prefs.show_preview`.
+    pub(super) fn toggle_preview(&mut self, ctx: &egui::Context) {
+        if super::layout::janela_compacta(ctx) {
+            self.compact_preview = !self.compact_preview;
+            return;
+        }
         self.prefs.show_preview = !self.prefs.show_preview;
         self.save_prefs();
     }

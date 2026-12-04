@@ -18,6 +18,9 @@ use crate::app::processes::state::Confirm;
 use crate::shell;
 use crate::table::{self, Cell, Column, TableConfig, TableEvent, TableSource, TableState};
 use crate::theme::{self, Palette};
+use menu::{holder_menu, LockAct};
+
+mod menu;
 
 const TABLE_ID: &str = "quem-usa";
 const ROW_H: f32 = 26.0;
@@ -68,6 +71,8 @@ pub struct FileLock {
     selected: Option<usize>,
     /// Processo aguardando confirmação antes de encerrar.
     pending_end: Option<Holder>,
+    /// Nome do processo pedido por "Mostrar processo", entregue a quem chama `show`.
+    jump: Option<String>,
     table: TableState,
     widths: HashMap<String, f32>,
     tx: Sender<Msg>,
@@ -85,6 +90,7 @@ impl Default for FileLock {
             needs_admin: false,
             selected: None,
             pending_end: None,
+            jump: None,
             table: TableState::default(),
             widths: HashMap::new(),
             tx,
@@ -166,11 +172,10 @@ impl FileLock {
     }
 
     /// Desenha o diálogo (se aberto) e recebe os resultados das threads.
-    pub fn show(&mut self, ctx: &egui::Context) {
+    /// Devolve o nome do processo quando o menu pediu "Mostrar processo" (quem chama abre a aba).
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<String> {
         self.drain(ctx);
-        let Some(path) = self.target.clone() else {
-            return;
-        };
+        let path = self.target.clone()?;
         let mut open = true;
         egui::Window::new("Quem está usando")
             .open(&mut open)
@@ -183,6 +188,7 @@ impl FileLock {
         if !open {
             self.target = None;
         }
+        self.jump.take()
     }
 
     /// Aplica o que as threads devolveram. Ação concluída refaz a varredura (a lista mudou).
@@ -260,7 +266,7 @@ impl FileLock {
         ui.add_space(4.0);
         self.status_line(ui, &p);
         ui.add_space(6.0);
-        self.table(ui);
+        self.table(ui, ctx);
         ui.add_space(8.0);
         self.actions(ui, ctx, &p);
         self.notice_line(ui, &p);
@@ -301,7 +307,8 @@ impl FileLock {
         }
     }
 
-    fn table(&mut self, ui: &mut egui::Ui) {
+    /// Tabela com menu de contexto. Devolve a ação escolhida no menu, com o processo da linha alvo.
+    fn table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let holders: &[Holder] = self.report.as_ref().map_or(&[], |r| r.holders.as_slice());
         let cfg = TableConfig {
             id: TABLE_ID,
@@ -313,15 +320,35 @@ impl FileLock {
             holders,
             selected: self.selected,
         };
+        let mut target_row = None;
         // Altura fixa: sem ela a tabela cresce até o fim da janela e empurra os botões para fora.
-        let events = ui
+        let (events, chosen) = ui
             .allocate_ui(egui::vec2(ui.available_width(), TABLE_H), |ui| {
-                table::show(ui, &mut self.table, &cfg, &src, &mut self.widths, |_ui| {})
+                table::show_with_menu(ui, &mut self.table, &cfg, &src, &mut self.widths, |t| {
+                    target_row = t.rows.first().copied();
+                    holder_menu(target_row.and_then(|i| holders.get(i)))
+                })
             })
             .inner;
         for event in events {
             if let TableEvent::Pressed { row, .. } = event {
                 self.selected = Some(row);
+            }
+        }
+        if let (Some(act), Some(holder)) = (chosen, target_row.and_then(|i| holders.get(i))) {
+            self.apply(ctx, act, holder.clone());
+        }
+    }
+
+    /// Executa a ação do menu sobre o processo escolhido.
+    fn apply(&mut self, ctx: &egui::Context, act: LockAct, holder: Holder) {
+        match act {
+            LockAct::Show => self.jump = Some(holder.name),
+            LockAct::End => self.pending_end = Some(holder),
+            LockAct::CopyPath => {
+                if let Some(path) = &holder.image_path {
+                    ctx.copy_text(path.display().to_string());
+                }
             }
         }
     }
@@ -365,7 +392,10 @@ impl FileLock {
         let Some(holder) = self.pending_end.take() else {
             return;
         };
-        let confirm = Confirm { verb: Verb::Terminate, keys: vec![holder.key()] };
+        let confirm = Confirm {
+            verb: Verb::Terminate,
+            keys: vec![holder.key()],
+        };
         match dialog::confirm(ctx, &confirm) {
             Some(true) => self.end_selected(ctx, holder),
             Some(false) => {}
@@ -389,7 +419,10 @@ impl FileLock {
         let Some(path) = self.target.as_ref() else {
             return;
         };
-        let args = format!("--takeover --who {}", quote_arg(&path.display().to_string()));
+        let args = format!(
+            "--takeover --who {}",
+            quote_arg(&path.display().to_string())
+        );
         match shell::relaunch_elevated(&args) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
@@ -416,7 +449,13 @@ mod tests {
     use buscaultra_sys::filelock::Detection;
 
     fn holder(name: &str) -> Holder {
-        Holder { pid: 42, birth: 1, name: name.into(), image_path: None, via: Detection::RestartManager }
+        Holder {
+            pid: 42,
+            birth: 1,
+            name: name.into(),
+            image_path: None,
+            via: Detection::RestartManager,
+        }
     }
 
     #[test]

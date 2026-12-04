@@ -3,13 +3,27 @@
 
 use eframe::egui::{self, Color32, FontId, RichText, Sense, Stroke};
 
-use crate::theme;
+use crate::theme::{self, radius, Tone};
+
+mod action_bar;
+mod dialog;
+mod menu;
+mod metrics;
+mod states;
+
+#[allow(unused_imports)] // API pública para as abas; some quando todas migrarem.
+pub use action_bar::{action_bar, fit_count, visible_count, Action, Variant};
+pub use dialog::{confirm_modal, info_modal, Ask};
+pub use menu::{context_menu, entries_ui, MenuEntry};
+#[allow(unused_imports)]
+pub use metrics::{metric_card, page_header, Metric};
+#[allow(unused_imports)]
+pub use states::{state_view, StateKind};
 
 const ANIM: f32 = 0.15;
 const SWITCH: egui::Vec2 = egui::vec2(34.0, 20.0);
 const KNOB_R: f32 = 8.0;
 const SEGMENT_PAD: f32 = 14.0;
-const PILL_RADIUS: u8 = 14;
 
 /// Interruptor liga/desliga; a resposta vem com `changed()` quando muda.
 pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -107,9 +121,18 @@ pub fn pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
         egui::Align::Center,
     );
     let (fill, stroke) = if active { (p.accent_soft, p.accent_line) } else { (p.surface, p.line) };
-    let resp = ui.add(egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(PILL_RADIUS));
-    focus_ring(ui, &resp, f32::from(PILL_RADIUS));
+    let resp = ui.add(egui::Button::new(job).fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(radius::PILL));
+    focus_ring(ui, &resp, radius::PILL);
     resp
+}
+
+/// Pílula de estado (texto tingido pelo tom), usada em status e rótulos.
+pub fn status_pill(ui: &mut egui::Ui, text: &str, tone: Tone) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let color = theme::tone_color(&p, tone);
+    let fill = color.gamma_multiply(0.14);
+    let label = RichText::new(text).color(color).font(theme::text_font(theme::TextRole::Label));
+    ui.add(egui::Button::new(label).fill(fill).stroke(Stroke::NONE).corner_radius(radius::PILL).sense(Sense::hover()))
 }
 
 /// "✕" pequeno ao lado de uma pílula ativa.
@@ -124,8 +147,8 @@ pub fn capsule(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     let p = theme::palette(ui.ctx());
     let text = RichText::new(label).color(if on { p.accent } else { p.text2 });
     let fill = if on { p.accent_soft } else { Color32::TRANSPARENT };
-    let resp = ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(PILL_RADIUS));
-    focus_ring(ui, &resp, f32::from(PILL_RADIUS));
+    let resp = ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(radius::PILL));
+    focus_ring(ui, &resp, radius::PILL);
     resp
 }
 

@@ -65,7 +65,15 @@ fn row(ui: &mut egui::Ui, entry: &Entry, active: bool, state: &PerfState) -> boo
             inner.right_bottom(),
         );
         let max = device::chart_max(entry.device, series);
-        charts::sparkline(&painter, spark, &charts::Trace { series, max, color: p.accent });
+        charts::sparkline(
+            &painter,
+            spark,
+            &charts::Trace {
+                series,
+                max,
+                color: p.accent,
+            },
+        );
     }
     response.clicked()
 }

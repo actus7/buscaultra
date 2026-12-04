@@ -29,11 +29,28 @@ const LOCAL_SESSION: &str = "BuscaUltra Network (app)";
 /// Texto do tooltip da coluna quando não há dado (ver `columns.rs`).
 pub const NO_DATA_TIP: &str = "Requer o serviço BuscaUltra em execução ou o app como administrador";
 
+/// Taxa de um processo, em bytes/s, por direção.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rate {
+    pub sent: u64,
+    pub received: u64,
+}
+
+impl Rate {
+    /// Envio somado ao recebimento (satura em vez de estourar).
+    pub fn total(self) -> u64 {
+        self.sent.saturating_add(self.received)
+    }
+}
+
+/// Taxas por PID, compartilhadas com a interface sem copiar a tabela a cada quadro.
+pub type Rates = Arc<HashMap<u32, Rate>>;
+
 /// Último resultado: taxas (bytes/s por PID) ou `None` antes da primeira medição /
 /// quando a medição falhou (`tip` diz por quê).
 #[derive(Default)]
 struct Latest {
-    rates: Option<HashMap<u32, u64>>,
+    rates: Option<Rates>,
     tip: Option<String>,
     generation: u64,
 }
@@ -78,10 +95,24 @@ impl NetFeed {
             .iter()
             .map(|p| {
                 let mut p = p.clone();
-                p.net_bytes_per_sec = latest.rates.as_ref().map(|m| m.get(&p.key.pid).copied().unwrap_or(0));
+                p.net_bytes_per_sec = latest.rates.as_ref().map(|m| m.get(&p.key.pid).map_or(0, |r| r.total()));
                 p
             })
             .collect()
+    }
+
+    /// Taxas da última medição por PID (`None` sem dado).
+    pub fn rates(&self) -> Option<Rates> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner).rates.clone()
+    }
+
+    /// Motivo de não haver taxas (texto para o usuário); `None` quando há dado.
+    pub fn unavailable(&self) -> Option<String> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if latest.rates.is_some() {
+            return None;
+        }
+        Some(latest.tip.clone().unwrap_or_else(|| "Medindo a rede…".to_owned()))
     }
 }
 
@@ -105,7 +136,7 @@ fn run(ctx: &egui::Context, latest: &Mutex<Latest>, last_touch: &Mutex<Option<In
     }
 }
 
-fn store(latest: &Mutex<Latest>, outcome: Result<HashMap<u32, u64>, String>) {
+fn store(latest: &Mutex<Latest>, outcome: Result<Rates, String>) {
     let mut guard = latest.lock().unwrap_or_else(PoisonError::into_inner);
     let (rates, tip) = match outcome {
         Ok(rates) => (Some(rates), None),
@@ -144,22 +175,23 @@ impl Source {
         }
     }
 
-    fn measure(&mut self) -> Result<HashMap<u32, u64>, String> {
+    fn measure(&mut self) -> Result<Rates, String> {
         match self {
             Self::Local(meter) => meter
                 .snapshot(Instant::now())
-                .map(|m| total_rates(m.rates.iter().map(|r| (r.pid, r.sent_per_sec, r.received_per_sec))))
+                .map(|m| rates_by_pid(m.rates.iter().map(|r| (r.pid, r.sent_per_sec, r.received_per_sec))))
                 .map_err(local_tip),
             Self::Service(svc) => service_rates(svc),
         }
     }
 }
 
-fn service_rates(svc: &mut Service) -> Result<HashMap<u32, u64>, String> {
+/// Taxas do serviço. O motivo de falha vai como texto para o aviso da aba (não só no tooltip).
+fn service_rates(svc: &mut Service) -> Result<Rates, String> {
     match svc.call(Request::NetworkSnapshot) {
-        Ok(Response::Network(snapshot)) => Ok(total_rates(
-            snapshot.processes.iter().map(|p| (p.pid, p.sent_per_sec, p.received_per_sec)),
-        )),
+        Ok(Response::Network(snapshot)) => {
+            Ok(rates_by_pid(snapshot.processes.iter().map(|p| (p.pid, p.sent_per_sec, p.received_per_sec))))
+        }
         Ok(Response::Failed { error }) if error.kind == ActionErrorKind::AccessDenied => Err(NO_DATA_TIP.into()),
         Ok(Response::Failed { error }) => Err(error.detail),
         Ok(_) => Err("resposta inesperada do serviço".into()),
@@ -169,13 +201,14 @@ fn service_rates(svc: &mut Service) -> Result<HashMap<u32, u64>, String> {
 }
 
 /// Soma envio e recebimento por PID.
-fn total_rates(items: impl Iterator<Item = (u32, u64, u64)>) -> HashMap<u32, u64> {
-    let mut map = HashMap::new();
+fn rates_by_pid(items: impl Iterator<Item = (u32, u64, u64)>) -> Rates {
+    let mut map: HashMap<u32, Rate> = HashMap::new();
     for (pid, sent, received) in items {
-        let total: &mut u64 = map.entry(pid).or_insert(0);
-        *total = total.saturating_add(sent).saturating_add(received);
+        let rate = map.entry(pid).or_default();
+        rate.sent = rate.sent.saturating_add(sent);
+        rate.received = rate.received.saturating_add(received);
     }
-    map
+    Arc::new(map)
 }
 
 fn local_tip(error: io::Error) -> String {
@@ -191,15 +224,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn total_rates_adds_both_directions_per_pid() {
-        let map = total_rates([(7, 100, 50), (7, 1, 1)].into_iter());
-        assert_eq!(map.get(&7), Some(&152), "soma envio e recebimento de todas as entradas do PID");
+    fn rates_keep_directions_and_sum_entries_per_pid() {
+        let map = rates_by_pid([(7, 100, 50), (7, 1, 1)].into_iter());
+        assert_eq!(map.get(&7), Some(&Rate { sent: 101, received: 51 }));
+        assert_eq!(map[&7].total(), 152, "o total de um PID soma envio e recebimento");
     }
 
     #[test]
-    fn total_rates_saturates_instead_of_overflowing() {
-        let map = total_rates(std::iter::once((1, u64::MAX, 5)));
-        assert_eq!(map.get(&1), Some(&u64::MAX));
+    fn rates_saturate_instead_of_overflowing() {
+        let map = rates_by_pid(std::iter::once((1, u64::MAX, 5)));
+        assert_eq!(map[&1].total(), u64::MAX);
     }
 
     #[test]

@@ -16,6 +16,63 @@ pub const SEMIBOLD: &str = "semibold";
 
 pub const UI_SIZE: f32 = 13.0;
 
+/// Espaçamento em grade de 4 px.
+pub mod space {
+    pub const S1: f32 = 4.0;
+    pub const S2: f32 = 8.0;
+    pub const S3: f32 = 12.0;
+    pub const S4: f32 = 16.0;
+}
+
+/// Raios de canto.
+pub mod radius {
+    pub const SM: f32 = 6.0;
+    pub const MD: f32 = 10.0;
+    pub const PILL: f32 = 999.0;
+}
+
+/// Altura dos controles.
+pub mod control {
+    pub const COMPACT: f32 = 28.0;
+    pub const STD: f32 = 32.0;
+}
+
+/// Papéis tipográficos: cada texto da interface usa um destes.
+#[derive(Clone, Copy)]
+pub enum TextRole {
+    Title,
+    Body,
+    Metric,
+    Label,
+}
+
+pub fn text_font(role: TextRole) -> FontId {
+    match role {
+        TextRole::Title => semibold(15.0),
+        TextRole::Body => FontId::proportional(13.0),
+        TextRole::Metric => semibold(20.0),
+        TextRole::Label => FontId::proportional(11.0),
+    }
+}
+
+/// Tom de estado, usado por pílulas e cartões de métrica.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Danger,
+}
+
+pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
+    match tone {
+        Tone::Neutral => p.text2,
+        Tone::Accent => p.accent,
+        Tone::Success => p.ok,
+        Tone::Danger => p.danger,
+    }
+}
+
 /// Glifos de Segoe Fluent Icons usados na interface.
 pub mod icon {
     pub const SEARCH: &str = "\u{E721}";
@@ -133,7 +190,7 @@ const LIGHT: Palette = Palette {
     line: rgb(0xe2e2e7),
     text: rgb(0x1d1d1f),
     text2: rgb(0x55555c),
-    text3: rgb(0x6e6e73),
+    text3: rgb(0x636369),
     hover: rgba(0, 0, 0, 0.04),
     stripe: rgba(0, 0, 0, 0.022),
     sel: DERIVED,
@@ -204,7 +261,7 @@ fn with_accent(mut p: Palette, dark: bool) -> Palette {
     p
 }
 
-fn palette_for(dark: bool) -> Palette {
+pub(crate) fn palette_for(dark: bool) -> Palette {
     with_accent(if dark { DARK } else { LIGHT }, dark)
 }
 
@@ -362,6 +419,16 @@ mod tests {
     fn danger_button_text_meets_wcag_aa_in_both_themes() {
         assert!(contrast(DARK.on_danger, DARK.danger) >= 4.5);
         assert!(contrast(LIGHT.on_danger, LIGHT.danger) >= 4.5);
+    }
+
+    #[test]
+    fn secondary_text_meets_wcag_aa_on_main_surfaces() {
+        for p in [DARK, LIGHT] {
+            for bg in [p.bg, p.bg2, p.surface] {
+                assert!(contrast(p.text2, bg) >= 4.5, "text2 sobre {bg:?}");
+                assert!(contrast(p.text3, bg) >= 4.5, "text3 sobre {bg:?}");
+            }
+        }
     }
 
     #[test]

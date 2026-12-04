@@ -1,8 +1,12 @@
 //! Aba Histórico: gráficos empilhados das últimas horas e dias e quem pesou no instante ou intervalo.
 //! A leitura roda em thread de fundo; a aba só desenha o que já chegou.
 
+mod actions;
 mod chart;
+mod header;
+mod menu;
 mod procs;
+mod summary;
 
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,7 +21,9 @@ use super::layout::empty_view;
 use super::App;
 use crate::table::TableState;
 use crate::theme::{self, Palette};
+use crate::widgets;
 use chart::Lane;
+use menu::lane_menu;
 
 /// Buckets por gráfico (aproximadamente um por pixel).
 const BUCKETS: usize = 480;
@@ -64,6 +70,8 @@ pub struct Loaded {
     range: Range,
     top: Arc<Vec<TopProcess>>,
     series: Vec<Vec<Option<Bucket>>>,
+    /// Processo com mais CPU média no intervalo inteiro (calculado na leitura de fundo).
+    busiest: Option<ProcUse>,
 }
 
 pub struct HistoryState {
@@ -83,6 +91,8 @@ pub struct HistoryState {
     procs_pending: Option<Receiver<Vec<ProcUse>>>,
     proc_row: Option<usize>,
     table: TableState,
+    /// Valor do ponto sob o ponteiro no último clique direito num gráfico.
+    menu_value: Option<String>,
 }
 
 impl HistoryState {
@@ -103,6 +113,7 @@ impl HistoryState {
             procs_pending: None,
             proc_row: None,
             table: TableState::default(),
+            menu_value: None,
         }
     }
 
@@ -119,7 +130,9 @@ impl HistoryState {
             return;
         }
         let span = self.span();
-        let due = self.requested.is_none_or(|(s, at)| s != span || at.elapsed() >= refresh_every(span));
+        let due = self
+            .requested
+            .is_none_or(|(s, at)| s != span || at.elapsed() >= refresh_every(span));
         if !due {
             return;
         }
@@ -181,13 +194,19 @@ impl HistoryState {
     fn selected_range(&self) -> Option<Range> {
         let (a, b) = self.selection?;
         let width = (self.span() / BUCKETS as i64).max(1);
-        Some(Range { from_unix: a.min(b), to_unix: a.max(b) + width })
+        Some(Range {
+            from_unix: a.min(b),
+            to_unix: a.max(b) + width,
+        })
     }
 
     /// Slots (buckets) do intervalo selecionado, para destacar nos gráficos.
     fn selected_slots(&self, range: Range) -> Option<(usize, usize)> {
         let selected = self.selected_range()?;
-        Some((hist::slot_of(range, selected.from_unix, BUCKETS), hist::slot_of(range, selected.to_unix - 1, BUCKETS)))
+        Some((
+            hist::slot_of(range, selected.from_unix, BUCKETS),
+            hist::slot_of(range, selected.to_unix - 1, BUCKETS),
+        ))
     }
 
     /// Converte um bucket do gráfico em instante e atualiza a seleção (clique ou arrasto).
@@ -210,7 +229,9 @@ impl Default for HistoryState {
 }
 
 fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Janela inicial: a de `--hist`, se houver, senão 24 h.
@@ -226,13 +247,20 @@ fn initial_window() -> (Option<usize>, u32) {
     };
     match hist::WINDOWS.iter().position(|(_, s)| *s == secs) {
         Some(i) => (Some(i), DEFAULT_CUSTOM_HOURS),
-        None => (None, (secs / hist::HOUR_SECS).clamp(1, i64::from(hist::MAX_CUSTOM_HOURS)) as u32),
+        None => (
+            None,
+            (secs / hist::HOUR_SECS).clamp(1, i64::from(hist::MAX_CUSTOM_HOURS)) as u32,
+        ),
     }
 }
 
 /// Período de releitura de uma janela de `span` segundos.
 fn refresh_every(span: i64) -> Duration {
-    if span <= 6 * hist::HOUR_SECS { REFRESH } else { REFRESH_LONG }
+    if span <= 6 * hist::HOUR_SECS {
+        REFRESH
+    } else {
+        REFRESH_LONG
+    }
 }
 
 /// Leitura do intervalo (uma passada no arquivo) em thread de fundo.
@@ -254,10 +282,23 @@ fn read_report(range: Range) -> Loaded {
         None => Err(std::io::Error::other("LOCALAPPDATA não definido")),
     };
     match result {
-        Ok(read) => Loaded { range, top: Arc::new(read.top), series: read.series },
+        Ok(read) => {
+            let busiest = hist::rank_top(&read.top, Sort::Cpu).into_iter().next();
+            Loaded {
+                range,
+                top: Arc::new(read.top),
+                series: read.series,
+                busiest,
+            }
+        }
         Err(error) => {
             eprintln!("buscaultra: histórico ilegível: {error}");
-            Loaded { range, top: Arc::new(Vec::new()), series: vec![vec![None; BUCKETS]; METRICS.len()] }
+            Loaded {
+                range,
+                top: Arc::new(Vec::new()),
+                series: vec![vec![None; BUCKETS]; METRICS.len()],
+                busiest: None,
+            }
         }
     }
 }
@@ -266,12 +307,33 @@ fn read_report(range: Range) -> Loaded {
 fn time_axis(ui: &mut egui::Ui, range: Range) {
     let p = theme::palette(ui.ctx());
     let [start, middle, end] = hist::axis_labels(range);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), AXIS_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), AXIS_H),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter_at(rect);
     let font = egui::FontId::proportional(AXIS_FONT);
-    painter.text(rect.left_center(), egui::Align2::LEFT_CENTER, start, font.clone(), p.text2);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, middle, font.clone(), p.text2);
-    painter.text(rect.right_center(), egui::Align2::RIGHT_CENTER, end, font, p.text2);
+    painter.text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        start,
+        font.clone(),
+        p.text2,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        middle,
+        font.clone(),
+        p.text2,
+    );
+    painter.text(
+        rect.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        end,
+        font,
+        p.text2,
+    );
 }
 
 fn spawn_top(ctx: &egui::Context, top: Arc<Vec<TopProcess>>, sort: Sort) -> Receiver<Vec<ProcUse>> {
@@ -287,7 +349,13 @@ fn spawn_top(ctx: &egui::Context, top: Arc<Vec<TopProcess>>, sort: Sort) -> Rece
 impl App {
     pub(super) fn history_view(&mut self, ui: &mut egui::Ui) {
         if !self.prefs.history_enabled {
-            empty_view(ui, GLYPH, "Histórico", "O histórico está desligado nas configurações.", None);
+            empty_view(
+                ui,
+                GLYPH,
+                "Histórico",
+                "O histórico está desligado nas configurações.",
+                None,
+            );
             return;
         }
         let ctx = ui.ctx().clone();
@@ -302,6 +370,7 @@ impl App {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 self.history_windows(ui);
+                self.history_summary(ui);
                 self.history_charts(ui);
                 self.history_selection(ui);
                 self.history_procs(ui);
@@ -318,13 +387,20 @@ impl App {
                     st.selection = None;
                 }
             }
-            if ui.selectable_label(st.window.is_none(), "Personalizado").clicked() {
+            if ui
+                .selectable_label(st.window.is_none(), "Personalizado")
+                .clicked()
+            {
                 st.window = None;
                 st.selection = None;
             }
             if st.window.is_none() {
                 let max = hist::MAX_CUSTOM_HOURS;
-                ui.add(egui::DragValue::new(&mut st.custom_hours).range(1..=max).suffix(" h"));
+                ui.add(
+                    egui::DragValue::new(&mut st.custom_hours)
+                        .range(1..=max)
+                        .suffix(" h"),
+                );
             }
         });
         ui.add_space(8.0);
@@ -343,22 +419,46 @@ impl App {
         let mut press = None;
         let mut drag = None;
         let mut hover = None;
+        let mut value = None;
+        let mut choice = None;
         time_axis(ui, loaded.range);
         for (i, series) in loaded.series.iter().enumerate() {
             let (title, color, format, fixed) = lane_style(&p, i);
             let max = fixed.unwrap_or_else(|| hist::scale_max(series, RATE_FLOOR));
-            let lane = Lane { title, series, max, color, format };
+            let lane = Lane {
+                title,
+                series,
+                max,
+                color,
+                format,
+            };
             let response = chart::show(ui, &lane, cursor, selected);
-            hover = hover.or(chart::pointer_slot(&response, BUCKETS).filter(|_| response.hover_pos().is_some()));
+            hover = hover
+                .or(chart::pointer_slot(&response, BUCKETS)
+                    .filter(|_| response.hover_pos().is_some()));
             if response.clicked() || response.drag_started() {
                 press = press.or(chart::pointer_slot(&response, BUCKETS));
             }
             if response.dragged() {
                 drag = drag.or(chart::pointer_slot(&response, BUCKETS));
             }
+            if response.secondary_clicked() {
+                value = chart::pointer_slot(&response, BUCKETS)
+                    .and_then(|slot| actions::point_text(&lane, slot));
+            }
+            choice = choice.or(widgets::context_menu(
+                &response,
+                &lane_menu(response.hover_pos().is_some()),
+            ));
             ui.add_space(6.0);
         }
         self.apply_pointer(hover, press, drag);
+        if value.is_some() {
+            self.history.menu_value = value;
+        }
+        if let Some(act) = choice {
+            self.lane_act(ui.ctx(), act);
+        }
     }
 
     fn apply_pointer(&mut self, hover: Option<usize>, press: Option<usize>, drag: Option<usize>) {
@@ -374,12 +474,14 @@ impl App {
     fn history_selection(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let Some(range) = self.history.selected_range() else {
-            ui.label(egui::RichText::new("Clique num ponto ou arraste para ver quem pesou.").color(p.text3));
+            ui.label(
+                egui::RichText::new("Clique num ponto ou arraste para ver quem pesou.")
+                    .color(p.text3),
+            );
             return;
         };
         ui.horizontal(|ui| {
-            let text = format!("{} até {}", hist::clock(range.from_unix), hist::clock(range.to_unix));
-            ui.label(egui::RichText::new(text).color(p.text2));
+            ui.label(egui::RichText::new(actions::period_label(range)).color(p.text2));
             if ui.button("Limpar seleção").clicked() {
                 self.history.selection = None;
             }

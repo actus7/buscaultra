@@ -11,9 +11,16 @@ use eframe::egui::{self, vec2, RichText, Sense};
 use super::cores;
 use super::device::{self, Device};
 use super::fmt;
+use super::menu::{self, PerfAct};
 use super::sensors;
 use super::state::PerfState;
-use crate::{charts, theme};
+use super::window;
+use crate::{charts, theme, widgets};
+
+/// Chave do canal de ação do gráfico (o gráfico é desenhado antes de quem aplica a ação).
+pub(super) fn action_slot() -> egui::Id {
+    egui::Id::NULL.with("desempenho-acao-grafico")
+}
 
 const CHART_H: f32 = 220.0;
 const CHART_RADIUS: f32 = 8.0;
@@ -35,8 +42,8 @@ pub fn show(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot) {
         });
 }
 
-/// Título, valor grande e linha de apoio.
-fn header(ui: &mut egui::Ui, title: &str, value: &str, subtitle: &str) {
+/// Título, valor grande, linha de apoio e, se houver, pico e média de 60 s.
+fn header(ui: &mut egui::Ui, title: &str, value: &str, subtitle: &str, window: Option<String>) {
     let p = theme::palette(ui.ctx());
     ui.label(
         RichText::new(title)
@@ -49,6 +56,9 @@ fn header(ui: &mut egui::Ui, title: &str, value: &str, subtitle: &str) {
             .color(p.text),
     );
     ui.label(RichText::new(subtitle).color(p.text3));
+    if let Some(window) = window {
+        ui.label(RichText::new(window).color(p.text3));
+    }
     ui.add_space(8.0);
 }
 
@@ -58,12 +68,25 @@ fn chart(ui: &mut egui::Ui, state: &PerfState, device: Device) {
         return;
     };
     let p = theme::palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHART_H), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), CHART_H), Sense::click());
+    if let Some(act) = widgets::context_menu(&resp, &menu::chart_menu()) {
+        // Ação escolhida no menu: guardada até `performance_view` aplicar, depois do desenho.
+        ui.ctx()
+            .data_mut(|d| d.insert_temp::<PerfAct>(action_slot(), act));
+    }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CHART_RADIUS, p.surface2);
     let max = device::chart_max(device, series);
-    let trace = charts::Trace { series, max, color: p.accent };
-    let axis = charts::Axis { grid: p.line, text: p.text3, top: &top_label(device, max) };
+    let trace = charts::Trace {
+        series,
+        max,
+        color: p.accent,
+    };
+    let axis = charts::Axis {
+        grid: p.line,
+        text: p.text3,
+        top: &top_label(device, max),
+    };
     charts::area_chart(&painter, rect.shrink(8.0), &trace, &axis);
     ui.add_space(12.0);
 }
@@ -98,6 +121,7 @@ fn cpu(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Hardwa
         "Processador",
         &fmt::percent(snap.cpu.total_percent),
         name,
+        window::summary(state.series(Device::Cpu), fmt::percent),
     );
     chart(ui, state, Device::Cpu);
     let kinds = hw.map_or(&[][..], |h| h.cpu.core_kinds.as_slice());
@@ -113,7 +137,11 @@ fn cpu(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Hardwa
 fn sensors_section(ui: &mut egui::Ui, state: &PerfState) {
     let p = theme::palette(ui.ctx());
     ui.add_space(12.0);
-    ui.label(RichText::new("Sensores").font(theme::semibold(15.0)).color(p.text2));
+    ui.label(
+        RichText::new("Sensores")
+            .font(theme::semibold(15.0))
+            .color(p.text2),
+    );
     facts(ui, "sensor_facts", &sensors::rows(state.sensors()));
 }
 
@@ -149,6 +177,7 @@ fn memory(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Har
         "Memória",
         &fmt::percent(snap.memory.load_percent as f32),
         &subtitle,
+        window::summary(state.series(Device::Memory), fmt::percent),
     );
     chart(ui, state, Device::Memory);
     let Some(mem) = hw.map(|h| &h.memory) else {
@@ -189,7 +218,7 @@ fn memory(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Har
 
 fn battery(ui: &mut egui::Ui, hw: Option<&Hardware>) {
     let Some(bat) = hw.and_then(|h| h.battery.as_ref()) else {
-        header(ui, "Bateria", "—", "Sem bateria neste equipamento");
+        header(ui, "Bateria", "—", "Sem bateria neste equipamento", None);
         return;
     };
     let status = if bat.charging {
@@ -199,7 +228,7 @@ fn battery(ui: &mut egui::Ui, hw: Option<&Hardware>) {
     } else {
         "Na bateria"
     };
-    header(ui, "Bateria", &format!("{}%", bat.percent), status);
+    header(ui, "Bateria", &format!("{}%", bat.percent), status, None);
     facts(
         ui,
         "battery_facts",

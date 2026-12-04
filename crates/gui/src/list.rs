@@ -149,6 +149,15 @@ impl TableSource for BuscaRows<'_> {
         self.results.cursor
     }
 
+    /// Nome e pasta truncados ganham o caminho completo como dica.
+    fn tooltip(&self, row: usize, key: &str) -> Option<String> {
+        let r = self.results.row(row)?;
+        match key {
+            "name" | "path" => Some(r.full_path()),
+            _ => None,
+        }
+    }
+
     fn cell(&self, i: usize, key: &str, p: &Palette) -> Option<Cell> {
         let row = self.results.row(i)?;
         let dim = row.attrs & ATTR_HIDDEN != 0;

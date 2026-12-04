@@ -77,7 +77,7 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(if buscaultra_sys::elevation::is_elevated() { "BuscaUltra (Administrador)" } else { "BuscaUltra" })
         .with_inner_size([1180.0, 740.0])
-        .with_min_inner_size([640.0, 400.0])
+        .with_min_inner_size([560.0, 380.0])
         .with_icon(icon.clone());
     if let Some([x, y, w, h]) = prefs.window {
         viewport = viewport.with_position([x, y]).with_inner_size([w, h]);

@@ -8,7 +8,6 @@ use buscaultra_view::process_model::columns_io::{disk_text, gpu_text, net_text};
 use buscaultra_view::process_model::{heat, Row, Sort, SortKey};
 use eframe::egui::{Color32, FontId, TextureId};
 
-use super::net_data;
 use super::selection::Selection;
 use crate::table::{simple_job, Cell, Column, Lead, TableSource};
 use crate::theme::{self, Palette};
@@ -141,6 +140,8 @@ pub struct ProcRows<'a> {
     pub icon: &'a dyn Fn(ProcessKey) -> Option<TextureId>,
     /// Maior conjunto de trabalho visível: escala do calor da coluna Memória.
     pub peak_memory: u64,
+    /// Motivo de a coluna Rede estar sem dado (vai ao tooltip das células `—`).
+    pub net_tip: &'a str,
 }
 
 impl ProcRows<'_> {
@@ -182,7 +183,7 @@ impl TableSource for ProcRows<'_> {
     fn tooltip(&self, row: usize, key: &str) -> Option<String> {
         let Row::Process { index, .. } = self.rows.get(row)? else { return None };
         let p = self.procs.get(*index)?;
-        (key == "net" && p.net_bytes_per_sec.is_none()).then(|| net_data::NO_DATA_TIP.to_owned())
+        (key == "net" && p.net_bytes_per_sec.is_none()).then(|| self.net_tip.to_owned())
     }
 
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {
@@ -293,7 +294,7 @@ mod tests {
         ];
         let labels = no_labels();
         let no_icon = |_: ProcessKey| -> Option<TextureId> { None };
-        let src = ProcRows { rows: &rows, procs: &procs, order: &order, selection: &sel, labels: &labels, icon: &no_icon, peak_memory: 0 };
+        let src = ProcRows { rows: &rows, procs: &procs, order: &order, selection: &sel, labels: &labels, icon: &no_icon, peak_memory: 0, net_tip: "" };
         assert!(!src.selected(0));
         assert!(!src.selected(1));
         assert!(src.selected(2));

@@ -2,12 +2,15 @@
 
 use eframe::egui::{self, RichText};
 
-use super::{menu, preview, App};
+use super::{menu, preview, App, Empty};
 use crate::list::{self, ListInput};
 use crate::prefs::Tab;
-use crate::theme;
+use crate::theme::{self, control, space};
+use crate::widgets::{state_view, StateKind};
 
 const EMPTY_ICON: f32 = 64.0;
+/// Largura do trilho que recolhe o painel de detalhes na janela estreita.
+const RAIL_W: f32 = 36.0;
 
 /// Ícone num círculo suave, título, texto e um botão opcional; devolve se foi clicado.
 pub(super) fn empty_view(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str, button: Option<&str>) -> bool {
@@ -72,9 +75,17 @@ impl App {
     }
 
     /// Aba Busca: painel de detalhes à direita e a lista (ou o aviso de lista vazia) no centro.
+    /// Janela estreita (Compact): o painel recolhe num trilho; aberto, ocupa a área da lista.
     fn results_body(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, ctx: &egui::Context) {
         let p = theme::palette(ctx);
-        if self.prefs.show_preview {
+        let compact = janela_compacta(ctx);
+        if compact && self.compact_preview {
+            self.compact_detail(ui, ctx);
+            return;
+        }
+        if compact {
+            self.preview_rail(ui, ctx);
+        } else if self.prefs.show_preview {
             self.update_preview(ctx);
             let panel = egui::Panel::right("previa")
                 .resizable(true)
@@ -88,7 +99,7 @@ impl App {
             .frame(egui::Frame::new().fill(p.surface))
             .show(ui, |ui| {
                 if self.results.total == 0 {
-                    self.empty_state(ui);
+                    self.empty_or_loading(ui);
                     return;
                 }
                 let single = self.single_row().cloned();
@@ -103,5 +114,88 @@ impl App {
                 }
                 self.handle_list_events(events, frame);
             });
+    }
+
+    /// Lista vazia: enquanto a busca roda, carregando; senão, o aviso de vazio ou de serviço.
+    fn empty_or_loading(&mut self, ui: &mut egui::Ui) {
+        if self.searching && matches!(self.empty, Empty::Normal) {
+            state_view(ui, StateKind::Loading, "Buscando…", "Os resultados aparecem aqui assim que chegarem.", None);
+        } else {
+            self.empty_state(ui);
+        }
+    }
+
+    /// Trilho estreito à direita (Compact) com o botão que reabre o painel de detalhes.
+    fn preview_rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
+        egui::Panel::right("previa_recolhida")
+            .resizable(false)
+            .default_size(RAIL_W)
+            .frame(egui::Frame::new().fill(p.bg2))
+            .show(ui, |ui| {
+                ui.add_space(space::S2);
+                let icon = RichText::new(theme::icon::PREVIEW).font(theme::icon_font(15.0)).color(p.text2);
+                let button = egui::Button::new(icon).frame(false).min_size(egui::vec2(RAIL_W - space::S2, control::STD));
+                if ui.add(button).on_hover_text("Mostrar detalhes").clicked() {
+                    self.compact_preview = true;
+                }
+            });
+    }
+
+    /// Painel de detalhes em tela cheia (Compact), com "Voltar à lista".
+    fn compact_detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
+        self.update_preview(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(14, 0)))
+            .show(ui, |ui| {
+                ui.add_space(space::S2);
+                let back = egui::Button::new(RichText::new(theme::icon::BACK).font(theme::icon_font(13.0)).color(p.text2)).frame(false);
+                if ui.add(back).on_hover_text("Voltar à lista").clicked() {
+                    self.compact_preview = false;
+                }
+                self.preview_panel(ui);
+            });
+    }
+}
+
+/// Classe de largura da janela: decide o que cabe (rótulos, colunas, painéis).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WidthClass {
+    Compact,
+    Regular,
+    Wide,
+}
+
+const COMPACT_MAX_W: f32 = 760.0;
+const REGULAR_MAX_W: f32 = 1040.0;
+
+/// Largura da janela na faixa Compact. Usada tanto pelo layout quanto pelo botão de detalhes,
+/// para que os dois escolham o mesmo estado (`compact_preview` ou `prefs.show_preview`).
+pub(super) fn janela_compacta(ctx: &egui::Context) -> bool {
+    width_class(ctx.content_rect().width()) == WidthClass::Compact
+}
+
+pub fn width_class(w: f32) -> WidthClass {
+    if w < COMPACT_MAX_W {
+        WidthClass::Compact
+    } else if w < REGULAR_MAX_W {
+        WidthClass::Regular
+    } else {
+        WidthClass::Wide
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_class_covers_the_three_bands() {
+        assert_eq!(width_class(560.0), WidthClass::Compact);
+        assert_eq!(width_class(759.9), WidthClass::Compact);
+        assert_eq!(width_class(760.0), WidthClass::Regular);
+        assert_eq!(width_class(1039.0), WidthClass::Regular);
+        assert_eq!(width_class(1040.0), WidthClass::Wide);
     }
 }

@@ -8,11 +8,19 @@ use buscaultra_core::search::Row;
 
 use crate::actions::{Action, TextKind};
 use crate::prefs::{SavedSearch, Tab};
-use crate::theme;
-
-use crate::widgets::menu_item as item;
+use crate::theme::{self, icon};
+use crate::widgets::{entries_ui, menu_item as item, MenuEntry};
 
 const CONTEXT_MENU_W: f32 = 260.0;
+
+// Ícones do menu de resultado (constantes de `theme::icon` ou Segoe Fluent).
+const ICON_OPEN: &str = "\u{E8E5}";
+const ICON_OPEN_WITH: &str = "\u{E8A7}";
+const ICON_ADMIN: &str = "\u{E83D}";
+const ICON_TERMINAL: &str = "\u{E756}";
+const ICON_CUT: &str = "\u{E8C6}";
+const ICON_RENAME: &str = "\u{E8AC}";
+const ICON_PROPERTIES: &str = "\u{E946}";
 
 /// O que o menu de contexto pediu (aplicado depois, fora do empréstimo da lista).
 pub(super) enum MenuChoice {
@@ -26,75 +34,123 @@ pub(super) enum MenuChoice {
     WhoUses(String),
 }
 
+/// Ação do menu de resultado. `Copy` para caber em `MenuEntry`; vira `MenuChoice` em `to_choice`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ResultAct {
+    Open,
+    OpenWith,
+    Admin,
+    Reveal,
+    Terminal,
+    Copy,
+    Cut,
+    CopyFull,
+    CopyName,
+    CopyFolder,
+    SearchIn,
+    SpaceOf,
+    ShowProcess,
+    WhoUses,
+    Rename,
+    Delete,
+    Properties,
+}
+
+fn entry(id: ResultAct, label: &'static str, icon: &'static str, shortcut: Option<&'static str>) -> MenuEntry<ResultAct> {
+    MenuEntry::Item { id, label, icon, shortcut, danger: false, enabled: true }
+}
+
+/// Abrir, abrir com, administrador, mostrar na pasta e terminal.
+fn open_entries(single: Option<&Row>) -> Vec<MenuEntry<ResultAct>> {
+    let mut v = vec![entry(ResultAct::Open, "Abrir", ICON_OPEN, Some("Enter"))];
+    if let Some(r) = single {
+        if !r.is_dir {
+            v.push(entry(ResultAct::OpenWith, "Abrir com…", ICON_OPEN_WITH, None));
+        }
+        if !r.is_dir && App::is_runnable(&r.name) {
+            v.push(entry(ResultAct::Admin, "Executar como administrador", ICON_ADMIN, None));
+        }
+    }
+    v.push(entry(ResultAct::Reveal, "Mostrar na pasta", icon::FOLDER_OPEN, Some("Ctrl+Enter")));
+    if single.is_some() {
+        v.push(entry(ResultAct::Terminal, "Abrir terminal aqui", ICON_TERMINAL, None));
+    }
+    v
+}
+
+fn copy_entries() -> Vec<MenuEntry<ResultAct>> {
+    vec![
+        entry(ResultAct::Copy, "Copiar", icon::COPY, Some("Ctrl+C")),
+        entry(ResultAct::Cut, "Recortar", ICON_CUT, Some("Ctrl+X")),
+        entry(ResultAct::CopyFull, "Copiar caminho completo", icon::COPY, Some("Ctrl+Shift+C")),
+        entry(ResultAct::CopyName, "Copiar nome", icon::COPY, None),
+        entry(ResultAct::CopyFolder, "Copiar caminho da pasta", icon::COPY, None),
+    ]
+}
+
+/// Itens que dependem de um único resultado: pasta, espaço, processo, "quem usa" e renomear.
+fn single_entries(r: &Row) -> Vec<MenuEntry<ResultAct>> {
+    let search_label = if r.is_dir { "Buscar dentro desta pasta" } else { "Buscar na mesma pasta" };
+    let mut v = vec![
+        entry(ResultAct::SearchIn, search_label, icon::SEARCH, None),
+        entry(ResultAct::SpaceOf, "Espaço da pasta", icon::DRIVE, None),
+    ];
+    if !r.is_dir && buscaultra_view::format::ext_of(&r.name) == "exe" {
+        v.push(entry(ResultAct::ShowProcess, "Mostrar processo", icon::BOLT, None));
+    }
+    v.push(entry(ResultAct::WhoUses, "Quem está usando", icon::LOCK, None));
+    v.push(entry(ResultAct::Rename, "Renomear", ICON_RENAME, Some("F2")));
+    v
+}
+
+/// Todas as ações do menu de resultado, na ordem visual (separadores entre grupos).
+/// `single` = o item, quando só um está selecionado; sem ele, as ações de item somem.
+pub(super) fn result_entries(single: Option<&Row>) -> Vec<MenuEntry<ResultAct>> {
+    let mut v = open_entries(single);
+    v.push(MenuEntry::Separator);
+    v.extend(copy_entries());
+    if let Some(r) = single {
+        v.push(MenuEntry::Separator);
+        v.extend(single_entries(r));
+    }
+    v.push(MenuEntry::Item { id: ResultAct::Delete, label: "Excluir", icon: icon::DELETE, shortcut: Some("Del"), danger: true, enabled: true });
+    if single.is_some() {
+        v.push(MenuEntry::Separator);
+        v.push(entry(ResultAct::Properties, "Propriedades", ICON_PROPERTIES, Some("Alt+Enter")));
+    }
+    v
+}
+
+/// Traduz a ação escolhida no menu para a escolha aplicada pela Busca.
+fn to_choice(act: ResultAct, single: Option<&Row>) -> Option<MenuChoice> {
+    let folder = single.map(|r| if r.is_dir { r.full_path() } else { r.path.clone() });
+    Some(match act {
+        ResultAct::Open => MenuChoice::Act(Action::Open { reveal: false }),
+        ResultAct::OpenWith => MenuChoice::Act(Action::OpenWith),
+        ResultAct::Admin => MenuChoice::Act(Action::Admin),
+        ResultAct::Reveal => MenuChoice::Act(Action::Open { reveal: true }),
+        ResultAct::Terminal => MenuChoice::Act(Action::Terminal),
+        ResultAct::Copy => MenuChoice::Act(Action::CopyFiles { cut: false }),
+        ResultAct::Cut => MenuChoice::Act(Action::CopyFiles { cut: true }),
+        ResultAct::CopyFull => MenuChoice::Act(Action::CopyText(TextKind::FullPath)),
+        ResultAct::CopyName => MenuChoice::Act(Action::CopyText(TextKind::Name)),
+        ResultAct::CopyFolder => MenuChoice::Act(Action::CopyText(TextKind::Folder)),
+        ResultAct::SearchIn => MenuChoice::SearchIn(folder?),
+        ResultAct::SpaceOf => MenuChoice::SpaceOf(folder?),
+        ResultAct::ShowProcess => MenuChoice::ShowProcess(single?.name.clone()),
+        ResultAct::WhoUses => MenuChoice::WhoUses(single?.full_path()),
+        ResultAct::Rename => MenuChoice::Act(Action::Rename(String::new())),
+        ResultAct::Delete => MenuChoice::Act(Action::Delete { permanent: false }),
+        ResultAct::Properties => MenuChoice::Act(Action::Properties),
+    })
+}
+
 /// Monta o menu de contexto. `single` = o item, quando só um está selecionado.
 pub(super) fn context_menu(ui: &mut egui::Ui, single: Option<&Row>) -> Option<MenuChoice> {
-    let p = theme::palette(ui.ctx());
-    let mut choice = None;
-    let mut pick = |c: MenuChoice| choice = Some(c);
     // Largura fixa: os itens ocupam a largura disponível e o menu cresceria.
     ui.set_width(CONTEXT_MENU_W);
-    if item(ui, "Abrir", "Enter") {
-        pick(MenuChoice::Act(Action::Open { reveal: false }));
-    }
-    if let Some(r) = single {
-        if !r.is_dir && item(ui, "Abrir com…", "") {
-            pick(MenuChoice::Act(Action::OpenWith));
-        }
-        if !r.is_dir && App::is_runnable(&r.name) && item(ui, "Executar como administrador", "") {
-            pick(MenuChoice::Act(Action::Admin));
-        }
-    }
-    if item(ui, "Mostrar na pasta", "Ctrl+Enter") {
-        pick(MenuChoice::Act(Action::Open { reveal: true }));
-    }
-    if single.is_some() && item(ui, "Abrir terminal aqui", "") {
-        pick(MenuChoice::Act(Action::Terminal));
-    }
-    ui.separator();
-    if item(ui, "Copiar", "Ctrl+C") {
-        pick(MenuChoice::Act(Action::CopyFiles { cut: false }));
-    }
-    if item(ui, "Recortar", "Ctrl+X") {
-        pick(MenuChoice::Act(Action::CopyFiles { cut: true }));
-    }
-    if item(ui, "Copiar caminho completo", "Ctrl+Shift+C") {
-        pick(MenuChoice::Act(Action::CopyText(TextKind::FullPath)));
-    }
-    if item(ui, "Copiar nome", "") {
-        pick(MenuChoice::Act(Action::CopyText(TextKind::Name)));
-    }
-    if item(ui, "Copiar caminho da pasta", "") {
-        pick(MenuChoice::Act(Action::CopyText(TextKind::Folder)));
-    }
-    ui.separator();
-    if let Some(r) = single {
-        let (label, folder) = if r.is_dir { ("Buscar dentro desta pasta", r.full_path()) } else { ("Buscar na mesma pasta", r.path.clone()) };
-        if item(ui, label, "") {
-            pick(MenuChoice::SearchIn(folder.clone()));
-        }
-        if item(ui, "Espaço da pasta", "") {
-            pick(MenuChoice::SpaceOf(folder));
-        }
-        if !r.is_dir && buscaultra_view::format::ext_of(&r.name) == "exe" && item(ui, "Mostrar processo", "") {
-            pick(MenuChoice::ShowProcess(r.name.clone()));
-        }
-        if item(ui, "Quem está usando", "") {
-            pick(MenuChoice::WhoUses(r.full_path()));
-        }
-        if item(ui, "Renomear", "F2") {
-            pick(MenuChoice::Act(Action::Rename(String::new())));
-        }
-    }
-    if item(ui, RichText::new("Excluir").color(p.danger), "Del") {
-        pick(MenuChoice::Act(Action::Delete { permanent: false }));
-    }
-    if single.is_some() {
-        ui.separator();
-        if item(ui, "Propriedades", "Alt+Enter") {
-            pick(MenuChoice::Act(Action::Properties));
-        }
-    }
-    choice
+    let act = entries_ui(ui, &result_entries(single))?;
+    to_choice(act, single)
 }
 
 /// O que o menu de favoritos pediu.
@@ -185,5 +241,49 @@ impl App {
                 self.save_prefs();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, path: &str, is_dir: bool) -> Row {
+        Row { name: name.into(), path: path.into(), size: 0, modified: 0, created: 0, attrs: 0, is_dir }
+    }
+
+    fn ids(entries: &[MenuEntry<ResultAct>]) -> Vec<ResultAct> {
+        entries.iter().filter_map(|e| match e {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn without_selection_only_open_copy_and_delete_are_offered() {
+        let got = ids(&result_entries(None));
+        assert!(got.contains(&ResultAct::Open) && got.contains(&ResultAct::Delete));
+        assert!(!got.contains(&ResultAct::Properties) && !got.contains(&ResultAct::Rename));
+    }
+
+    #[test]
+    fn single_exe_file_offers_process_admin_and_properties() {
+        let r = row("app.exe", r"C:\x", false);
+        let got = ids(&result_entries(Some(&r)));
+        for id in [ResultAct::ShowProcess, ResultAct::Admin, ResultAct::WhoUses, ResultAct::Properties] {
+            assert!(got.contains(&id), "falta {id:?}");
+        }
+    }
+
+    #[test]
+    fn folder_search_targets_the_folder_itself() {
+        let r = row("docs", r"C:\", true);
+        let choice = to_choice(ResultAct::SearchIn, Some(&r));
+        assert!(matches!(choice, Some(MenuChoice::SearchIn(ref f)) if f == &r.full_path()));
+    }
+
+    #[test]
+    fn item_actions_need_a_single_row() {
+        assert!(to_choice(ResultAct::SpaceOf, None).is_none());
     }
 }

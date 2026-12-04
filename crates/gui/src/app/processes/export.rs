@@ -37,6 +37,7 @@ pub(super) fn save_csv(ctx: &egui::Context, st: &ProcessesState) -> io::Result<O
         labels: &st.labels,
         icon: &no_icon,
         peak_memory: st.totals.peak_working_set,
+        net_tip: "",
     };
     csv::save_dialog(DEFAULT_FILE, &columns::columns(), &src, &theme::palette(ctx))
 }

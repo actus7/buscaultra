@@ -58,3 +58,15 @@ fn ensure_visible_scrolls_only_as_much_as_needed() {
     s.ensure_visible(5);
     assert_eq!(s.top, 3.0, "já visível: não rola");
 }
+
+#[test]
+fn right_click_on_unselected_row_targets_only_that_row() {
+    assert_eq!(input::rows_for_click(4, &[]), [4]);
+    assert_eq!(input::rows_for_click(4, &[1, 2]), [4], "fora da seleção: só a linha clicada");
+}
+
+#[test]
+fn right_click_on_selected_row_targets_the_whole_selection() {
+    assert_eq!(input::rows_for_click(2, &[1, 2, 7]), [1, 2, 7]);
+    assert_eq!(input::rows_for_click(7, &[7]), [7], "uma linha selecionada");
+}

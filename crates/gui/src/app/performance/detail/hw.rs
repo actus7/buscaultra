@@ -11,6 +11,7 @@ use eframe::egui::{self, RichText};
 use super::super::device::{net_label, Device};
 use super::super::fmt;
 use super::super::state::PerfState;
+use super::super::window;
 use super::{chart, facts, header};
 use crate::theme;
 
@@ -44,6 +45,7 @@ fn disk(ui: &mut egui::Ui, state: &PerfState, device: Device, index: usize, disk
         &format!("Disco {index}"),
         &fmt::percent(disk.active_percent),
         &disk.model,
+        window::summary(state.series(device), fmt::percent),
     );
     chart(ui, state, device);
     let status = if disk.spun_down {
@@ -92,7 +94,13 @@ fn disk_kind(kind: DiskKind) -> &'static str {
 
 fn net(ui: &mut egui::Ui, state: &PerfState, device: Device, net: &Net) {
     let total = net.sent_bytes_per_sec + net.received_bytes_per_sec;
-    header(ui, net_label(net.kind), &fmt::rate(total), &net.name);
+    header(
+        ui,
+        net_label(net.kind),
+        &fmt::rate(total),
+        &net.name,
+        window::summary(state.series(device), |v| fmt::rate(v as u64)),
+    );
     chart(ui, state, device);
     let status = if net.connected {
         "Conectado"
@@ -123,6 +131,7 @@ fn gpu(ui: &mut egui::Ui, state: &PerfState, device: Device, index: usize, gpu: 
         &format!("GPU {index}"),
         &fmt::percent(gpu.busy_percent),
         &gpu.name,
+        window::summary(state.series(device), fmt::percent),
     );
     chart(ui, state, device);
     let dedicated = format!(
@@ -178,6 +187,7 @@ fn npu(ui: &mut egui::Ui, index: usize, npu: &Npu) {
         &format!("NPU {index}"),
         &fmt::opt(npu.busy_percent, fmt::percent),
         &npu.name,
+        None,
     );
     let status = if npu.powered_on {
         "Ligada"

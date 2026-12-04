@@ -9,6 +9,7 @@ use buscaultra_view::series::Series;
 use buscaultra_core::privileged::SensorSnapshot;
 
 use super::device::{Device, Entry};
+use super::{fmt, window};
 
 /// 60 amostras a 1 Hz = 60 s de histórico.
 pub const HISTORY_LEN: usize = 60;
@@ -56,7 +57,12 @@ impl PerfState {
     pub fn mark_gap(&mut self) {
         self.cpu.push(GAP);
         self.memory.push(GAP);
-        for series in self.disks.iter_mut().chain(&mut self.nets).chain(&mut self.gpus) {
+        for series in self
+            .disks
+            .iter_mut()
+            .chain(&mut self.nets)
+            .chain(&mut self.gpus)
+        {
             series.push(GAP);
         }
     }
@@ -85,6 +91,15 @@ impl PerfState {
         );
         push_each(&mut self.gpus, hw.gpus.iter().map(|g| g.busy_percent));
         true
+    }
+
+    /// Pico e média de 60 s do dispositivo, em texto para copiar. `None` sem histórico.
+    pub fn summary_text(&self, device: Device) -> Option<String> {
+        let format: fn(f32) -> String = match device {
+            Device::Net(_) => |v| fmt::rate(v as u64),
+            _ => fmt::percent,
+        };
+        window::summary(self.series(device), format)
     }
 
     /// Histórico do dispositivo, quando ele tem um (bateria e NPU não têm gráfico).

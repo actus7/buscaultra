@@ -6,7 +6,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use buscaultra_sys::elevation::is_elevated;
-use buscaultra_sys::services::{Service, ServiceAction, ServicesCollector};
+use buscaultra_sys::services::{
+    Service, ServiceAction, ServiceState, ServicesCollector, StartType,
+};
 use buscaultra_view::action_text::action_error;
 use eframe::egui;
 
@@ -19,7 +21,11 @@ const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 pub enum Job {
     Sample,
     /// `done` é o aviso de sucesso, já com o nome de exibição.
-    Control { name: String, action: ServiceAction, done: String },
+    Control {
+        name: String,
+        action: ServiceAction,
+        done: String,
+    },
 }
 
 /// Amostra usada, filtro digitado e índices visíveis que ela produziu.
@@ -35,6 +41,37 @@ enum Event {
     /// Lista e, se a enumeração falhou no meio, o motivo (lista incompleta).
     Rows(Arc<[Service]>, Option<String>),
     Done(Notice),
+}
+
+/// Contagens do cabeçalho, calculadas uma vez por amostra (não por quadro).
+#[derive(Default, Clone, Copy)]
+pub struct Counts {
+    pub total: usize,
+    pub running: usize,
+    /// Automáticos (ou atrasados) que estão parados: candidatos a falha.
+    pub auto_stopped: usize,
+}
+
+impl Counts {
+    pub fn of(rows: &[Service]) -> Self {
+        let auto = |s: &Service| {
+            matches!(
+                s.start_type,
+                StartType::Automatic | StartType::AutomaticDelayed
+            )
+        };
+        Self {
+            total: rows.len(),
+            running: rows
+                .iter()
+                .filter(|s| s.state == ServiceState::Running)
+                .count(),
+            auto_stopped: rows
+                .iter()
+                .filter(|s| auto(s) && s.state == ServiceState::Stopped)
+                .count(),
+        }
+    }
 }
 
 pub struct Link {
@@ -55,6 +92,11 @@ pub struct Link {
     pub selected: Option<String>,
     /// Processo com privilégio de administrador (ações exigem).
     pub elevated: bool,
+    pub counts: Counts,
+    /// Serviço aguardando confirmação para parar: nome interno e nome de exibição.
+    pub confirm_stop: Option<(String, String)>,
+    /// Serviço cujas propriedades estão abertas.
+    pub props: Option<Service>,
 }
 
 static LINK: LazyLock<Mutex<Link>> = LazyLock::new(|| Mutex::new(Link::spawn()));
@@ -77,10 +119,18 @@ impl Link {
                         let sample = collector.sample();
                         Event::Rows(Arc::from(sample.services), sample.error.map(action_error))
                     }
-                    Job::Control { name, action, done } => Event::Done(match collector.control(&name, action) {
-                        Ok(()) => Notice { text: done, error: false },
-                        Err(error) => Notice { text: action_error(error), error: true },
-                    }),
+                    Job::Control { name, action, done } => {
+                        Event::Done(match collector.control(&name, action) {
+                            Ok(()) => Notice {
+                                text: done,
+                                error: false,
+                            },
+                            Err(error) => Notice {
+                                text: action_error(error),
+                                error: true,
+                            },
+                        })
+                    }
                 };
                 if event_tx.send(event).is_err() {
                     break;
@@ -100,6 +150,9 @@ impl Link {
             table: TableState::default(),
             selected: None,
             elevated: is_elevated(),
+            counts: Counts::default(),
+            confirm_stop: None,
+            props: None,
         }
     }
 
@@ -109,6 +162,7 @@ impl Link {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Rows(rows, failure) => {
+                    self.counts = Counts::of(&rows);
                     self.rows = rows;
                     self.failure = failure;
                     self.loaded = true;
@@ -122,6 +176,12 @@ impl Link {
             }
         }
         notices
+    }
+
+    /// Serviço selecionado, se ainda estiver na lista.
+    pub fn selected_service(&self) -> Option<&Service> {
+        let name = self.selected.as_deref()?;
+        self.rows.iter().find(|s| s.name == name)
     }
 
     /// Pede uma amostra se a anterior já tiver envelhecido e nenhuma estiver em curso.

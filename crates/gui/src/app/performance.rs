@@ -4,9 +4,11 @@ mod cores;
 mod detail;
 mod device;
 mod fmt;
+mod menu;
 mod sensors;
 mod sidebar;
 mod state;
+mod window;
 
 use buscaultra_sys::sampler::Cadence;
 use eframe::egui::{self, RichText};
@@ -15,6 +17,7 @@ use super::App;
 use crate::prefs::Tab;
 use crate::theme;
 use device::Device;
+use menu::PerfAct;
 pub(super) use sensors::SensorFeed;
 pub(super) use state::PerfState;
 
@@ -67,6 +70,33 @@ impl App {
         });
         if let Some(device) = clicked {
             self.desempenho.selected = device;
+        }
+        let slot = detail::action_slot();
+        let act = ui.ctx().data_mut(|d| {
+            let act = d.get_temp::<PerfAct>(slot);
+            d.remove::<PerfAct>(slot);
+            act
+        });
+        if let Some(act) = act {
+            self.perf_act(ui.ctx(), act);
+        }
+    }
+
+    /// Ação do menu do gráfico: copiar o resumo de 60 s, ir para processos ou abrir o Monitor.
+    fn perf_act(&mut self, ctx: &egui::Context, act: PerfAct) {
+        match act {
+            PerfAct::CopyValues => {
+                let selected = self.desempenho.selected;
+                if let Some(text) = self.desempenho.summary_text(selected) {
+                    ctx.copy_text(text);
+                }
+            }
+            PerfAct::ShowProcesses => self.set_tab(Tab::Processos),
+            PerfAct::OpenResourceMonitor => {
+                if let Err(e) = crate::shell::open("resmon.exe") {
+                    self.toast_error(format!("Não foi possível abrir o Monitor de Recursos: {e}"));
+                }
+            }
         }
     }
 }

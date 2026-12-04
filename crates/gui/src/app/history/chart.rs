@@ -33,14 +33,18 @@ pub fn show(
 ) -> egui::Response {
     let p = theme::palette(ui.ctx());
     ui.label(egui::RichText::new(header(lane, cursor)).color(p.text2));
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), LANE_H), Sense::click_and_drag());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), LANE_H), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, RADIUS, p.surface2);
     let count = lane.series.len();
     if let Some((lo, hi)) = selected.filter(|_| count > 0) {
         let left = x_of(rect, lo, count);
         let right = x_of(rect, hi, count);
-        let band = Rect::from_min_max(pos2(left, rect.top()), pos2(right.max(left + 1.0), rect.bottom()));
+        let band = Rect::from_min_max(
+            pos2(left, rect.top()),
+            pos2(right.max(left + 1.0), rect.bottom()),
+        );
         painter.rect_filled(band, 0.0, p.accent.gamma_multiply(SELECTION_ALPHA));
     }
     draw_curve(&painter, rect, lane);
@@ -53,8 +57,15 @@ pub fn show(
 
 /// Slot sob o ponteiro, se ele estiver sobre o gráfico (ou arrastando a partir dele).
 pub fn pointer_slot(response: &egui::Response, count: usize) -> Option<usize> {
-    let pos = response.interact_pointer_pos().or_else(|| response.hover_pos())?;
-    Some(slot_at(response.rect.left(), response.rect.width(), pos.x, count))
+    let pos = response
+        .interact_pointer_pos()
+        .or_else(|| response.hover_pos())?;
+    Some(slot_at(
+        response.rect.left(),
+        response.rect.width(),
+        pos.x,
+        count,
+    ))
 }
 
 /// Título, valor no cursor e máximo do bucket.
@@ -62,7 +73,12 @@ fn header(lane: &Lane<'_>, cursor: Option<usize>) -> String {
     match cursor {
         None => format!("{} · passe o ponteiro para ver", lane.title),
         Some(i) => match lane.series.get(i).copied().flatten() {
-            Some(b) => format!("{} · {} (máx. {})", lane.title, (lane.format)(b.avg), (lane.format)(b.max)),
+            Some(b) => format!(
+                "{} · {} (máx. {})",
+                lane.title,
+                (lane.format)(b.avg),
+                (lane.format)(b.max)
+            ),
             None => format!("{} · sem leitura neste momento", lane.title),
         },
     }
@@ -81,7 +97,12 @@ fn draw_curve(painter: &egui::Painter, rect: Rect, lane: &Lane<'_>) {
     for (i, bucket) in lane.series.iter().enumerate() {
         let point = bucket.map(|b| charts::point_at(i, count, b.avg, lane.max, rect));
         if let (Some(from), Some(to)) = (previous, point) {
-            let quad = vec![from, to, pos2(to.x, rect.bottom()), pos2(from.x, rect.bottom())];
+            let quad = vec![
+                from,
+                to,
+                pos2(to.x, rect.bottom()),
+                pos2(from.x, rect.bottom()),
+            ];
             painter.add(egui::Shape::convex_polygon(quad, fill, Stroke::NONE));
             painter.line_segment([from, to], stroke);
         }

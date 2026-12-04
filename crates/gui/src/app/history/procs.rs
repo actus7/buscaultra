@@ -2,15 +2,18 @@
 
 use buscaultra_sys::history::process_key;
 use buscaultra_sys::process::ProcessKey;
-use buscaultra_sys::snapshot::Roster;
+use buscaultra_sys::snapshot::{Roster, Snapshot};
 use buscaultra_view::format;
 use buscaultra_view::history::{ProcUse, Sort};
 use eframe::egui::{self, FontId};
 
+use super::menu::{proc_menu, HistAct};
 use crate::app::App;
-use crate::prefs::Tab;
-use crate::table::{self, simple_job, Cell, Column, TableConfig, TableEvent, TableSource};
-use crate::theme::Palette;
+use crate::table::{
+    self, simple_job, Cell, Column, MenuTarget, TableConfig, TableEvent, TableSource,
+};
+use crate::theme::{self, Palette};
+use crate::widgets::{action_bar, Action as BarAction, Variant};
 
 const TABLE_ID: &str = "historico";
 const TABLE_H: f32 = 260.0;
@@ -18,10 +21,30 @@ const ROW_H: f32 = 24.0;
 const TEXT_SIZE: f32 = 12.5;
 
 const COLUMNS: [Column; 4] = [
-    Column { key: "nome", title: "Processo", default: 40.0, numeric: false },
-    Column { key: "cpu", title: "CPU média", default: 18.0, numeric: true },
-    Column { key: "memoria", title: "Memória máx.", default: 20.0, numeric: true },
-    Column { key: "disco", title: "Disco médio", default: 22.0, numeric: true },
+    Column {
+        key: "nome",
+        title: "Processo",
+        default: 40.0,
+        numeric: false,
+    },
+    Column {
+        key: "cpu",
+        title: "CPU média",
+        default: 18.0,
+        numeric: true,
+    },
+    Column {
+        key: "memoria",
+        title: "Memória máx.",
+        default: 20.0,
+        numeric: true,
+    },
+    Column {
+        key: "disco",
+        title: "Disco médio",
+        default: 22.0,
+        numeric: true,
+    },
 ];
 
 /// Tabela de `ProcUse` já ordenados; a seleção é uma linha só.
@@ -57,8 +80,34 @@ impl TableSource for Rows<'_> {
             _ => return None,
         };
         let job = simple_job(&text, FontId::proportional(TEXT_SIZE), p.text);
-        Some(Cell { job, right, lead: None })
+        Some(Cell {
+            job,
+            right,
+            lead: None,
+        })
     }
+}
+
+/// Linha copiável: nome, CPU, memória e disco (separados por tab, para colar em planilha).
+pub(super) fn row_text(p: &ProcUse) -> String {
+    format!(
+        "{}	{}	{}	{}/s",
+        p.name,
+        format!("{:.1}%", p.cpu_percent).replace('.', ","),
+        format::size(p.memory_bytes),
+        format::size(p.disk_bytes_per_sec)
+    )
+}
+
+/// Chave atual do processo, se ele ainda está vivo no snapshot (mesmo nome de chave).
+pub(super) fn live_in(snap: Option<&Snapshot>, proc: &ProcUse) -> Option<ProcessKey> {
+    let Roster::Ready(procs) = &snap?.roster else {
+        return None;
+    };
+    procs
+        .iter()
+        .find(|p| process_key(p.key) == proc.key)
+        .map(|p| p.key)
 }
 
 /// Chave da coluna que ordena por `sort`.
@@ -84,7 +133,7 @@ impl App {
         if self.history.procs.is_empty() {
             return;
         }
-        let events = self.history_table(ui);
+        let (events, choice) = self.history_table(ui);
         for event in events {
             match event {
                 TableEvent::Sort(key) => {
@@ -92,49 +141,89 @@ impl App {
                         self.history.sort = sort;
                     }
                 }
-                TableEvent::Pressed { row, .. } => self.history.proc_row = Some(row),
+                TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
+                    self.history.proc_row = Some(row)
+                }
                 _ => {}
             }
+        }
+        if let Some(act) = choice {
+            self.proc_act(ui.ctx(), act);
         }
         self.history_proc_actions(ui);
     }
 
-    fn history_table(&mut self, ui: &mut egui::Ui) -> Vec<TableEvent> {
+    /// Tabela com menu de contexto por processo. Devolve os eventos e a ação escolhida no menu.
+    fn history_table(&mut self, ui: &mut egui::Ui) -> (Vec<TableEvent>, Option<HistAct>) {
         let sort = sort_key(self.history.sort);
-        let cfg = TableConfig { id: TABLE_ID, cols: &COLUMNS, sort: Some((sort, true)), row_h: ROW_H };
-        let src = Rows { rows: &self.history.procs, selected: self.history.proc_row };
-        let mut events = Vec::new();
+        let cfg = TableConfig {
+            id: TABLE_ID,
+            cols: &COLUMNS,
+            sort: Some((sort, true)),
+            row_h: ROW_H,
+        };
+        let src = Rows {
+            rows: &self.history.procs,
+            selected: self.history.proc_row,
+        };
+        let snap = self.sampler.latest();
+        let mut out = (Vec::new(), None);
         ui.allocate_ui(egui::vec2(ui.available_width(), TABLE_H), |ui| {
-            events = table::show(ui, &mut self.history.table, &cfg, &src, &mut self.prefs.widths, |_| {});
+            out = table::show_with_menu(
+                ui,
+                &mut self.history.table,
+                &cfg,
+                &src,
+                &mut self.prefs.widths,
+                |target: &MenuTarget| {
+                    let proc = target.rows.first().and_then(|&i| src.rows.get(i));
+                    let live = proc.is_some_and(|p| live_in(snap.as_deref(), p).is_some());
+                    proc_menu(live)
+                },
+            );
         });
-        events
+        out
+    }
+
+    /// Barra com as duas ações do processo selecionado; o mesmo que está no menu de contexto.
+    fn history_proc_actions(&mut self, ui: &mut egui::Ui) {
+        let selected = self
+            .history
+            .proc_row
+            .and_then(|i| self.history.procs.get(i))
+            .cloned();
+        let live = selected
+            .as_ref()
+            .is_some_and(|p| self.live_key(p).is_some());
+        let go = BarAction {
+            id: "ir",
+            label: "Ir para o processo",
+            icon: theme::icon::PREVIEW,
+            variant: Variant::Secondary,
+            enabled: live,
+            disabled_reason: Some("Selecione um processo que ainda esteja ativo"),
+            shortcut: None,
+        };
+        let search = BarAction {
+            id: "buscar",
+            label: "Localizar na Busca",
+            icon: theme::icon::SEARCH,
+            variant: Variant::Secondary,
+            enabled: selected.is_some(),
+            disabled_reason: Some("Selecione um processo na tabela"),
+            shortcut: None,
+        };
+        let clicked = ui.horizontal(|ui| action_bar(ui, &[go, search], &[])).inner;
+        let act = match clicked {
+            Some("ir") => HistAct::GoProcess,
+            Some("buscar") => HistAct::Search,
+            _ => return,
+        };
+        self.proc_act(ui.ctx(), act);
     }
 
     /// Processo selecionado vivo agora: a chave atual, se ele ainda existe com o mesmo nome.
-    fn live_key(&self, proc: &ProcUse) -> Option<ProcessKey> {
-        let snap = self.sampler.latest()?;
-        let Roster::Ready(procs) = &snap.roster else {
-            return None;
-        };
-        procs.iter().find(|p| process_key(p.key) == proc.key).map(|p| p.key)
-    }
-
-    fn history_proc_actions(&mut self, ui: &mut egui::Ui) {
-        let selected = self.history.proc_row.and_then(|i| self.history.procs.get(i)).cloned();
-        let live = selected.as_ref().and_then(|p| self.live_key(p));
-        ui.horizontal(|ui| {
-            if ui.add_enabled(live.is_some(), egui::Button::new("Ir para o processo")).clicked() {
-                if let Some(key) = live {
-                    self.processes.selection.only(key);
-                    self.set_tab(Tab::Processos);
-                }
-            }
-            if ui.add_enabled(selected.is_some(), egui::Button::new("Localizar na Busca")).clicked() {
-                if let Some(p) = &selected {
-                    self.query.clone_from(&p.name);
-                    self.set_tab(Tab::Busca);
-                }
-            }
-        });
+    pub(super) fn live_key(&self, proc: &ProcUse) -> Option<ProcessKey> {
+        live_in(self.sampler.latest().as_deref(), proc)
     }
 }

@@ -86,9 +86,18 @@ fn reading_rows(snapshot: &SensorSnapshot) -> Vec<(&'static str, String)> {
             "Temperatura do processador",
             fmt::opt(snapshot.cpu_temperature_c, celsius),
         ),
-        ("Núcleos (mín – máx)", cores_text(&snapshot.core_temperatures_c)),
-        ("Potência do processador", fmt::opt(snapshot.cpu_power_w, fmt::watts)),
-        ("Clock aproximado", fmt::opt(snapshot.cpu_clock_mhz, fmt::mhz)),
+        (
+            "Núcleos (mín – máx)",
+            cores_text(&snapshot.core_temperatures_c),
+        ),
+        (
+            "Potência do processador",
+            fmt::opt(snapshot.cpu_power_w, fmt::watts),
+        ),
+        (
+            "Clock aproximado",
+            fmt::opt(snapshot.cpu_clock_mhz, fmt::mhz),
+        ),
         ("Ventoinhas", fans_text(&snapshot.fan_rpm)),
     ]
 }
@@ -112,11 +121,10 @@ fn cores_text(temperatures: &[f32]) -> String {
     }
     let (low, high) = temperatures
         .iter()
-        .fold((f32::MAX, f32::MIN), |(low, high), t| (low.min(*t), high.max(*t)));
-    format!(
-        "{low:.0} – {high:.0} °C ({} núcleos)",
-        temperatures.len()
-    )
+        .fold((f32::MAX, f32::MIN), |(low, high), t| {
+            (low.min(*t), high.max(*t))
+        });
+    format!("{low:.0} – {high:.0} °C ({} núcleos)", temperatures.len())
 }
 
 fn fans_text(rpm: &[u32]) -> String {
@@ -180,7 +188,10 @@ mod tests {
         };
         let rows = rows(Some(&snapshot));
         assert_eq!(value(&rows, "Temperatura do processador"), "61 °C");
-        assert_eq!(value(&rows, "Núcleos (mín – máx)"), "50 – 59 °C (3 núcleos)");
+        assert_eq!(
+            value(&rows, "Núcleos (mín – máx)"),
+            "50 – 59 °C (3 núcleos)"
+        );
         assert_eq!(value(&rows, "Potência do processador"), "12,3 W");
         assert_eq!(value(&rows, "Clock aproximado"), "4,30 GHz");
         assert_eq!(value(&rows, "Ventoinhas"), "1200 RPM, 931 RPM");
