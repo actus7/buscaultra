@@ -15,6 +15,7 @@ mod rules_dialog;
 mod selection;
 pub(crate) mod state;
 
+use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::process::Command;
 
@@ -154,7 +155,7 @@ impl App {
     /// clicada, e a ação escolhida é aplicada aqui com o mesmo contexto.
     fn table(&mut self, ui: &mut egui::Ui, row_h: f32) -> Vec<TableEvent> {
         let cols = columns::columns(ui.available_width());
-        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: columns::sort_column(self.processes.sort), row_h };
+        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &columns::sort_column(self.processes.sort).map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d)), row_h };
         let net_tip = self.net.unavailable().unwrap_or_else(|| net_data::NO_DATA_TIP.to_owned());
         let icons = &self.icons;
         let st = &mut self.processes;

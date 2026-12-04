@@ -7,6 +7,7 @@ mod menu;
 mod rows;
 mod state;
 
+use buscaultra_view::sort::SortSpec;
 use std::path::Path;
 use std::process::Command;
 
@@ -139,7 +140,7 @@ impl App {
         let entries = st.entries.as_deref().unwrap_or_default();
         let order = rows::order(entries, &self.startup_filter);
         let cols = visible_cols(ui.available_width());
-        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: None, row_h };
+        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &SortSpec::default(), row_h };
         // Cópia da seleção para a fonte da tabela: a seleção real muda nos eventos abaixo.
         let selected_now = st.selected.clone();
         let src = StartupRows { entries, order: &order, selected: &selected_now };

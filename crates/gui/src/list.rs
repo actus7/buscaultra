@@ -3,6 +3,7 @@
 //! Traduz os eventos da tabela em ações sobre `Results` e `Prefs` (seleção,
 //! ordenação, páginas e abertura). O desenho e a rolagem ficam em `table`.
 
+use buscaultra_view::sort::SortSpec;
 use buscaultra_core::search::{Row, SortField};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, TextFormat};
 
@@ -69,7 +70,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut TableState, input: ListInput<'_>, men
     let ListInput { results, prefs, icon } = input;
     let cols = table::fit_columns(shown(prefs.show_created).iter().map(Col::column).collect(), ui.available_width());
     let sort = COLS.iter().find(|c| c.sort == prefs.sort).map(|c| (c.key, prefs.descending));
-    let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort, row_h: prefs.density.row_height() };
+    let sort = sort.map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d));
+    let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &sort, row_h: prefs.density.row_height() };
     let src = BuscaRows { results: &*results, match_path: prefs.options.match_path, icon, today: format::today() };
     let events = table::show(ui, state, &cfg, &src, &mut prefs.widths, menu);
 

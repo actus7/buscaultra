@@ -1,5 +1,6 @@
 //! "Quem pesou" no intervalo selecionado: tabela de processos e ações (ir para o processo, buscar).
 
+use buscaultra_view::sort::SortSpec;
 use buscaultra_sys::history::process_key;
 use buscaultra_sys::process::ProcessKey;
 use buscaultra_sys::snapshot::{Roster, Snapshot};
@@ -139,7 +140,7 @@ impl App {
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &COLUMNS,
-            sort: Some((sort, true)),
+            sort: &SortSpec::by(sort, true),
             row_h: ROW_H,
         };
         let src = Rows {

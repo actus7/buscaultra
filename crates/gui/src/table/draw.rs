@@ -16,17 +16,19 @@ pub(super) fn header_ui(
     let font = theme::semibold(HEADER_SIZE);
     for (k, col) in cfg.cols.iter().enumerate() {
         let cell = Rect::from_x_y_ranges(xs[k]..=xs[k + 1], rect.y_range());
-        let resp = ui.interact(cell, ui.make_persistent_id(("tabela-th", cfg.id, col.key)), Sense::click());
-        let desc = match cfg.sort {
-            Some((key, desc)) if key == col.key => Some(desc),
-            _ => None,
-        };
-        let color = if desc.is_some() || resp.hovered() { p.text2 } else { p.text3 };
+        let resp = ui.interact(cell, ui.make_persistent_id(("tabela-th", cfg.id, col.key)), Sense::click())
+            .on_hover_text("Clique para ordenar: crescente → decrescente → sem ordem. Várias colunas se combinam.");
+        let sorted = cfg.sort.get(col.key);
+        let color = if sorted.is_some() || resp.hovered() { p.text2 } else { p.text3 };
         let align_right = col.numeric;
         let mut job = simple_job(col.title, font.clone(), color);
-        if let Some(desc) = desc {
+        if let Some((rank, desc)) = sorted {
             let chevron = if desc { theme::icon::CHEVRON } else { theme::icon::CHEVRON_UP };
-            job.append(&format!("  {chevron}"), 0.0, TextFormat { font_id: theme::icon_font(CHEVRON_SIZE), color, valign: Align::Center, ..Default::default() });
+            job.append(&format!("  {chevron}"), 0.0, TextFormat { font_id: theme::icon_font(CHEVRON_SIZE), color: p.accent, valign: Align::Center, ..Default::default() });
+            // Com mais de uma coluna, o número diz a prioridade (1 manda, 2 desempata...).
+            if cfg.sort.keys().len() > 1 {
+                job.append(&(rank + 1).to_string(), 2.0, TextFormat { font_id: FontId::proportional(RANK_SIZE), color: p.accent, valign: Align::Center, ..Default::default() });
+            }
         }
         cell_text(&painter, cell, job, align_right);
         if resp.clicked() {

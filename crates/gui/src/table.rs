@@ -13,6 +13,8 @@ use std::ops::Range;
 
 use eframe::egui::{self, text::LayoutJob, text::TextWrapping, Align, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, TextFormat};
 
+use buscaultra_view::sort::SortSpec;
+
 use crate::theme::{self, Palette};
 use crate::widgets::{entries_ui, MenuEntry};
 
@@ -32,6 +34,8 @@ use input::{menu_ui, pointer, scrollbar, tooltip_at};
 const HEADER_H: f32 = 28.0;
 const HEADER_SIZE: f32 = 12.0;
 const CHEVRON_SIZE: f32 = 9.0;
+/// Número da prioridade ao lado da seta, quando há várias colunas ordenadas.
+const RANK_SIZE: f32 = 9.5;
 const SCROLLBAR_W: f32 = 10.0;
 const MIN_THUMB: f32 = 24.0;
 const THUMB_RADIUS: f32 = 3.0;
@@ -101,8 +105,8 @@ pub struct TableConfig<'a> {
     /// Identifica a tabela (prefixo das larguras em `widths`).
     pub id: &'a str,
     pub cols: &'a [Column],
-    /// Coluna ordenada e se é decrescente.
-    pub sort: Option<(&'a str, bool)>,
+    /// Colunas ordenadas, em ordem de prioridade (seta e número no cabeçalho).
+    pub sort: &'a SortSpec<&'static str>,
     pub row_h: f32,
 }
 

@@ -6,6 +6,7 @@ mod columns;
 mod header;
 mod menu;
 
+use buscaultra_view::sort::SortSpec;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -172,7 +173,7 @@ impl App {
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &cols,
-            sort: state.sort,
+            sort: &state.sort.map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d)),
             row_h: self.prefs.density.row_height(),
         };
         let src = ConnRows {

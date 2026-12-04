@@ -1,6 +1,7 @@
 //! Tabela da aba Serviços: linhas filtradas, seleção, menu por linha e exportação. Devolve a
 //! ação pedida; quem aplica é `services.rs`.
 
+use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ pub fn table(
     let cfg = TableConfig {
         id: TABLE_ID,
         cols: &cols,
-        sort: None,
+        sort: &SortSpec::default(),
         row_h,
     };
     let src = ServiceRows {

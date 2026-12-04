@@ -12,7 +12,7 @@ fn edges_split_width_proportionally_to_weights() {
 #[test]
 fn resize_moves_width_between_neighbours_and_keeps_minimum() {
     let cols = [col("a", 50.0), col("b", 50.0)];
-    let cfg = TableConfig { id: "t", cols: &cols, sort: None, row_h: 25.0 };
+    let cfg = TableConfig { id: "t", cols: &cols, sort: &buscaultra_view::sort::SortSpec::default(), row_h: 25.0 };
     let mut widths = HashMap::new();
     resize(&cfg, 0, 1000.0, &[0.0, 50.0, 100.0], &mut widths);
     assert_eq!(widths["t.a"], 95.0, "a para no mínimo de b");
@@ -32,7 +32,7 @@ fn invalid_saved_widths_fall_back_to_default() {
 #[test]
 fn resize_does_nothing_when_table_has_no_width() {
     let cols = [col("a", 50.0), col("b", 50.0)];
-    let cfg = TableConfig { id: "t", cols: &cols, sort: None, row_h: 25.0 };
+    let cfg = TableConfig { id: "t", cols: &cols, sort: &buscaultra_view::sort::SortSpec::default(), row_h: 25.0 };
     let mut widths = HashMap::new();
     resize(&cfg, 0, 10.0, &[0.0, 0.0, 0.0], &mut widths);
     assert!(widths.is_empty());
@@ -41,7 +41,7 @@ fn resize_does_nothing_when_table_has_no_width() {
 #[test]
 fn resize_keeps_pair_sum_for_small_drag() {
     let cols = [col("a", 50.0), col("b", 50.0)];
-    let cfg = TableConfig { id: "t", cols: &cols, sort: None, row_h: 25.0 };
+    let cfg = TableConfig { id: "t", cols: &cols, sort: &buscaultra_view::sort::SortSpec::default(), row_h: 25.0 };
     let mut widths = HashMap::new();
     resize(&cfg, 0, 10.0, &[0.0, 50.0, 100.0], &mut widths);
     assert_eq!(widths["t.a"], 60.0);

@@ -1,6 +1,7 @@
 //! Diálogo "Quem está usando": processos que seguram um arquivo ou pasta, com Encerrar e
 //! Reiniciar o Explorer. A varredura e as ações rodam em threads; o resultado volta pelo canal.
 
+use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -298,7 +299,7 @@ impl FileLock {
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &COLS,
-            sort: None,
+            sort: &SortSpec::default(),
             row_h: ROW_H,
         };
         let src = Rows {
