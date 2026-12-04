@@ -3,58 +3,24 @@
 use buscaultra_sys::services::{Service, ServiceState, StartType};
 use eframe::egui::FontId;
 
-use crate::table::{Cell, Column, Lead, TableSource, simple_job, visible_columns};
+use crate::table::{fit_columns, Cell, Column, Lead, TableSource, simple_job};
 use crate::theme::{self, Palette, Tone};
 
 const TEXT_SIZE: f32 = 12.5;
 
-/// Largura mínima e prioridade de cada coluna de `all_columns` (prioridade 0 some primeiro).
-const SPECS: [(f32, u8); 5] = [(200.0, 3), (110.0, 3), (180.0, 0), (56.0, 2), (180.0, 0)];
-
-fn all_columns() -> [Column; 5] {
-    [
-        Column {
-            key: "name",
-            title: "Nome",
-            default: 34.0,
-            numeric: false,
-        },
-        Column {
-            key: "state",
-            title: "Status",
-            default: 14.0,
-            numeric: false,
-        },
-        Column {
-            key: "start",
-            title: "Tipo de início",
-            default: 18.0,
-            numeric: false,
-        },
-        Column {
-            key: "pid",
-            title: "PID",
-            default: 8.0,
-            numeric: true,
-        },
-        Column {
-            key: "account",
-            title: "Conta",
-            default: 26.0,
-            numeric: false,
-        },
+fn all_columns() -> Vec<Column> {
+    vec![
+        Column { key: "name", title: "Nome", default: 34.0, numeric: false, min_w: 200.0, prio: u8::MAX },
+        Column { key: "state", title: "Status", default: 14.0, numeric: false, min_w: 110.0, prio: 3 },
+        Column { key: "start", title: "Tipo de início", default: 18.0, numeric: false, min_w: 180.0, prio: 0 },
+        Column { key: "pid", title: "PID", default: 8.0, numeric: true, min_w: 56.0, prio: 2 },
+        Column { key: "account", title: "Conta", default: 26.0, numeric: false, min_w: 180.0, prio: 0 },
     ]
 }
 
 /// Colunas que cabem na largura disponível, na ordem original. Tipo de início e Conta somem primeiro.
 pub fn columns(avail_w: f32) -> Vec<Column> {
-    let keep = visible_columns(&SPECS, avail_w);
-    all_columns()
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| keep.contains(i))
-        .map(|(_, col)| col)
-        .collect()
+    fit_columns(all_columns(), avail_w)
 }
 
 /// Serviço que deveria estar rodando (início automático) e está parado: possível falha.

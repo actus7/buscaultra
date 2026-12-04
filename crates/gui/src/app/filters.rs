@@ -26,17 +26,17 @@ const CHIPS: [(&str, &str); 8] = [
 ];
 
 /// Rótulo da pílula "Mais": o tipo escolhido, se for um dos que estão no menu.
-fn more_label(chip: &str) -> &'static str {
-    CHIPS[PRIMARY_CHIPS..].iter().find(|(prefix, _)| *prefix == chip).map_or("Mais", |(_, label)| *label)
+fn more_label(chip: &str, options: &[(&'static str, &'static str)]) -> &'static str {
+    options.iter().find(|(prefix, _)| *prefix == chip).map_or("Mais", |(_, label)| *label)
 }
 
-/// Pílula "Mais" com os tipos que não cabem como cápsula; devolve se o tipo mudou.
-fn more_chips_pill(ui: &mut egui::Ui, chip: &mut String) -> bool {
-    let active = CHIPS[PRIMARY_CHIPS..].iter().any(|(prefix, _)| *prefix == chip.as_str());
-    let resp = pill(ui, more_label(chip), active);
+/// Pílula "Mais" com os tipos listados em `options`; devolve se o tipo mudou.
+fn more_chips_pill(ui: &mut egui::Ui, chip: &mut String, options: &[(&'static str, &'static str)]) -> bool {
+    let active = options.iter().any(|(prefix, _)| *prefix == chip.as_str());
+    let resp = pill(ui, more_label(chip, options), active);
     let mut picked = None;
     egui::Popup::menu(&resp).width(190.0).show(|ui| {
-        for (prefix, label) in &CHIPS[PRIMARY_CHIPS..] {
+        for (prefix, label) in options {
             if check_row(ui, *prefix == chip.as_str(), label) {
                 picked = Some((*prefix).to_string());
             }
@@ -286,14 +286,17 @@ impl App {
         ui.spacing_mut().item_spacing.x = 2.0;
         self.scope_button(ui);
         ui.add_space(10.0);
-        for (prefix, label) in &CHIPS[..PRIMARY_CHIPS] {
+        // Largura Compact: nenhum tipo vira cápsula; todos ficam no menu, para a linha caber.
+        let compact = width_class(ui.available_width()) == WidthClass::Compact;
+        let (capsules, menu) = if compact { (&CHIPS[..0], &CHIPS[..]) } else { (&CHIPS[..PRIMARY_CHIPS], &CHIPS[PRIMARY_CHIPS..]) };
+        for (prefix, label) in capsules {
             let on = self.chip == *prefix;
             if capsule(ui, label, on).clicked() && !on {
                 self.chip = (*prefix).to_string();
                 changed = true;
             }
         }
-        changed |= more_chips_pill(ui, &mut self.chip);
+        changed |= more_chips_pill(ui, &mut self.chip, menu);
         ui.add_space(10.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         changed |= menu_pill(ui, &mut self.date_filter, &DATES);
@@ -371,10 +374,12 @@ mod tests {
 
     #[test]
     fn more_label_names_the_chosen_extra_type_or_falls_back_to_mais() {
-        assert_eq!(super::more_label(""), "Mais");
-        assert_eq!(super::more_label("doc:"), "Mais");
-        assert_eq!(super::more_label("pic:"), "Imagens");
-        assert_eq!(super::more_label("exe:"), "Executáveis");
+        let extra = &super::CHIPS[super::PRIMARY_CHIPS..];
+        assert_eq!(super::more_label("", extra), "Mais");
+        assert_eq!(super::more_label("doc:", extra), "Mais");
+        assert_eq!(super::more_label("pic:", extra), "Imagens");
+        assert_eq!(super::more_label("exe:", extra), "Executáveis");
+        assert_eq!(super::more_label("doc:", &super::CHIPS), "Documentos");
     }
 
     #[test]

@@ -46,10 +46,9 @@ impl App {
         let ctx = ui.ctx().clone();
         self.processes.set_grouping(Grouping::from_key(&self.prefs.proc_view).unwrap_or_default());
         self.processes.drain_facts();
+        // Sem gatilho próprio da rede: as linhas são reconstruídas uma vez por snapshot (`refresh`),
+        // e `net.apply` já usa a medição mais recente nesse momento.
         self.net.touch();
-        if self.net.take_changed() {
-            self.processes.invalidate();
-        }
         self.icons.request_keys(self.processes.take_fresh_paths().into_iter());
         if let Some(outcome) = dialog::new_task(&ctx) {
             match outcome {
@@ -154,7 +153,7 @@ impl App {
     /// Desenha a tabela e devolve os eventos. O menu de contexto é montado a partir da linha
     /// clicada, e a ação escolhida é aplicada aqui com o mesmo contexto.
     fn table(&mut self, ui: &mut egui::Ui, row_h: f32) -> Vec<TableEvent> {
-        let cols = columns::columns();
+        let cols = columns::columns(ui.available_width());
         let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: columns::sort_column(self.processes.sort), row_h };
         let net_tip = self.net.unavailable().unwrap_or_else(|| net_data::NO_DATA_TIP.to_owned());
         let icons = &self.icons;

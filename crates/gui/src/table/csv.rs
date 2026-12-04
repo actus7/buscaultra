@@ -72,8 +72,8 @@ mod tests {
 
     fn cols() -> Vec<Column> {
         vec![
-            Column { key: "name", title: "Nome", default: 1.0, numeric: false },
-            Column { key: "pid", title: "PID", default: 1.0, numeric: true },
+            Column { key: "name", title: "Nome", default: 1.0, numeric: false, min_w: 0.0, prio: 0 },
+            Column { key: "pid", title: "PID", default: 1.0, numeric: true, min_w: 0.0, prio: 0 },
         ]
     }
 

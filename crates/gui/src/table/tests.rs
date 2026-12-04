@@ -1,12 +1,12 @@
 use super::*;
 
 fn col(key: &'static str, default: f32) -> Column {
-    Column { key, title: key, default, numeric: false }
+    Column { key, title: key, default, numeric: false, min_w: 0.0, prio: 0 }
 }
 
 #[test]
 fn edges_split_width_proportionally_to_weights() {
-    assert_eq!(edges(&[1.0, 3.0], 10.0, 100.0), [10.0, 35.0, 110.0]);
+    assert_eq!(edges(&px_widths(&[1.0, 3.0], &[0.0, 0.0], 100.0), 10.0), [10.0, 35.0, 110.0]);
 }
 
 #[test]

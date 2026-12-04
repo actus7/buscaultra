@@ -29,9 +29,15 @@ struct Want {
     taskbar: bool,
 }
 
-/// Precisa da thread de amostragem coletando CPU, memória e hardware?
+/// Precisa da thread de amostragem coletando CPU e memória?
 pub fn needs_samples(prefs: &Prefs) -> bool {
-    prefs.tray_cpu || prefs.monitor_desktop || prefs.monitor_taskbar
+    prefs.tray_cpu || needs_hardware(prefs)
+}
+
+/// Precisa de hardware (GPU, rede, discos) na amostragem? Só os monitores de área e barra de tarefas usam;
+/// a bandeja usa só CPU.
+pub fn needs_hardware(prefs: &Prefs) -> bool {
+    prefs.monitor_desktop || prefs.monitor_taskbar
 }
 
 pub struct Shell {
@@ -47,6 +53,19 @@ pub struct Shell {
     pulse: Option<Pulse>,
     want: Want,
     colors: Colors,
+    /// Último texto da bandeja desenhado (valores arredondados): ícone e dica só mudam quando ele muda.
+    drawn_tray: Option<String>,
+    /// Último texto dos monitores desenhado (valores arredondados): as janelas só repintam quando ele muda.
+    drawn_frame: Option<String>,
+}
+
+/// Guarda `next` se for diferente do último desenhado. `true` quando há o que redesenhar.
+fn redraw_if_changed(drawn: &mut Option<String>, next: &str) -> bool {
+    if drawn.as_deref() == Some(next) {
+        return false;
+    }
+    *drawn = Some(next.to_string());
+    true
 }
 
 /// Acrescenta ao modelo a amostra mais recente, se ela for nova. Amostra repetida não entra de novo.
@@ -87,6 +106,8 @@ impl Shell {
                 pulse: None,
                 want: Want::default(),
                 colors: Colors::default(),
+                drawn_tray: None,
+                drawn_frame: None,
             })
         })
     }
@@ -107,7 +128,7 @@ impl Shell {
         self.colors = colors;
         self.set_pulse(needs_samples(prefs));
         if changed {
-            self.refresh();
+            self.refresh(true);
         }
     }
 
@@ -135,11 +156,17 @@ impl Shell {
     /// Pulso de 1 s: lê a última amostra (uma vez só, mesmo se a thread não avançou) e atualiza tudo.
     fn tick(&mut self) {
         absorb(&mut self.model, &mut self.last, self.sampler.latest());
-        self.refresh();
+        self.refresh(false);
     }
 
-    fn refresh(&mut self) {
+    /// Redesenha bandeja e monitores. Sem `force`, só quando o texto arredondado mudou.
+    fn refresh(&mut self, force: bool) {
         self.refresh_tray();
+        let frame = self.model.reading.as_ref().map(stats::compact_line).unwrap_or_default();
+        let changed = redraw_if_changed(&mut self.drawn_frame, &frame);
+        if !changed && !force {
+            return;
+        }
         let (model, colors) = (&self.model, self.colors);
         if let Some(desk) = self.desk.as_mut() {
             desk.sync(self.want.desk, model, colors);
@@ -152,15 +179,16 @@ impl Shell {
     fn refresh_tray(&mut self) {
         match (self.want.tray_cpu, self.model.reading) {
             (true, Some(reading)) => {
-                self.set_tray(
-                    tray::cpu_icon_rgba(reading.cpu),
-                    ICON_PX,
-                    &stats::tooltip(&reading),
-                );
+                let tooltip = stats::tooltip(&reading);
+                if !redraw_if_changed(&mut self.drawn_tray, &tooltip) {
+                    return;
+                }
+                self.set_tray(tray::cpu_icon_rgba(reading.cpu), ICON_PX, &tooltip);
                 self.tray_live = true;
             }
             (false, _) if self.tray_live => {
                 self.tray_live = false;
+                self.drawn_tray = None;
                 let (logo, px) = (self.logo.rgba.clone(), self.logo.width);
                 self.set_tray(logo, px, TOOLTIP_DEFAULT);
             }
@@ -203,6 +231,14 @@ mod tests {
             roster: Roster::NotCollected,
             hardware: None,
         })
+    }
+
+    #[test]
+    fn redraw_only_when_the_rounded_text_changes() {
+        let mut drawn = None;
+        assert!(redraw_if_changed(&mut drawn, "CPU 12%"));
+        assert!(!redraw_if_changed(&mut drawn, "CPU 12%"));
+        assert!(redraw_if_changed(&mut drawn, "CPU 13%"));
     }
 
     #[test]

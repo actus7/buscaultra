@@ -4,7 +4,7 @@
 use buscaultra_core::protocol::{ContentStatus, StatusResponse, VolumeState};
 use eframe::egui::{self, Align, Layout, RichText};
 
-use super::{settings, App, Empty};
+use super::{connections, settings, App, Empty};
 use crate::prefs::Tab;
 use crate::{theme};
 use buscaultra_view::format;
@@ -51,7 +51,7 @@ impl App {
         match self.prefs.tab {
             Tab::Busca | Tab::Espaco => self.index_status(ui),
             tab => {
-                let text = footer_for(&self.tab_facts(tab));
+                let text = footer_for(&self.tab_facts(tab, ui.ctx()));
                 if !text.is_empty() {
                     ui.label(RichText::new(text).color(theme::palette(ui.ctx()).text2));
                 }
@@ -60,7 +60,8 @@ impl App {
     }
 
     /// Fatos do rodapé de cada aba (só o que já está em memória, sem coleta nova).
-    fn tab_facts(&self, tab: Tab) -> FooterFacts {
+    /// Abas ainda sem fatos (Serviços, Inicialização, Histórico, Desempenho) ficam sem rodapé.
+    fn tab_facts(&self, tab: Tab, ctx: &egui::Context) -> FooterFacts {
         match tab {
             Tab::Processos => {
                 let t = &self.processes.totals;
@@ -70,6 +71,7 @@ impl App {
                     updated_secs: None,
                 }
             }
+            Tab::Conexoes => connections::footer_facts(ctx),
             _ => FooterFacts::default(),
         }
     }

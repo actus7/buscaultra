@@ -10,7 +10,7 @@ mod taskbar;
 mod tray;
 mod win;
 
-pub use monitors::{needs_samples, Shell};
+pub use monitors::{needs_hardware, needs_samples, Shell};
 
 use std::collections::HashMap;
 use std::ffi::c_void;

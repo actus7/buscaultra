@@ -32,24 +32,9 @@ const TEXT_SIZE: f32 = 13.0;
 const EXPLORER: &str = "explorer.exe";
 
 const COLS: [Column; 3] = [
-    Column {
-        key: "name",
-        title: "Processo",
-        default: 220.0,
-        numeric: false,
-    },
-    Column {
-        key: "pid",
-        title: "PID",
-        default: 80.0,
-        numeric: true,
-    },
-    Column {
-        key: "path",
-        title: "Caminho",
-        default: 360.0,
-        numeric: false,
-    },
+    Column { key: "name", title: "Processo", default: 220.0, numeric: false, min_w: 0.0, prio: 0 },
+    Column { key: "pid", title: "PID", default: 80.0, numeric: true, min_w: 0.0, prio: 0 },
+    Column { key: "path", title: "Caminho", default: 360.0, numeric: false, min_w: 0.0, prio: 0 },
 ];
 
 /// Resultado vindo de uma thread de trabalho.

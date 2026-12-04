@@ -21,10 +21,10 @@ mod draw;
 mod input;
 
 pub use input::MenuTarget;
-pub use columns::visible_columns;
+pub use columns::fit_columns;
 use columns::{column_edges, resize};
 #[cfg(test)]
-use columns::{edges, width_of};
+use columns::{edges, px_widths, width_of};
 pub use draw::simple_job;
 use draw::{header_ui, paint_rows};
 use input::{menu_ui, pointer, scrollbar, tooltip_at};
@@ -62,6 +62,10 @@ pub struct Column {
     pub default: f32,
     /// Texto alinhado à direita.
     pub numeric: bool,
+    /// Largura mínima em pixels: abaixo disso a coluna não é desenhada (ver `fit_columns`).
+    pub min_w: f32,
+    /// Prioridade ao caber: a de 0 é a primeira a sumir na janela estreita.
+    pub prio: u8,
 }
 
 /// Ícone à esquerda do texto de uma célula.

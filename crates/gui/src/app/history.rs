@@ -428,22 +428,22 @@ impl App {
             let lane = Lane {
                 title,
                 series,
+                range: loaded.range,
                 max,
                 color,
                 format,
             };
             let response = chart::show(ui, &lane, cursor, selected);
-            hover = hover
-                .or(chart::pointer_slot(&response, BUCKETS)
-                    .filter(|_| response.hover_pos().is_some()));
+            let slot = |r: &egui::Response| chart::pointer_slot(r, loaded.range, BUCKETS);
+            hover = hover.or(slot(&response).filter(|_| response.hover_pos().is_some()));
             if response.clicked() || response.drag_started() {
-                press = press.or(chart::pointer_slot(&response, BUCKETS));
+                press = press.or(slot(&response));
             }
             if response.dragged() {
-                drag = drag.or(chart::pointer_slot(&response, BUCKETS));
+                drag = drag.or(slot(&response));
             }
             if response.secondary_clicked() {
-                value = chart::pointer_slot(&response, BUCKETS)
+                value = slot(&response)
                     .and_then(|slot| actions::point_text(&lane, slot));
             }
             choice = choice.or(widgets::context_menu(

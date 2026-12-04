@@ -26,7 +26,8 @@ const DEVICE_ARG: &str = "--perf";
 
 impl App {
     /// Coleta só com a aba visível. Fora dela, a thread fica pausada, a não ser que haja regras de
-    /// processo (roster lento) ou bandeja/monitores ligados (CPU e hardware a cada segundo, sem avisar a interface).
+    /// processo (roster lento) ou bandeja/monitores ligados (CPU a cada segundo, hardware só com monitor de área
+    /// ou barra de tarefas, sem avisar a interface).
     /// Chamada a cada quadro (o envio só acontece quando a cadência ou as regras mudam).
     /// Consulta os sensores só com a aba Desempenho visível e entrega a última leitura.
     pub(super) fn sync_sensors(&mut self) {
@@ -44,10 +45,11 @@ impl App {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let rules = self.processes.has_rules();
         let monitors = crate::shell::needs_samples(&self.prefs);
+        let hardware = crate::shell::needs_hardware(&self.prefs);
         let cadence = match (self.visible && !minimized, self.prefs.tab) {
             (true, Tab::Desempenho) => Cadence::Performance { roster: rules },
-            (true, Tab::Processos) => Cadence::Processes { hardware: monitors },
-            _ if monitors => Cadence::Monitors { roster: rules },
+            (true, Tab::Processos) => Cadence::Processes { hardware },
+            _ if monitors => Cadence::Monitors { roster: rules, hardware },
             _ if rules => Cadence::Rules,
             _ => Cadence::Paused,
         };

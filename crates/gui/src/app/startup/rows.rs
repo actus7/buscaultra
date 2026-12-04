@@ -5,49 +5,24 @@ use std::path::Path;
 use buscaultra_sys::startup::{StartupEntry, StartupSource};
 use eframe::egui::FontId;
 
-use crate::table::{Cell, Column, TableSource, simple_job, visible_columns};
+use crate::table::{fit_columns, Cell, Column, TableSource, simple_job};
 use crate::theme::Palette;
 
 const TEXT_SIZE: f32 = 13.0;
 
-pub(super) const COLS: [Column; 4] = [
-    Column {
-        key: "name",
-        title: "Nome",
-        default: 240.0,
-        numeric: false,
-    },
-    Column {
-        key: "source",
-        title: "Origem",
-        default: 200.0,
-        numeric: false,
-    },
-    Column {
-        key: "state",
-        title: "Estado",
-        default: 110.0,
-        numeric: false,
-    },
-    Column {
-        key: "command",
-        title: "Comando",
-        default: 460.0,
-        numeric: false,
-    },
-];
+/// Colunas da tabela. `min_w` e `prio` (0 some primeiro) decidem o que cabe em `visible_cols`.
+fn all_cols() -> Vec<Column> {
+    vec![
+        Column { key: "name", title: "Nome", default: 240.0, numeric: false, min_w: 180.0, prio: u8::MAX },
+        Column { key: "source", title: "Origem", default: 200.0, numeric: false, min_w: 96.0, prio: 3 },
+        Column { key: "state", title: "Estado", default: 110.0, numeric: false, min_w: 150.0, prio: 2 },
+        Column { key: "command", title: "Comando", default: 460.0, numeric: false, min_w: 200.0, prio: 1 },
+    ]
+}
 
-/// Largura mínima e prioridade de cada coluna de `COLS` (prioridade 0 some primeiro).
-const SPECS: [(f32, u8); 4] = [(180.0, 3), (96.0, 3), (150.0, 2), (200.0, 1)];
-
-/// Colunas que cabem na largura disponível, na ordem de `COLS`.
+/// Colunas que cabem na largura disponível, na ordem original.
 pub(super) fn visible_cols(avail_w: f32) -> Vec<Column> {
-    let keep = visible_columns(&SPECS, avail_w);
-    COLS.into_iter()
-        .enumerate()
-        .filter(|(i, _)| keep.contains(i))
-        .map(|(_, col)| col)
-        .collect()
+    fit_columns(all_cols(), avail_w)
 }
 
 /// Nome exibido: sem extensão na pasta, último trecho na tarefa, o próprio valor no registro.

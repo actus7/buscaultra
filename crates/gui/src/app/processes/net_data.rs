@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use buscaultra_core::privileged::ActionErrorKind;
 use buscaultra_core::protocol::{Request, Response};
 use buscaultra_sys::elevation::is_elevated;
 use buscaultra_sys::process::net::NetTracker;
@@ -27,7 +26,7 @@ const IDLE_POLL: Duration = Duration::from_millis(250);
 const LOCAL_SESSION: &str = "BuscaUltra Network (app)";
 
 /// Texto do tooltip da coluna quando não há dado (ver `columns.rs`).
-pub const NO_DATA_TIP: &str = "Requer o serviço BuscaUltra em execução ou o app como administrador";
+pub const NO_DATA_TIP: &str = "Requer o serviço do BuscaUltra ou administrador";
 
 /// Taxa de um processo, em bytes/s, por direção.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,14 +51,12 @@ pub type Rates = Arc<HashMap<u32, Rate>>;
 struct Latest {
     rates: Option<Rates>,
     tip: Option<String>,
-    generation: u64,
 }
 
 /// Lado da interface. `touch` vem de cada quadro da aba; o restante é leitura.
 pub struct NetFeed {
     latest: Arc<Mutex<Latest>>,
     last_touch: Arc<Mutex<Option<Instant>>>,
-    seen: u64,
 }
 
 impl NetFeed {
@@ -72,20 +69,12 @@ impl NetFeed {
             .name("rede-processos".into())
             .spawn(move || run(&ctx, &shared, &touched))
             .expect("thread da rede por processo");
-        Self { latest, last_touch, seen: 0 }
+        Self { latest, last_touch }
     }
 
     /// Marca que a aba está sendo desenhada (chamar a cada quadro).
     pub fn touch(&self) {
         *self.last_touch.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-    }
-
-    /// `true` se houve medição nova desde a última chamada (a aba deve reconstruir as linhas).
-    pub fn take_changed(&mut self) -> bool {
-        let generation = self.latest.lock().unwrap_or_else(PoisonError::into_inner).generation;
-        let changed = generation != self.seen;
-        self.seen = generation;
-        changed
     }
 
     /// Cópia dos processos com `net_bytes_per_sec` preenchido (`None` sem dado).
@@ -144,13 +133,13 @@ fn store(latest: &Mutex<Latest>, outcome: Result<Rates, String>) {
     };
     guard.rates = rates;
     guard.tip = tip;
-    guard.generation = guard.generation.wrapping_add(1);
 }
 
-/// Fonte da medição: o próprio app (elevado) ou o serviço.
-enum Source {
-    Local(LocalMeter),
-    Service(Service),
+/// Fonte da medição: o serviço sempre que responde; sem ele, o próprio app
+/// medindo localmente quando está elevado. O medidor local é criado só se preciso.
+struct Source {
+    service: Service,
+    local: Option<LocalMeter>,
 }
 
 type LocalMeter = NetworkMeter<NetTracker, fn() -> io::Result<NetTracker>>;
@@ -161,41 +150,52 @@ fn open_local() -> io::Result<NetTracker> {
 
 impl Source {
     fn pick() -> Self {
-        if is_elevated() {
-            Self::Local(NetworkMeter::new(open_local as fn() -> io::Result<NetTracker>))
-        } else {
-            Self::Service(Service::default())
-        }
+        Self { service: Service::default(), local: None }
     }
 
     /// Sem pedido, o medidor local deve soltar o ETW quando a concessão vence.
     fn idle(&mut self) {
-        if let Self::Local(meter) = self {
+        if let Some(meter) = self.local.as_mut() {
             meter.tick(Instant::now());
         }
     }
 
     fn measure(&mut self) -> Result<Rates, String> {
-        match self {
-            Self::Local(meter) => meter
-                .snapshot(Instant::now())
-                .map(|m| rates_by_pid(m.rates.iter().map(|r| (r.pid, r.sent_per_sec, r.received_per_sec))))
-                .map_err(local_tip),
-            Self::Service(svc) => service_rates(svc),
+        let detail = match service_rates(&mut self.service) {
+            Ok(rates) => return Ok(rates),
+            Err(detail) => detail,
+        };
+        if detail != UNAVAILABLE {
+            eprintln!("buscaultra: rede por processo (serviço): {detail}");
         }
+        if is_elevated() {
+            return self.measure_local();
+        }
+        Err(NO_DATA_TIP.into())
+    }
+
+    fn measure_local(&mut self) -> Result<Rates, String> {
+        let meter = self
+            .local
+            .get_or_insert_with(|| NetworkMeter::new(open_local as fn() -> io::Result<NetTracker>));
+        meter
+            .snapshot(Instant::now())
+            .map(|m| rates_by_pid(m.rates.iter().map(|r| (r.pid, r.sent_per_sec, r.received_per_sec))))
+            .map_err(|error| {
+                eprintln!("buscaultra: rede por processo (local): {error}");
+                NO_DATA_TIP.into()
+            })
     }
 }
 
-/// Taxas do serviço. O motivo de falha vai como texto para o aviso da aba (não só no tooltip).
+/// Taxas do serviço. Falha devolve o motivo bruto (ou `UNAVAILABLE` se não há serviço).
 fn service_rates(svc: &mut Service) -> Result<Rates, String> {
     match svc.call(Request::NetworkSnapshot) {
         Ok(Response::Network(snapshot)) => {
             Ok(rates_by_pid(snapshot.processes.iter().map(|p| (p.pid, p.sent_per_sec, p.received_per_sec))))
         }
-        Ok(Response::Failed { error }) if error.kind == ActionErrorKind::AccessDenied => Err(NO_DATA_TIP.into()),
         Ok(Response::Failed { error }) => Err(error.detail),
         Ok(_) => Err("resposta inesperada do serviço".into()),
-        Err(message) if message == UNAVAILABLE => Err(NO_DATA_TIP.into()),
         Err(message) => Err(message),
     }
 }
@@ -209,14 +209,6 @@ fn rates_by_pid(items: impl Iterator<Item = (u32, u64, u64)>) -> Rates {
         rate.received = rate.received.saturating_add(received);
     }
     Arc::new(map)
-}
-
-fn local_tip(error: io::Error) -> String {
-    if error.kind() == io::ErrorKind::PermissionDenied {
-        NO_DATA_TIP.into()
-    } else {
-        format!("Rede indisponível: {error}")
-    }
 }
 
 #[cfg(test)]
@@ -237,8 +229,8 @@ mod tests {
     }
 
     #[test]
-    fn denied_local_open_shows_the_admin_tip() {
-        assert_eq!(local_tip(io::Error::from(io::ErrorKind::PermissionDenied)), NO_DATA_TIP);
-        assert!(local_tip(io::Error::other("falha")).starts_with("Rede indisponível"));
+    fn no_data_tip_names_the_two_ways_to_get_data_without_raw_errors() {
+        assert_eq!(NO_DATA_TIP, "Requer o serviço do BuscaUltra ou administrador");
+        assert!(!NO_DATA_TIP.contains("os error"));
     }
 }

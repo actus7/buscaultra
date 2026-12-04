@@ -21,14 +21,14 @@ pub const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 /// O que a thread coleta. A thread começa pausada até a interface pedir outra coisa.
 /// `Performance` = CPU, memória e hardware (aba Desempenho); `roster` traz as regras de processo.
 /// `Processes` = CPU, memória e roster (aba Processos); `hardware` traz GPU e rede para os monitores.
-/// `Monitors` = CPU, memória e hardware a cada segundo, sem avisar a interface (os monitores se repintam sozinhos);
-/// `roster` traz as regras de processo, que não podem parar com a janela escondida.
+/// `Monitors` = CPU e memória a cada segundo (hardware só com `hardware`), sem avisar a interface
+/// (os monitores se repintam sozinhos); `roster` traz as regras de processo, no ritmo lento de `RULES_MS`.
 /// `Rules` = só o roster, lento, para as regras (sem aba visível; não avisa a interface).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cadence {
     Performance { roster: bool },
     Processes { hardware: bool },
-    Monitors { roster: bool },
+    Monitors { roster: bool, hardware: bool },
     Rules,
     Paused,
 }
@@ -37,10 +37,10 @@ impl Cadence {
     /// Intervalo entre amostras; `None` quando não coleta.
     pub fn interval(self) -> Option<Duration> {
         match self {
-            Self::Performance { .. } | Self::Processes { .. } | Self::Monitors { .. } => {
-                Some(Duration::from_millis(FOREGROUND_MS))
-            }
-            Self::Rules => Some(Duration::from_millis(RULES_MS)),
+            Self::Performance { .. } | Self::Processes { .. } => Some(Duration::from_millis(FOREGROUND_MS)),
+            // Com regras, o roster é lento: a cadência inteira segue o ritmo de regras.
+            Self::Monitors { roster: true, .. } | Self::Rules => Some(Duration::from_millis(RULES_MS)),
+            Self::Monitors { roster: false, .. } => Some(Duration::from_millis(FOREGROUND_MS)),
             Self::Paused => None,
         }
     }
@@ -49,7 +49,7 @@ impl Cadence {
     pub fn collects_processes(self) -> bool {
         match self {
             Self::Processes { .. } | Self::Rules => true,
-            Self::Performance { roster } | Self::Monitors { roster } => roster,
+            Self::Performance { roster } | Self::Monitors { roster, .. } => roster,
             Self::Paused => false,
         }
     }
@@ -57,8 +57,8 @@ impl Cadence {
     /// Inclui o hardware (CPU detalhada, discos, rede, GPU, bateria)?
     pub fn collects_hardware(self) -> bool {
         match self {
-            Self::Performance { .. } | Self::Monitors { .. } => true,
-            Self::Processes { hardware } => hardware,
+            Self::Performance { .. } => true,
+            Self::Monitors { hardware, .. } | Self::Processes { hardware } => hardware,
             Self::Rules | Self::Paused => false,
         }
     }
@@ -290,14 +290,27 @@ mod tests {
     }
 
     #[test]
-    fn monitors_collect_hardware_each_second_without_waking_the_ui() {
-        assert!(Cadence::Monitors { roster: false }.collects_hardware());
-        assert!(!Cadence::Monitors { roster: false }.collects_processes());
-        assert!(Cadence::Monitors { roster: true }.collects_processes());
-        assert!(!Cadence::Monitors { roster: true }.notifies_ui());
+    fn monitors_poll_cpu_each_second_without_waking_the_ui() {
+        assert!(!Cadence::Monitors { roster: false, hardware: false }.collects_processes());
+        assert!(!Cadence::Monitors { roster: true, hardware: false }.notifies_ui());
         assert_eq!(
-            Cadence::Monitors { roster: false }.interval(),
+            Cadence::Monitors { roster: false, hardware: false }.interval(),
             Some(Duration::from_millis(FOREGROUND_MS))
+        );
+    }
+
+    #[test]
+    fn monitors_collect_hardware_only_when_asked() {
+        assert!(Cadence::Monitors { roster: false, hardware: true }.collects_hardware());
+        assert!(!Cadence::Monitors { roster: false, hardware: false }.collects_hardware());
+        assert!(Cadence::Monitors { roster: true, hardware: false }.collects_processes());
+    }
+
+    #[test]
+    fn monitors_with_rules_poll_at_the_rules_pace() {
+        assert_eq!(
+            Cadence::Monitors { roster: true, hardware: false }.interval(),
+            Some(Duration::from_millis(RULES_MS))
         );
     }
 
@@ -366,7 +379,8 @@ mod tests {
             ("Performance+roster", Cadence::Performance { roster: true }),
             ("Processes", Cadence::Processes { hardware: false }),
             ("Processes+hardware", Cadence::Processes { hardware: true }),
-            ("Monitors", Cadence::Monitors { roster: false }),
+            ("Monitors", Cadence::Monitors { roster: false, hardware: false }),
+            ("Monitors+hardware", Cadence::Monitors { roster: false, hardware: true }),
             ("Rules", Cadence::Rules),
         ];
         for (name, cadence) in cadences {

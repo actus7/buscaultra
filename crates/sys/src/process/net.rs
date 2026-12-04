@@ -106,8 +106,9 @@ impl NetTracker {
         let mut session = CONTROLTRACE_HANDLE::default();
         let mut status = unsafe { StartTraceW(&mut session, PCWSTR(name.as_ptr()), props.as_mut()) };
         if status == ERROR_ALREADY_EXISTS {
-            // Sobra de uma execução que não terminou limpa: para e tenta de novo.
+            // Sobra de uma execução que não terminou limpa (ou do serviço): para e tenta de novo.
             stop_session(session_name);
+            props = Properties::new(session_name, source)?;
             status = unsafe { StartTraceW(&mut session, PCWSTR(name.as_ptr()), props.as_mut()) };
         }
         check(status, "StartTraceW")?;
@@ -166,7 +167,7 @@ impl NetTracker {
 
 impl Drop for NetTracker {
     fn drop(&mut self) {
-        let mut props = Properties::bare();
+        let mut props = Properties::header();
         unsafe {
             let _ = ControlTraceW(self.session, PCWSTR::null(), props.as_mut(), EVENT_TRACE_CONTROL_STOP);
         }
@@ -182,7 +183,7 @@ impl Drop for NetTracker {
 
 /// Para a sessão pelo nome, de qualquer execução (sobra de crash inclusive).
 pub fn stop_session(session_name: &str) {
-    let mut props = Properties::bare();
+    let mut props = Properties::header();
     let name = wide(session_name);
     unsafe {
         let _ = ControlTraceW(
@@ -247,9 +248,15 @@ impl Properties {
         Ok(props)
     }
 
-    /// Só o cabeçalho, para `ControlTraceW` (consulta/parada).
-    fn bare() -> Self {
-        Self::sized("")
+    /// Só o cabeçalho, para `ControlTraceW` (parada). O ETW confere `Wnode.BufferSize`
+    /// e `LoggerNameOffset`: sem eles a parada falha em silêncio e a sessão sobra.
+    fn header() -> Self {
+        let mut props = Self::sized("");
+        let bytes = props.bytes() as u32;
+        let value = props.value();
+        value.Wnode.BufferSize = bytes;
+        value.LoggerNameOffset = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        props
     }
 
     fn sized(session_name: &str) -> Self {
@@ -353,6 +360,15 @@ mod tests {
         let mut totals = Totals::from([(1, (u64::MAX, 0))]);
         add(&mut totals, 1, true, 5);
         assert_eq!(totals.get(&1), Some(&(u64::MAX, 0)));
+    }
+
+    #[test]
+    fn stop_header_declares_its_size_and_name_offset_for_control_trace() {
+        let mut props = Properties::header();
+        let bytes = props.bytes() as u32;
+        let value = props.value();
+        assert_eq!(value.Wnode.BufferSize, bytes, "ETW recusa o cabeçalho sem tamanho");
+        assert_eq!(value.LoggerNameOffset, std::mem::size_of::<EVENT_TRACE_PROPERTIES>() as u32);
     }
 
     #[test]

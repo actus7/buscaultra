@@ -4,35 +4,51 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use buscaultra_sys::connections::{Connection, Protocol};
+use buscaultra_view::format;
 use eframe::egui::{Color32, FontId, TextureId};
 
+use super::header::is_exposed;
 use super::Owner;
+use crate::app::processes::net_data::Rates;
 use crate::icons::Icons;
-use crate::table::{Cell, Column, Lead, TableSource, simple_job};
+use crate::table::{fit_columns, Cell, Column, Lead, TableSource, simple_job};
 use crate::theme::Palette;
 
 const TEXT_SIZE: f32 = 12.5;
 const DASH: &str = "—";
 
-/// Chave, título, largura relativa e se é numérica (alinhada à direita).
-const COLS: [(&str, &str, f32, bool); 6] = [
-    ("process", "Processo", 22.0, false),
-    ("protocol", "Protocolo", 9.0, false),
-    ("local", "Endereço local", 22.0, false),
-    ("remote", "Endereço remoto", 22.0, false),
-    ("state", "Estado", 15.0, false),
-    ("pid", "PID", 8.0, true),
+/// Chave, título, largura relativa, se é numérica (alinhada à direita), largura mínima em pixels
+/// e prioridade ao caber (0 some primeiro).
+const COLS: [(&str, &str, f32, bool, f32, u8); 6] = [
+    ("process", "Processo", 22.0, false, 150.0, u8::MAX),
+    ("protocol", "Protocolo", 9.0, false, 90.0, 1),
+    ("local", "Endereço local", 22.0, false, 150.0, 2),
+    ("remote", "Endereço remoto", 22.0, false, 150.0, 2),
+    ("state", "Estado", 15.0, false, 96.0, 3),
+    ("pid", "PID", 8.0, true, 52.0, 4),
 ];
 
-pub fn columns() -> Vec<Column> {
-    COLS.iter()
-        .map(|&(key, title, default, numeric)| Column {
-            key,
-            title,
-            default,
-            numeric,
-        })
-        .collect()
+/// Coluna extra, só com medição de rede por processo: a taxa do app dono da conexão.
+const RATE_KEY: &str = "rate";
+const RATE_TITLE: &str = "Rede do app";
+const RATE_W: f32 = 10.0;
+const RATE_MIN_W: f32 = 84.0;
+
+/// As colunas que cabem em `avail_w`; a de taxa entra só quando há medição (`with_rate`).
+pub fn columns(with_rate: bool, avail_w: f32) -> Vec<Column> {
+    let mut cols: Vec<Column> = COLS
+        .iter()
+        .map(|&(key, title, default, numeric, min_w, prio)| Column { key, title, default, numeric, min_w, prio })
+        .collect();
+    if with_rate {
+        cols.push(Column { key: RATE_KEY, title: RATE_TITLE, default: RATE_W, numeric: true, min_w: RATE_MIN_W, prio: 2 });
+    }
+    fit_columns(cols, avail_w)
+}
+
+/// Alinha à direita as colunas numéricas (inclusive a de taxa).
+fn is_numeric(key: &str) -> bool {
+    key == RATE_KEY || COLS.iter().any(|col| col.0 == key && col.3)
 }
 
 /// Clicar numa coluna: a mesma inverte; outra começa crescente.
@@ -120,6 +136,7 @@ pub fn text(conn: &Connection, owners: &HashMap<u32, Owner>, key: &str) -> Strin
         "remote" => conn
             .remote
             .map_or_else(|| DASH.to_owned(), |addr| addr.to_string()),
+        "state" if is_exposed(conn) => format!("{} · exposta", state_text(&conn.state)),
         "state" => state_text(&conn.state).to_owned(),
         "pid" => conn.pid.to_string(),
         _ => String::new(),
@@ -160,6 +177,8 @@ pub struct ConnRows<'a> {
     pub owners: &'a HashMap<u32, Owner>,
     pub icons: &'a Icons,
     pub selected: Option<&'a Connection>,
+    /// Taxas por PID da última medição; `None` esconde a coluna "Rede do app".
+    pub rates: Option<&'a Rates>,
 }
 
 impl ConnRows<'_> {
@@ -168,6 +187,12 @@ impl ConnRows<'_> {
             Entry::Conn(i) => self.conns.get(*i),
             Entry::Group { .. } => None,
         }
+    }
+
+    /// Taxa total (envio + recebimento) do app dono; sem entrada na medição, 0 B/s.
+    fn rate_text(&self, conn: &Connection) -> String {
+        let total = self.rates.and_then(|r| r.get(&conn.pid)).map_or(0, |rate| rate.total());
+        format!("{}/s", format::size(total))
     }
 
     /// Ícone do executável do dono da conexão, se já carregado.
@@ -202,15 +227,15 @@ impl TableSource for ConnRows<'_> {
             return group_cell(name, *count, key, p);
         }
         let conn = self.row(row)?;
-        let right = COLS.iter().any(|col| col.0 == key && col.3);
-        let text = text(conn, self.owners, key);
+        let text = if key == RATE_KEY { self.rate_text(conn) } else { text(conn, self.owners, key) };
+        let color = if key == "state" && is_exposed(conn) { p.warn } else { p.text };
         let lead = (key == "process")
             .then(|| self.icon(conn))
             .flatten()
             .map(|id| Lead::Image(id, Color32::WHITE));
         Some(Cell {
-            job: simple_job(&text, FontId::proportional(TEXT_SIZE), p.text),
-            right,
+            job: simple_job(&text, FontId::proportional(TEXT_SIZE), color),
+            right: is_numeric(key),
             lead,
         })
     }

@@ -27,7 +27,7 @@ use crate::theme;
 use crate::treemap::Map;
 
 /// Intervalo mínimo entre atualizações ao vivo.
-const LIVE_EVERY: Duration = Duration::from_secs(2);
+const LIVE_EVERY: Duration = Duration::from_secs(15);
 const TREE_W: f32 = 320.0;
 
 #[derive(Default)]

@@ -49,11 +49,10 @@ impl App {
         }
     }
 
-    /// Botão Atualizar, pulsando, enquanto há versão nova.
+    /// Botão Atualizar, com destaque fixo, enquanto há versão nova. Sem animação: não pede repaint.
     pub(super) fn update_button(&mut self, ui: &mut egui::Ui) {
         use crate::update::Phase;
-        const PULSE_HZ: f64 = 0.8;
-        const FRAME_MS: u64 = 40;
+        const GLOW_EXPAND: f32 = 3.0;
         let st = self.updater.status();
         let Some(release) = &st.available else { return };
         let p = theme::palette(ui.ctx());
@@ -67,11 +66,9 @@ impl App {
         if busy {
             ui.add(egui::Spinner::new());
         } else {
-            // Brilho que respira em volta do botão.
-            let t = ((ui.input(|i| i.time) * PULSE_HZ * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-            let glow = p.accent.gamma_multiply(0.15 + 0.45 * (1.0 - t));
-            ui.painter().rect_stroke(resp.rect.expand(1.5 + 3.0 * t), 14.0 + 3.0 * t, egui::Stroke::new(2.0, glow), egui::StrokeKind::Outside);
-            ui.ctx().request_repaint_after(Duration::from_millis(FRAME_MS));
+            // Halo fixo em volta do botão; o destaque é estático para não consumir quadros.
+            let glow = p.accent.gamma_multiply(0.4);
+            ui.painter().rect_stroke(resp.rect.expand(GLOW_EXPAND), 14.0 + GLOW_EXPAND, egui::Stroke::new(2.0, glow), egui::StrokeKind::Outside);
         }
         if resp.clicked() {
             self.updater.install();

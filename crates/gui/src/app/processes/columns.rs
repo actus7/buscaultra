@@ -9,7 +9,7 @@ use buscaultra_view::process_model::{heat, Row, Sort, SortKey};
 use eframe::egui::{Color32, FontId, TextureId};
 
 use super::selection::Selection;
-use crate::table::{simple_job, Cell, Column, Lead, TableSource};
+use crate::table::{fit_columns, simple_job, Cell, Column, Lead, TableSource};
 use crate::theme::{self, Palette};
 
 /// Recuo por nível da árvore (espaços; a fonte proporcional não tem tabulação).
@@ -18,32 +18,40 @@ const TEXT_SIZE: f32 = 12.5;
 /// Uso de CPU (em % da máquina) que já aquece a célula por inteiro.
 const CPU_HEAT_SCALE: f32 = 100.0;
 
-/// Coluna com a chave da tabela, o rótulo e o critério de ordenação.
+/// Coluna com a chave da tabela, o rótulo, o critério de ordenação e o que cabe na largura
+/// (`min_w` em pixels; `prio` 0 some primeiro).
 struct Col {
     key: &'static str,
     title: &'static str,
     default: f32,
     numeric: bool,
     sort: SortKey,
+    min_w: f32,
+    prio: u8,
 }
 
 /// Ordem da tabela. Larguras padrão em partes relativas.
 const COLS: [Col; 10] = [
-    Col { key: "name", title: "Nome", default: 34.0, numeric: false, sort: SortKey::Name },
-    Col { key: "pid", title: "PID", default: 8.0, numeric: true, sort: SortKey::Pid },
-    Col { key: "cpu", title: "CPU", default: 9.0, numeric: true, sort: SortKey::Cpu },
-    Col { key: "memory", title: "Memória", default: 12.0, numeric: true, sort: SortKey::Memory },
-    Col { key: "user", title: "Usuário", default: 19.0, numeric: false, sort: SortKey::User },
-    Col { key: "threads", title: "Threads", default: 9.0, numeric: true, sort: SortKey::Threads },
-    Col { key: "handles", title: "Identificadores", default: 13.0, numeric: true, sort: SortKey::Handles },
-    Col { key: "disk", title: "Disco", default: 10.0, numeric: true, sort: SortKey::Disk },
-    Col { key: "net", title: "Rede", default: 10.0, numeric: true, sort: SortKey::Net },
-    Col { key: "gpu", title: "GPU", default: 8.0, numeric: true, sort: SortKey::Gpu },
+    Col { key: "name", title: "Nome", default: 34.0, numeric: false, sort: SortKey::Name, min_w: 180.0, prio: u8::MAX },
+    Col { key: "pid", title: "PID", default: 8.0, numeric: true, sort: SortKey::Pid, min_w: 52.0, prio: 2 },
+    Col { key: "cpu", title: "CPU", default: 9.0, numeric: true, sort: SortKey::Cpu, min_w: 64.0, prio: 6 },
+    Col { key: "memory", title: "Memória", default: 12.0, numeric: true, sort: SortKey::Memory, min_w: 84.0, prio: 7 },
+    Col { key: "user", title: "Usuário", default: 19.0, numeric: false, sort: SortKey::User, min_w: 110.0, prio: 3 },
+    Col { key: "threads", title: "Threads", default: 9.0, numeric: true, sort: SortKey::Threads, min_w: 64.0, prio: 1 },
+    Col { key: "handles", title: "Identificadores", default: 13.0, numeric: true, sort: SortKey::Handles, min_w: 96.0, prio: 1 },
+    Col { key: "disk", title: "Disco", default: 10.0, numeric: true, sort: SortKey::Disk, min_w: 84.0, prio: 2 },
+    Col { key: "net", title: "Rede", default: 10.0, numeric: true, sort: SortKey::Net, min_w: 84.0, prio: 2 },
+    Col { key: "gpu", title: "GPU", default: 8.0, numeric: true, sort: SortKey::Gpu, min_w: 64.0, prio: 1 },
 ];
 
-/// Colunas para o `TableConfig`.
-pub fn columns() -> Vec<Column> {
-    COLS.iter().map(|c| Column { key: c.key, title: c.title, default: c.default, numeric: c.numeric }).collect()
+/// Colunas que cabem em `avail_w` (largura da tabela), na ordem de `COLS`.
+/// `f32::INFINITY` devolve todas (exportação).
+pub fn columns(avail_w: f32) -> Vec<Column> {
+    let all = COLS
+        .iter()
+        .map(|c| Column { key: c.key, title: c.title, default: c.default, numeric: c.numeric, min_w: c.min_w, prio: c.prio })
+        .collect();
+    fit_columns(all, avail_w)
 }
 
 /// Coluna ordenada e sentido, para o cabeçalho.

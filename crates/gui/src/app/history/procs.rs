@@ -21,30 +21,10 @@ const ROW_H: f32 = 24.0;
 const TEXT_SIZE: f32 = 12.5;
 
 const COLUMNS: [Column; 4] = [
-    Column {
-        key: "nome",
-        title: "Processo",
-        default: 40.0,
-        numeric: false,
-    },
-    Column {
-        key: "cpu",
-        title: "CPU média",
-        default: 18.0,
-        numeric: true,
-    },
-    Column {
-        key: "memoria",
-        title: "Memória máx.",
-        default: 20.0,
-        numeric: true,
-    },
-    Column {
-        key: "disco",
-        title: "Disco médio",
-        default: 22.0,
-        numeric: true,
-    },
+    Column { key: "nome", title: "Processo", default: 40.0, numeric: false, min_w: 0.0, prio: 0 },
+    Column { key: "cpu", title: "CPU média", default: 18.0, numeric: true, min_w: 0.0, prio: 0 },
+    Column { key: "memoria", title: "Memória máx.", default: 20.0, numeric: true, min_w: 0.0, prio: 0 },
+    Column { key: "disco", title: "Disco médio", default: 22.0, numeric: true, min_w: 0.0, prio: 0 },
 ];
 
 /// Tabela de `ProcUse` já ordenados; a seleção é uma linha só.

@@ -16,26 +16,29 @@ const ATTR_HIDDEN: u32 = 0x2;
 const TABLE_ID: &str = "busca";
 const DATE_FONT_SIZE: f32 = 12.0;
 
-/// Colunas da Busca. `sort` é o campo que o serviço ordena.
+/// Colunas da Busca. `sort` é o campo que o serviço ordena; `min_w` (px) e `prio` (0 some
+/// primeiro) decidem o que cabe na largura.
 struct Col {
     key: &'static str,
     label: &'static str,
     sort: SortField,
     num: bool,
     default: f32,
+    min_w: f32,
+    prio: u8,
 }
 
 const COLS: [Col; 5] = [
-    Col { key: "name", label: "Nome", sort: SortField::Name, num: false, default: 34.0 },
-    Col { key: "path", label: "Pasta", sort: SortField::Path, num: false, default: 38.0 },
-    Col { key: "size", label: "Tamanho", sort: SortField::Size, num: true, default: 10.0 },
-    Col { key: "modified", label: "Modificado", sort: SortField::Modified, num: true, default: 18.0 },
-    Col { key: "created", label: "Criado", sort: SortField::Created, num: true, default: 18.0 },
+    Col { key: "name", label: "Nome", sort: SortField::Name, num: false, default: 34.0, min_w: 180.0, prio: u8::MAX },
+    Col { key: "path", label: "Pasta", sort: SortField::Path, num: false, default: 38.0, min_w: 140.0, prio: 3 },
+    Col { key: "size", label: "Tamanho", sort: SortField::Size, num: true, default: 10.0, min_w: 76.0, prio: 5 },
+    Col { key: "modified", label: "Modificado", sort: SortField::Modified, num: true, default: 18.0, min_w: 130.0, prio: 6 },
+    Col { key: "created", label: "Criado", sort: SortField::Created, num: true, default: 18.0, min_w: 130.0, prio: 2 },
 ];
 
 impl Col {
     fn column(&self) -> Column {
-        Column { key: self.key, title: self.label, default: self.default, numeric: self.num }
+        Column { key: self.key, title: self.label, default: self.default, numeric: self.num, min_w: self.min_w, prio: self.prio }
     }
 }
 
@@ -64,7 +67,7 @@ pub struct ListInput<'a> {
 /// Desenha a lista inteira no espaço disponível. `menu` monta o menu de contexto.
 pub fn show(ui: &mut egui::Ui, state: &mut TableState, input: ListInput<'_>, menu: impl FnOnce(&mut egui::Ui)) -> Vec<ListEvent> {
     let ListInput { results, prefs, icon } = input;
-    let cols: Vec<Column> = shown(prefs.show_created).iter().map(Col::column).collect();
+    let cols = table::fit_columns(shown(prefs.show_created).iter().map(Col::column).collect(), ui.available_width());
     let sort = COLS.iter().find(|c| c.sort == prefs.sort).map(|c| (c.key, prefs.descending));
     let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort, row_h: prefs.density.row_height() };
     let src = BuscaRows { results: &*results, match_path: prefs.options.match_path, icon, today: format::today() };

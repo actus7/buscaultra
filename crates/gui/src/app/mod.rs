@@ -52,7 +52,7 @@ use layout::empty_view;
 use tabs::has_search_box;
 
 /// Intervalo mínimo entre atualizações automáticas (multiplicado pelo tempo da busca).
-const REFRESH_MIN: Duration = Duration::from_millis(1500);
+const REFRESH_MIN: Duration = Duration::from_millis(5000);
 const SEARCH_BOX_H: f32 = 36.0;
 /// Abaixo desta largura, a dica da busca não mostra o exemplo.
 const EXAMPLE_HINT_W: f32 = 820.0;

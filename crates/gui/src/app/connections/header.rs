@@ -8,7 +8,8 @@ use buscaultra_view::format;
 use eframe::egui;
 
 use super::Owner;
-use crate::app::processes::net_data::Rate;
+use crate::app::processes::net_data::{Rate, Rates};
+use crate::app::status::FooterFacts;
 use crate::theme::Tone;
 use crate::widgets::{page_header, Metric};
 
@@ -16,20 +17,28 @@ use crate::widgets::{page_header, Metric};
 const TOP_APPS: usize = 3;
 const NET_UNAVAILABLE: &str = "sem medição, veja o aviso";
 
-/// Contagens da amostra. `listening` vale para TCP em `LISTENING` e para UDP (sem par remoto).
+/// Contagens da amostra. `listening` vale para TCP em `LISTENING` e para UDP (sem par remoto);
+/// `exposed` são as escutas em todas as interfaces (`0.0.0.0` / `::`).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Counts {
     pub total: usize,
     pub established: usize,
     pub listening: usize,
+    pub exposed: usize,
     pub owners: usize,
+}
+
+/// Escuta exposta: sem endereço remoto e ligada em todas as interfaces (`0.0.0.0` ou `::`).
+pub(super) fn is_exposed(conn: &Connection) -> bool {
+    conn.remote.is_none() && conn.local.ip().is_unspecified()
 }
 
 pub(super) fn counts(conns: &[Connection]) -> Counts {
     let established = conns.iter().filter(|c| c.state == "ESTABLISHED").count();
     let listening = conns.iter().filter(|c| c.remote.is_none()).count();
+    let exposed = conns.iter().filter(|c| is_exposed(c)).count();
     let owners = conns.iter().map(|c| c.pid).collect::<HashSet<u32>>().len();
-    Counts { total: conns.len(), established, listening, owners }
+    Counts { total: conns.len(), established, listening, exposed, owners }
 }
 
 /// Tráfego ao vivo: totais de envio e recebimento e os apps de maior banda (nome, bytes/s).
@@ -58,6 +67,31 @@ pub(super) fn traffic(rates: &HashMap<u32, Rate>, owners: &HashMap<u32, Owner>) 
     Traffic { sent, received, top }
 }
 
+/// Contagens e tráfego de uma amostra. Calculado uma vez por amostra (ver `connections::summary`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Summary {
+    pub counts: Counts,
+    /// `None` sem medição de rede por processo.
+    pub traffic: Option<Traffic>,
+}
+
+impl Summary {
+    pub(super) fn of(conns: &[Connection], owners: &HashMap<u32, Owner>, rates: Option<&Rates>) -> Self {
+        Self { counts: counts(conns), traffic: rates.map(|r| traffic(r, owners)) }
+    }
+}
+
+/// Rodapé da aba: "326 conexões · 41 apps" e, com medição, "↑ 2 KB/s ↓ 1 MB/s".
+pub(super) fn footer(summary: &Summary) -> FooterFacts {
+    let c = &summary.counts;
+    let items = format!("{} conexões · {} apps", format::count(c.total), format::count(c.owners));
+    let extra = summary
+        .traffic
+        .as_ref()
+        .map(|t| format!("↑ {}/s ↓ {}/s", format::size(t.sent), format::size(t.received)));
+    FooterFacts { items: Some(items), extra, updated_secs: None }
+}
+
 /// Texto do ranking: "Maiores: Chrome 1,2 MB/s · Spotify 300 KB/s" (vazio sem tráfego).
 fn top_text(top: &[(String, u64)]) -> String {
     if top.is_empty() {
@@ -67,20 +101,26 @@ fn top_text(top: &[(String, u64)]) -> String {
     format!(" · maiores: {}", items.join(" · "))
 }
 
-/// Desenha o cabeçalho. Sem `traffic`, os cartões de banda mostram o motivo (`reason`).
-pub(super) fn show(ui: &mut egui::Ui, conns: &[Connection], traffic: Option<&Traffic>, reason: Option<&str>) {
-    let c = counts(conns);
+/// Desenha o cabeçalho. Sem tráfego, os cartões de banda mostram o motivo (`reason`).
+pub(super) fn show(ui: &mut egui::Ui, summary: &Summary, reason: Option<&str>) {
+    let c = &summary.counts;
+    let traffic = summary.traffic.as_ref();
     let (sent, received) = match traffic {
         Some(t) => (format!("{}/s", format::size(t.sent)), format!("{}/s", format::size(t.received))),
         None => ("—".to_owned(), "—".to_owned()),
     };
     let band_sub = if reason.is_some() { NET_UNAVAILABLE } else { "ao vivo" };
     let (total, established, listening) = (format::count(c.total), format::count(c.established), format::count(c.listening));
+    let (exposed_sub, exposed_tone) = if c.exposed > 0 {
+        (format!("{} expostas à rede", format::count(c.exposed)), Tone::Danger)
+    } else {
+        ("aguardando entrada".to_owned(), Tone::Neutral)
+    };
     let metrics = [
         Metric { title: "Envio", value: &sent, sub: Some(band_sub), tone: Tone::Accent, spark: None },
         Metric { title: "Recebimento", value: &received, sub: Some(band_sub), tone: Tone::Success, spark: None },
         Metric { title: "Estabelecidas", value: &established, sub: Some("TCP ativas"), tone: Tone::Neutral, spark: None },
-        Metric { title: "Escutando", value: &listening, sub: Some("aguardando entrada"), tone: Tone::Neutral, spark: None },
+        Metric { title: "Escutando", value: &listening, sub: Some(&exposed_sub), tone: exposed_tone, spark: None },
     ];
     let top = traffic.map_or_else(String::new, |t| top_text(&t.top));
     let subtitle = format!("{total} conexões · {} apps{top}", format::count(c.owners));
@@ -106,6 +146,36 @@ mod tests {
         }
     }
 
+    fn listener(local: &str) -> Connection {
+        Connection {
+            protocol: Protocol::Tcp4,
+            pid: 1,
+            local: local.parse().unwrap(),
+            remote: None,
+            state: "LISTEN".to_owned(),
+        }
+    }
+
+    #[test]
+    fn listener_on_all_interfaces_counts_as_exposed() {
+        let conns = [listener("0.0.0.0:445"), listener("[::]:135"), listener("127.0.0.1:8080")];
+        assert_eq!(counts(&conns).exposed, 2);
+        assert!(is_exposed(&listener("[::]:1")));
+        assert!(!is_exposed(&conn(1, "ESTABLISHED", true)));
+    }
+
+    #[test]
+    fn footer_shows_counts_and_traffic_only_when_measured() {
+        let conns = [conn(1, "ESTABLISHED", true), conn(2, "LISTEN", false)];
+        let owners = HashMap::from([(1, owner(1, "Chrome"))]);
+        let rates = Arc::new(HashMap::from([(1, Rate { sent: 2048, received: 1_048_576 })]));
+        let with = footer(&Summary::of(&conns, &owners, Some(&rates)));
+        assert_eq!(with.items.as_deref(), Some("2 conexões · 2 apps"));
+        assert_eq!(with.extra.as_deref(), Some("↑ 2 KB/s ↓ 1 MB/s"));
+        let without = footer(&Summary::of(&conns, &owners, None));
+        assert_eq!(without.extra, None);
+    }
+
     fn owner(pid: u32, name: &str) -> Owner {
         Owner { key: ProcessKey { pid, birth: 1 }, name: Arc::from(name), image: None }
     }
@@ -113,7 +183,7 @@ mod tests {
     #[test]
     fn counts_split_established_listening_and_owners() {
         let conns = [conn(1, "ESTABLISHED", true), conn(1, "LISTENING", false), conn(2, "ESTABLISHED", true)];
-        assert_eq!(counts(&conns), Counts { total: 3, established: 2, listening: 1, owners: 2 });
+        assert_eq!(counts(&conns), Counts { total: 3, established: 2, listening: 1, exposed: 0, owners: 2 });
     }
 
     #[test]

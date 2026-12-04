@@ -92,7 +92,7 @@ fn tab_slot(ui: &mut egui::Ui, tab: Tab, active: bool, with_label: bool) -> egui
 /// Pílula da aba ativa, deslizando da posição anterior.
 fn paint_knob(ui: &egui::Ui, target: egui::Rect) {
     let p = theme::palette(ui.ctx());
-    let id = egui::Id::new("aba-ativa");
+    let id = egui::Id::unique("aba-ativa");
     let left = ui.ctx().animate_value_with_time(id.with("x"), target.left(), SLIDE_SECS);
     let width = ui.ctx().animate_value_with_time(id.with("w"), target.width(), SLIDE_SECS);
     let knob = egui::Rect::from_min_size(egui::pos2(left, target.top()), egui::vec2(width, target.height()));

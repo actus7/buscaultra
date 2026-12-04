@@ -21,11 +21,14 @@ use eframe::egui::{self, Id, RichText};
 
 use super::App;
 use super::layout::empty_view;
+use super::status::FooterFacts;
 use crate::prefs::Tab;
+use crate::app::processes::net_data::Rates;
 use crate::table::{self, csv, MenuTarget, TableConfig, TableEvent, TableState};
 use crate::theme;
 use actions::Dialog;
 use columns::{ConnRows, Entry};
+use header::Summary;
 use menu::{connection_menu, MenuCtx};
 
 const TABLE_ID: &str = "conexoes";
@@ -69,11 +72,32 @@ struct View {
     entries: Arc<[Entry]>,
 }
 
+/// Contagens e tráfego da amostra, com as chaves (ponteiros) que o produziram.
+struct SummaryCache {
+    conns: Arc<[Connection]>,
+    owners: Owners,
+    rates: Option<Rates>,
+    value: Arc<Summary>,
+}
+
+impl SummaryCache {
+    fn is_for(&self, conns: &Arc<[Connection]>, owners: &Owners, rates: Option<&Rates>) -> bool {
+        let same_rates = match (&self.rates, rates) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        Arc::ptr_eq(&self.conns, conns) && Arc::ptr_eq(&self.owners, owners) && same_rates
+    }
+}
+
 /// Estado da aba: amostra, tabela, seleção e diálogo aberto. Compartilhado com a thread.
 #[derive(Default)]
 struct State {
     feed: Feed,
     view: Option<View>,
+    /// Resumo da amostra atual; refeito só quando a amostra, o dono ou as taxas trocam.
+    summary: Option<SummaryCache>,
     table: TableState,
     sort: Option<(&'static str, bool)>,
     /// Cabeçalhos por app (botão "Agrupar por app").
@@ -134,8 +158,8 @@ impl App {
         self.net.touch();
         let rates = self.net.rates();
         let reason = self.net.unavailable();
-        let traffic = rates.as_deref().map(|r| header::traffic(r, &owners));
-        header::show(ui, &conns, traffic.as_ref(), reason.as_deref());
+        let summary = current_summary(&mut guard, &conns, &owners, rates.as_ref());
+        header::show(ui, &summary, reason.as_deref());
         if let Some(reason) = &reason {
             let p = theme::palette(&ctx);
             ui.label(RichText::new(format!("Rede por processo indisponível: {reason}")).color(p.text3).font(theme::data_font(11.5)));
@@ -144,7 +168,7 @@ impl App {
         let shown = entries.iter().filter(|e| matches!(e, Entry::Conn(_))).count();
         let export = toolbar(ui, shown, &mut state.grouped);
         ui.add_space(6.0);
-        let cols = columns::columns();
+        let cols = columns::columns(rates.is_some(), ui.available_width());
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &cols,
@@ -157,6 +181,7 @@ impl App {
             owners: &owners,
             icons: &self.icons,
             selected: state.selected.as_ref(),
+            rates: rates.as_ref(),
         };
         let mut used = MenuCtx::default();
         let (events, pick) = table::show_with_menu(ui, &mut state.table, &cfg, &src, &mut self.prefs.widths, |target| {
@@ -222,6 +247,30 @@ fn apply_events(shared: &Shared, conns: &[Connection], entries: &[Entry], events
             | TableEvent::Activated { .. } => {}
         }
     }
+}
+
+/// Resumo da amostra atual (contagens e tráfego), reaproveitado enquanto a amostra não muda.
+fn current_summary(st: &mut State, conns: &Arc<[Connection]>, owners: &Owners, rates: Option<&Rates>) -> Arc<Summary> {
+    if let Some(cache) = st.summary.as_ref().filter(|c| c.is_for(conns, owners, rates)) {
+        return Arc::clone(&cache.value);
+    }
+    let value = Arc::new(Summary::of(conns, owners, rates));
+    st.summary = Some(SummaryCache {
+        conns: Arc::clone(conns),
+        owners: Arc::clone(owners),
+        rates: rates.cloned(),
+        value: Arc::clone(&value),
+    });
+    value
+}
+
+/// Rodapé da aba: lê só o resumo já calculado pela aba (sem coleta nova).
+pub(super) fn footer_facts(ctx: &egui::Context) -> FooterFacts {
+    let Some(shared) = ctx.data(|d| d.get_temp::<Shared>(Id::unique(STATE_ID))) else {
+        return FooterFacts::default();
+    };
+    let st = lock(&shared);
+    st.summary.as_ref().map(|c| header::footer(&c.value)).unwrap_or_default()
 }
 
 /// Estado compartilhado da aba, guardado na memória do contexto (uma instância por janela).
