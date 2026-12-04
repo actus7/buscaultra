@@ -14,7 +14,7 @@ mod win;
 pub use debugger::attach_debugger;
 pub use dump::dump;
 pub use end::{terminate, terminate_tree};
-pub use guard::SERVICE_IMAGE;
+pub use guard::{image_refusal, SERVICE_IMAGE};
 pub use priority::{set_efficiency, set_io_priority, set_memory_priority, set_priority};
 pub use shell::restart_explorer;
 pub use suspend::{resume, suspend};

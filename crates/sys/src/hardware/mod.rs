@@ -8,6 +8,7 @@ pub mod gpu;
 pub mod memory;
 pub mod net;
 pub mod npu;
+pub mod nvml;
 
 use self::battery::{Battery, BatteryCollector};
 use self::cpu::{Cpu, CpuCollector};

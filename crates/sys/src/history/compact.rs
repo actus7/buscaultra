@@ -16,36 +16,49 @@ pub const RAW_DAYS: i64 = 7;
 const TOP_MINUTE: usize = 16;
 const MINUTE_SECS: i64 = 60;
 
-/// Compacta os dias antigos e aplica a retenção. `today` é o dia UTC atual (nunca é apagado pela cota).
+/// Fecha os dias anteriores a `today`: grava o resumo por minuto (`.min`) de cada um e, depois de
+/// `RAW_DAYS`, descarta o bruto. Em seguida aplica a retenção. `today` nunca é apagado pela cota.
 pub fn maintain(dir: &Path, retention: Retention, today: i64) -> io::Result<()> {
     remove_stale_temps(dir)?;
     for day in day_list(dir)? {
-        if let Err(error) = compact_if_old(dir, day, today) {
-            eprintln!("buscaultra: dia {day} do histórico não compactado: {error}");
+        if let Err(error) = settle(dir, day, today) {
+            eprintln!("buscaultra: dia {day} do histórico não fechado: {error}");
         }
     }
     apply_retention(dir, retention, today)
 }
 
-fn compact_if_old(dir: &Path, day: i64, today: i64) -> io::Result<()> {
-    if day < today - RAW_DAYS && file::resolution(&file::day_path(dir, day))? == Some(file::RAW) {
-        compact(dir, day)?;
+fn settle(dir: &Path, day: i64, today: i64) -> io::Result<()> {
+    if day >= today {
+        return Ok(());
+    }
+    let path = file::day_path(dir, day);
+    let summary = file::summary_path(&path);
+    if !summary.exists() {
+        summarize(&path, &summary)?;
+    }
+    // Sem resumo (dia já em minutos, de versão antiga) o bruto fica: é o que ainda há para ler.
+    if day < today - RAW_DAYS && summary.exists() {
+        remove_if_exists(&path)?;
+        remove_if_exists(&file::index_path(&path))?;
     }
     Ok(())
 }
 
-/// Agrupa os registros brutos por minuto e grava o dia em resolução de 1 min (troca atômica por renomeação).
-fn compact(dir: &Path, day: i64) -> io::Result<()> {
-    let path = file::day_path(dir, day);
-    let raw = file::read_raw_samples(&path)?;
+/// Agrupa os registros brutos do dia por minuto e grava `summary` (troca atômica por renomeação).
+/// Dia sem registros brutos não gera resumo.
+fn summarize(day_file: &Path, summary: &Path) -> io::Result<()> {
+    let raw = file::read_raw_samples(day_file)?;
+    if raw.is_empty() {
+        return Ok(());
+    }
     let minutes: Vec<Sample> = raw
         .chunk_by(|a, b| minute_of(a) == minute_of(b))
         .map(combine_minute)
         .collect();
-    let temp = path.with_extension("hist.tmp");
+    let temp = summary.with_extension("min.tmp");
     file::write_minutes(&temp, &minutes)?;
-    fs::rename(&temp, &path)?;
-    remove_if_exists(&file::index_path(&path))
+    fs::rename(&temp, summary)
 }
 
 fn minute_of(sample: &Sample) -> i64 {
@@ -105,7 +118,7 @@ fn day_list(dir: &Path) -> io::Result<Vec<i64>> {
     Ok(day_sizes(dir)?.into_iter().map(|(day, _)| day).collect())
 }
 
-/// Dias e seus bytes (`.hist` + `.idx`), do mais antigo para o mais novo. Pasta ausente = nenhum dia.
+/// Dias e seus bytes (`.hist` + `.idx`, e `.min`), do mais antigo para o mais novo. Pasta ausente = nenhum dia.
 fn day_sizes(dir: &Path) -> io::Result<Vec<(i64, u64)>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -120,9 +133,10 @@ fn day_sizes(dir: &Path) -> io::Result<Vec<(i64, u64)>> {
             continue;
         };
         *sizes.entry(day).or_default() += entry.metadata()?.len();
-        let index = file::index_path(&entry.path());
-        if let Ok(meta) = fs::metadata(index) {
-            *sizes.entry(day).or_default() += meta.len();
+        if name.to_string_lossy().ends_with(".hist") {
+            if let Ok(meta) = fs::metadata(file::index_path(&entry.path())) {
+                *sizes.entry(day).or_default() += meta.len();
+            }
         }
     }
     Ok(sizes.into_iter().collect())
@@ -131,10 +145,11 @@ fn day_sizes(dir: &Path) -> io::Result<Vec<(i64, u64)>> {
 fn remove_day(dir: &Path, day: i64) -> io::Result<()> {
     let path = file::day_path(dir, day);
     remove_if_exists(&path)?;
-    remove_if_exists(&file::index_path(&path))
+    remove_if_exists(&file::index_path(&path))?;
+    remove_if_exists(&file::summary_path(&path))
 }
 
-/// Restos de uma compactação interrompida (`.hist.tmp`).
+/// Restos de uma gravação de resumo interrompida (`.min.tmp`).
 fn remove_stale_temps(dir: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -143,7 +158,7 @@ fn remove_stale_temps(dir: &Path) -> io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().to_string_lossy().ends_with(".hist.tmp") {
+        if entry.file_name().to_string_lossy().ends_with(".min.tmp") {
             remove_if_exists(&entry.path())?;
         }
     }
@@ -174,25 +189,46 @@ mod tests {
         }
     }
 
+    fn keep_all(days: u32) -> Retention {
+        Retention {
+            days,
+            max_bytes: u64::MAX,
+        }
+    }
+
     #[test]
-    fn old_days_are_compacted_to_one_minute_records() {
+    fn closed_day_gets_a_minute_summary_and_keeps_raw_within_the_window() {
+        let dir = TempDir::new();
+        let day = 100;
+        fill_day(dir.path(), day, day * 86_400);
+        maintain(dir.path(), keep_all(30), day + 1).expect("manutenção");
+        let path = file::day_path(dir.path(), day);
+        let summary = file::summary_path(&path);
+        assert_eq!(file::resolution(&summary).expect("lê"), Some(MINUTE));
+        assert_eq!(file::resolution(&path).expect("lê"), Some(file::RAW));
+    }
+
+    #[test]
+    fn old_days_keep_only_the_minute_summary() {
         let dir = TempDir::new();
         let old = 100;
         fill_day(dir.path(), old, old * 86_400);
-        maintain(
-            dir.path(),
-            Retention {
-                days: 30,
-                max_bytes: u64::MAX,
-            },
-            old + RAW_DAYS + 1,
-        )
-        .expect("manutenção");
+        maintain(dir.path(), keep_all(30), old + RAW_DAYS + 1).expect("manutenção");
         let path = file::day_path(dir.path(), old);
-        assert_eq!(file::resolution(&path).expect("lê"), Some(MINUTE));
+        assert!(!path.exists(), "bruto descartado depois da janela");
         assert!(!file::index_path(&path).exists());
-        let minutes = file::read_raw_samples(&path).expect("lê");
-        assert!(minutes.is_empty(), "minutos compactados não são brutos");
+        assert_eq!(
+            file::resolution(&file::summary_path(&path)).expect("lê"),
+            Some(MINUTE)
+        );
+    }
+
+    #[test]
+    fn today_is_never_summarized() {
+        let dir = TempDir::new();
+        fill_day(dir.path(), 100, 100 * 86_400);
+        maintain(dir.path(), keep_all(30), 100).expect("manutenção");
+        assert!(!file::summary_path(&file::day_path(dir.path(), 100)).exists());
     }
 
     #[test]

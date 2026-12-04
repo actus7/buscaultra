@@ -21,6 +21,10 @@ tempfile = "3"
 buscaultra-content.workspace = true
 toml_edit = "0.25"
 
+[features]
+# Permite trocar o pipe por BUSCAULTRA_TEST_PIPE (somente testes ponta a ponta).
+test-pipe = []
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",

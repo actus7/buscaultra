@@ -9,10 +9,23 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::config::ServiceConfig;
+use crate::privileged::{ActionError, AdminStartupStatus, DiskDetails, DriverStatus, HandleReport, NetworkSnapshot, PriorityLevel, ProcessRef, SensorSnapshot, ServiceOp, ServiceStartKind, TaskManagerStatus};
 use crate::query::SearchOptions;
 use crate::search::{Row, SortField};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\buscaultra";
+
+/// Nome do pipe usado por servidor e cliente. Só builds com a feature `test-pipe`
+/// aceitam trocar o nome (`BUSCAULTRA_TEST_PIPE`), para testes ponta a ponta.
+pub fn pipe_name() -> String {
+    #[cfg(feature = "test-pipe")]
+    if let Ok(name) = std::env::var("BUSCAULTRA_TEST_PIPE") {
+        return name;
+    }
+    PIPE_NAME.to_string()
+}
+/// Nome do serviço no SCM (o cliente confere o PID do servidor contra ele).
+pub const SERVICE_NAME: &str = "BuscaUltra";
 /// Limite para mensagens vindas de clientes (proteção do serviço).
 pub const MAX_REQUEST: usize = 1 << 20;
 /// Limite para respostas (exportações grandes).
@@ -20,7 +33,7 @@ pub const MAX_RESPONSE: usize = 512 << 20;
 /// Máximo de linhas por página.
 pub const MAX_ROWS: usize = 5000;
 /// Versão do protocolo. Sobe quando uma mudança quebra a compatibilidade.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchParams {
@@ -92,6 +105,27 @@ pub enum Request {
     GetConfig,
     SetConfig { config: ServiceConfig },
     Rescan,
+    /// Encerra um processo (e, com `tree`, a árvore dele). Exige autorização do chamador.
+    Terminate { target: ProcessRef, tree: bool },
+    Priority { target: ProcessRef, level: PriorityLevel },
+    Efficiency { target: ProcessRef, on: bool },
+    Suspend { target: ProcessRef, suspend: bool },
+    ApplyRule { target: ProcessRef, priority: Option<PriorityLevel>, efficiency: Option<bool> },
+    ControlService { name: String, op: ServiceOp },
+    ServiceStartType { name: String, start: ServiceStartKind },
+    CloseConnection { local_address: String, local_port: u16, remote_address: String, remote_port: u16 },
+    FindHandles { paths: Vec<String> },
+    NetworkSnapshot,
+    DiskDetails { index: u32 },
+    SensorSnapshot,
+    DriverStatus,
+    DriverInstall,
+    TaskManagerStatus,
+    TaskManagerEnable,
+    TaskManagerDisable,
+    AdminStartupStatus,
+    AdminStartupEnable,
+    AdminStartupDisable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -160,6 +194,15 @@ pub enum Response {
     Config { config: ServiceConfig },
     Ok,
     Error { message: String },
+    /// Falha estruturada de uma operação privilegiada.
+    Failed { error: ActionError },
+    Network(NetworkSnapshot),
+    DiskDetails(DiskDetails),
+    Sensors(SensorSnapshot),
+    Handles(HandleReport),
+    Driver(DriverStatus),
+    TaskManager(TaskManagerStatus),
+    AdminStartup(AdminStartupStatus),
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
@@ -269,7 +312,7 @@ impl Client {
                 options.access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA)
                     .security_qos_flags(SECURITY_IMPERSONATION);
             }
-            match options.open(PIPE_NAME) {
+            match options.open(pipe_name()) {
                 Ok(pipe) => {
                     #[cfg(windows)]
                     validate_pipe_owner(&pipe)?;
@@ -287,6 +330,19 @@ impl Client {
     pub fn call(&mut self, req: &Request) -> io::Result<Response> {
         write_frame(&mut self.pipe, req)?;
         read_frame(&mut self.pipe, MAX_RESPONSE)
+    }
+
+    /// PID do processo que atende esta conexão (para conferir contra o SCM).
+    #[cfg(windows)]
+    pub fn server_pid(&self) -> io::Result<u32> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+        let mut pid = 0;
+        // SAFETY: handle do pipe aberto por esta conexão; ponteiro de saída válido.
+        if unsafe { GetNamedPipeServerProcessId(self.pipe.as_raw_handle(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid)
     }
 }
 
@@ -310,6 +366,15 @@ mod tests {
         write_frame(&mut buf, &reply).unwrap();
         let back: Response = read_frame(&mut buf.as_slice(), MAX_RESPONSE).unwrap();
         assert!(matches!(back, Response::Hello { proto, version } if proto == PROTOCOL_VERSION && version == "1.3.1"));
+    }
+
+    #[test]
+    fn privileged_requests_round_trip_with_snake_case_tags() {
+        let target = ProcessRef { pid: 42, birth: 7 };
+        let json = serde_json::to_string(&Request::Terminate { target, tree: true }).unwrap();
+        assert_eq!(json, r#"{"type":"terminate","target":{"pid":42,"birth":7},"tree":true}"#);
+        let back = round_trip(&Request::ControlService { name: "Spooler".into(), op: ServiceOp::Restart });
+        assert!(matches!(back, Request::ControlService { op: ServiceOp::Restart, .. }));
     }
 
     #[test]

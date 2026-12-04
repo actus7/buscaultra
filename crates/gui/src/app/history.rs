@@ -296,12 +296,16 @@ impl App {
         self.history.ensure_loaded(&ctx, unix_now());
         self.history.ensure_procs(&ctx);
         ctx.request_repaint_after(REFRESH);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            self.history_windows(ui);
-            self.history_charts(ui);
-            self.history_selection(ui);
-            self.history_procs(ui);
-        });
+        // Barra sempre visível: sem ela, a última faixa (GPU) parece cortada e a rolagem fica escondida.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                self.history_windows(ui);
+                self.history_charts(ui);
+                self.history_selection(ui);
+                self.history_procs(ui);
+            });
     }
 
     /// Seletor de janela: presets e o personalizado em horas.

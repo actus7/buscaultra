@@ -15,11 +15,21 @@
 #![cfg(windows)]
 
 mod content;
+mod admin;
 mod data_dir;
+mod disk;
+mod driver;
 mod manager;
+mod network;
+mod ops;
+mod owner;
 mod pipe;
+mod poller;
+mod security;
+mod sensors;
 mod server;
 mod space;
+mod taskmgr;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -68,6 +78,10 @@ fn start_engine() -> std::io::Result<()> {
         mgr.index.set_content_hint(ci);
     }
     log(&format!("iniciando v{} (administrador: {})", env!("CARGO_PKG_VERSION"), mgr.elevated));
+    // Conclui uma troca do Gerenciador de Tarefas interrompida por queda (diário pendente).
+    if let Err(e) = taskmgr::recover() {
+        log(&format!("Não foi possível concluir a troca do Gerenciador de Tarefas: {}", e.detail));
+    }
     let m = mgr.clone();
     std::thread::Builder::new().spawn(move || mgr.run())?;
     std::thread::Builder::new().spawn(move || server::serve(m, pipe))?;
@@ -132,7 +146,19 @@ fn run_service() -> windows_service::Result<()> {
     std::process::exit(0);
 }
 
-fn install() -> windows_service::Result<()> {
+/// Grava o dono autorizado antes de criar o serviço. A pasta de dados é protegida
+/// primeiro, então `owner.sid` herda SYSTEM/Administradores.
+fn record_owner(sid: &str) -> std::io::Result<()> {
+    let _dir = data_dir::protect(&ServiceConfig::dir())?;
+    owner::write(sid)
+}
+
+/// `owner`: SID da conta autorizada; sem ele, a conta que executa a instalação.
+fn install(owner: Option<String>) -> windows_service::Result<()> {
+    let sid = owner
+        .or_else(security::current_sid)
+        .ok_or_else(|| windows_service::Error::Winapi(std::io::Error::other("não foi possível identificar a conta do instalador")))?;
+    record_owner(&sid).map_err(windows_service::Error::Winapi)?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
     let exe = std::env::current_exe().map_err(windows_service::Error::Winapi)?;
     let info = ServiceInfo {
@@ -204,11 +230,20 @@ fn uninstall() -> windows_service::Result<()> {
     service.delete()
 }
 
+/// Desfaz o que o BuscaUltra mudou fora do serviço (chamado pelo desinstalador):
+/// restaura o Gerenciador de Tarefas, remove o início como administrador e o dono.
+fn cleanup() -> Result<(), String> {
+    taskmgr::disable().map_err(|e| e.detail)?;
+    admin::disable().map_err(|e| e.detail)?;
+    owner::remove().map_err(|e| e.to_string())
+}
+
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let result = match arg.as_str() {
         "--service" => service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| e.to_string()),
-        "install" => install().map_err(|e| format!("{e} ({:?})", std::error::Error::source(&e))),
+        "install" => install(std::env::args().nth(2)).map_err(|e| format!("{e} ({:?})", std::error::Error::source(&e))),
+        "cleanup" => cleanup(),
         "uninstall" => uninstall().map_err(|e| format!("{e} ({:?})", std::error::Error::source(&e))),
         "console" => {
             CONSOLE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -231,7 +266,7 @@ fn main() {
             }
         }
         _ => {
-            println!("BuscaUltra Service {}\n\nUso: buscaultra-service <install|uninstall|console>", env!("CARGO_PKG_VERSION"));
+            println!("BuscaUltra Service {}\n\nUso: buscaultra-service <install [SID]|uninstall|cleanup|console>", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
     };

@@ -29,14 +29,21 @@ enum Tab {
     Index,
     Exclusions,
     Agents,
+    System,
     About,
 }
 
 /// Posição da aba Índice em `TABS` (atalho do popover de status).
 pub(super) const INDEX_TAB: usize = 1;
 
-const TABS: [(Tab, &str); 5] =
-    [(Tab::General, "Geral"), (Tab::Index, "Índice"), (Tab::Exclusions, "Exclusões"), (Tab::Agents, "Agentes de IA"), (Tab::About, "Sobre")];
+const TABS: [(Tab, &str); 6] = [
+    (Tab::General, "Geral"),
+    (Tab::Index, "Índice"),
+    (Tab::Exclusions, "Exclusões"),
+    (Tab::Agents, "Agentes de IA"),
+    (Tab::System, "Sistema"),
+    (Tab::About, "Sobre"),
+];
 
 pub(super) struct Settings {
     tab: Tab,
@@ -355,6 +362,7 @@ impl App {
                         Tab::Index => self.index_tab(ui, &mut s),
                         Tab::Exclusions => self.exclusions_tab(ui, &mut s),
                         Tab::Agents => self.agents_tab(ui, &mut s),
+                        Tab::System => self.system_tab(ui),
                         Tab::About => self.about_tab(ui),
                     }
                 }));

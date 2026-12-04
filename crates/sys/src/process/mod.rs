@@ -10,6 +10,7 @@ pub mod identity;
 pub mod model;
 
 mod cpu;
+pub mod net;
 mod list;
 pub(crate) mod priority;
 mod users;

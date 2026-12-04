@@ -49,6 +49,20 @@ pub struct Shell {
     colors: Colors,
 }
 
+/// Acrescenta ao modelo a amostra mais recente, se ela for nova. Amostra repetida não entra de novo.
+/// Devolve `true` quando houve leitura nova.
+fn absorb(model: &mut Model, last: &mut Option<Arc<Snapshot>>, latest: Option<Arc<Snapshot>>) -> bool {
+    let Some(snapshot) = latest else {
+        return false;
+    };
+    if last.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &snapshot)) {
+        return false;
+    }
+    model.push(Reading::from_snapshot(&snapshot));
+    *last = Some(snapshot);
+    true
+}
+
 impl Shell {
     pub fn new(
         tray: TrayIcon,
@@ -120,16 +134,7 @@ impl Shell {
 
     /// Pulso de 1 s: lê a última amostra (uma vez só, mesmo se a thread não avançou) e atualiza tudo.
     fn tick(&mut self) {
-        if let Some(snapshot) = self.sampler.latest() {
-            if !self
-                .last
-                .as_ref()
-                .is_some_and(|last| Arc::ptr_eq(last, &snapshot))
-            {
-                self.model.push(Reading::from_snapshot(&snapshot));
-                self.last = Some(snapshot);
-            }
-        }
+        absorb(&mut self.model, &mut self.last, self.sampler.latest());
         self.refresh();
     }
 
@@ -175,5 +180,61 @@ impl Shell {
         if let Err(e) = self.tray.set_tooltip(Some(tooltip)) {
             eprintln!("dica da bandeja: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use buscaultra_sys::snapshot::{CpuUsage, MemoryUsage, Roster};
+
+    use super::*;
+
+    fn snapshot(cpu: f32) -> Arc<Snapshot> {
+        Arc::new(Snapshot {
+            cpu: CpuUsage {
+                total_percent: cpu,
+                per_core_percent: Vec::new(),
+            },
+            memory: MemoryUsage {
+                total_bytes: 1,
+                available_bytes: 1,
+                load_percent: 40,
+            },
+            roster: Roster::NotCollected,
+            hardware: None,
+        })
+    }
+
+    #[test]
+    fn new_snapshot_adds_one_reading() {
+        let (mut model, mut last) = (Model::default(), None);
+        assert!(absorb(&mut model, &mut last, Some(snapshot(10.0))));
+        assert_eq!(model.cpu.values().collect::<Vec<_>>(), vec![10.0]);
+    }
+
+    #[test]
+    fn same_snapshot_twice_is_not_counted_twice() {
+        let (mut model, mut last) = (Model::default(), None);
+        let first = snapshot(10.0);
+        absorb(&mut model, &mut last, Some(Arc::clone(&first)));
+        assert!(!absorb(&mut model, &mut last, Some(first)));
+        assert_eq!(model.cpu.values().count(), 1);
+    }
+
+    #[test]
+    fn missing_snapshot_keeps_the_model() {
+        let (mut model, mut last) = (Model::default(), None);
+        assert!(!absorb(&mut model, &mut last, None));
+        assert!(model.reading.is_none());
+    }
+
+    #[test]
+    fn each_new_tick_with_a_fresh_snapshot_advances_the_series() {
+        let (mut model, mut last) = (Model::default(), None);
+        for step in 0..5 {
+            absorb(&mut model, &mut last, Some(snapshot(step as f32)));
+        }
+        assert_eq!(model.cpu.values().last(), Some(4.0));
+        assert_eq!(model.cpu.values().count(), 5);
     }
 }

@@ -34,7 +34,7 @@ pub(super) fn pid_refusal(pid: u32, own_pid: u32) -> Option<Refusal> {
 }
 
 /// Recusa pelo nome da imagem (já conhecido a partir do handle verificado).
-pub(super) fn image_refusal(image: &str) -> Option<Refusal> {
+pub fn image_refusal(image: &str) -> Option<Refusal> {
     if image.eq_ignore_ascii_case(SERVICE_IMAGE) {
         Some(Refusal::OwnService)
     } else if PROTECTED_IMAGES

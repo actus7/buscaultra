@@ -199,6 +199,11 @@ pub fn index_path(day_file: &Path) -> PathBuf {
     day_file.with_extension("idx")
 }
 
+/// Resumo por minuto de um dia fechado (`AAAA-MM-DD.min`), lido no lugar do bruto.
+pub fn summary_path(day_file: &Path) -> PathBuf {
+    day_file.with_extension("min")
+}
+
 /// Abre para leitura. `None` se o arquivo não existe.
 pub fn open_read(path: &Path) -> io::Result<Option<File>> {
     match shared().read(true).open(path) {

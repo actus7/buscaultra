@@ -17,6 +17,7 @@ pub mod agents;
 pub mod config;
 pub mod index;
 pub mod mft;
+pub mod privileged;
 pub mod protocol;
 pub mod query;
 pub mod search;

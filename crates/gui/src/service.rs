@@ -20,6 +20,13 @@ use eframe::egui;
 
 use buscaultra_view::format;
 
+mod action;
+mod verify;
+
+// ponytail: reexporta para os botões (ainda sem uso) chamarem `service::run_action`.
+#[allow(unused_imports)]
+pub use action::run_action;
+
 /// Intervalo de consulta do status com a janela visível.
 const STATUS_EVERY: Duration = Duration::from_millis(1500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,10 +36,30 @@ pub const UNAVAILABLE: &str = "service_unavailable";
 /// Erro devolvido quando o serviço fala outra versão do protocolo.
 pub const OUTDATED: &str = "Serviço desatualizado; reinicie/atualize o BuscaUltra.";
 
-/// Conexão aberta e a versão de protocolo que o serviço declarou (0 = serviço antigo).
+/// Mensagem quando o pipe não é do processo do serviço registrado no SCM.
+pub const NOT_VERIFIED: &str = "Não foi possível confirmar que o pipe é do serviço BuscaUltra.";
+
+/// Conexão aberta, a versão de protocolo que o serviço declarou (0 = serviço antigo)
+/// e se o PID do servidor já foi conferido contra o SCM.
 struct Link {
     client: Client,
     proto: u32,
+    verified: bool,
+}
+
+/// Repetir após falha de comunicação só quando não duplica efeito: ações que mudam
+/// algo (matar, instalar, ligar tarefa/cópia) não são reenviadas.
+fn can_retry(req: &Request) -> bool {
+    !matches!(
+        req,
+        Request::SetConfig { .. }
+            | Request::Rescan
+            | Request::Terminate { .. }
+            | Request::ControlService { .. }
+            | Request::DriverInstall
+            | Request::TaskManagerEnable
+            | Request::AdminStartupEnable
+    )
 }
 
 /// Conexão com o serviço, recriada automaticamente se cair.
@@ -41,20 +68,32 @@ pub struct Service(Option<Link>);
 
 impl Service {
     pub fn call(&mut self, req: Request) -> Result<Response, String> {
+        self.call_with(req, false)
+    }
+
+    /// `need_verified`: só fala por uma conexão cujo servidor foi conferido (ações privilegiadas).
+    fn call_with(&mut self, req: Request, need_verified: bool) -> Result<Response, String> {
         for attempt in 0..2 {
             if self.0.is_none() {
                 self.0 = Some(open().map_err(|_| UNAVAILABLE.to_string())?);
             }
             let Some(link) = self.0.as_mut() else { continue };
-            if !compatible(link.proto) {
+            if !compatible(link.proto) || (need_verified && link.proto != PROTOCOL_VERSION) {
                 return Err(OUTDATED.into());
+            }
+            if need_verified && !link.verified {
+                if verify::check(&link.client).is_err() {
+                    self.0 = None;
+                    return Err(NOT_VERIFIED.into());
+                }
+                link.verified = true;
             }
             match link.client.call(&req) {
                 Ok(Response::Error { message }) => return Err(message),
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     self.0 = None;
-                    if attempt != 0 || matches!(req, Request::SetConfig { .. } | Request::Rescan) {
+                    if attempt != 0 || !can_retry(&req) {
                         return Err(format!("Falha de comunicação com o serviço: {e}"));
                     }
                 }
@@ -86,7 +125,7 @@ fn open() -> std::io::Result<Link> {
     if proto == 0 {
         client = Client::connect(CONNECT_TIMEOUT)?;
     }
-    Ok(Link { client, proto })
+    Ok(Link { client, proto, verified: false })
 }
 
 /// Versão declarada na resposta ao `Hello`; qualquer outra coisa vale proto 0.

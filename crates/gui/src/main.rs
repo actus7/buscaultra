@@ -38,6 +38,8 @@ pub struct Start {
     pub listener: instance::Listener,
     /// `--elevated <aba>`: reaberto como administrador para editar o índice.
     pub settings_tab: Option<usize>,
+    /// `--settings <aba>`: abre as configurações nesta aba (sem modo administrador).
+    pub settings_open: Option<usize>,
     /// `--tab <nome>`: abre direto nesta aba do topo.
     pub tab: Option<prefs::Tab>,
     /// `--who <caminho>`: abre o diálogo "Quem está usando" para o caminho.
@@ -53,6 +55,7 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let launch = instance::launch_from_args(&args);
     let settings_tab = args.iter().position(|a| a == "--elevated").map(|i| args.get(i + 1).and_then(|t| t.parse().ok()).unwrap_or(0));
+    let settings_open = arg_after(&args, "--settings").and_then(|t| t.parse().ok());
     // `--takeover`: a instância elevada devolvendo a janela ao modo normal.
     let take_over = settings_tab.is_some() || args.iter().any(|a| a == "--takeover");
     let listener = if take_over { instance::take_over().ok_or(()) } else { instance::claim(launch.as_ref()) };
@@ -87,6 +90,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BuscaUltra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab, tab, who })?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab, settings_open, tab, who })?))),
     )
 }

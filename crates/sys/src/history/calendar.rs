@@ -15,9 +15,11 @@ pub fn file_name(day: i64) -> String {
     format!("{}.hist", stem(day))
 }
 
-/// Dia de um nome de arquivo `AAAA-MM-DD.hist`. `None` para qualquer outro nome.
+/// Dia de um nome de arquivo `AAAA-MM-DD.hist` ou `AAAA-MM-DD.min`. `None` para qualquer outro nome.
 pub fn parse_file_name(name: &str) -> Option<i64> {
-    let date = name.strip_suffix(".hist")?;
+    let date = name
+        .strip_suffix(".hist")
+        .or_else(|| name.strip_suffix(".min"))?;
     let year: i64 = date.get(0..4)?.parse().ok()?;
     let month: i64 = date.get(5..7)?.parse().ok()?;
     let day_of_month: i64 = date.get(8..10)?.parse().ok()?;
@@ -84,5 +86,12 @@ mod tests {
         assert_eq!(parse_file_name("2026-12-04.idx"), None);
         assert_eq!(parse_file_name("+026-12-04.hist"), None);
         assert_eq!(parse_file_name("2026-12-04.hist.tmp"), None);
+        assert_eq!(parse_file_name("2026-12-04.min.tmp"), None);
+    }
+
+    #[test]
+    fn summary_names_parse_to_the_same_day() {
+        assert!(parse_file_name("2026-12-04.min").is_some());
+        assert_eq!(parse_file_name("2026-12-04.min"), parse_file_name("2026-12-04.hist"));
     }
 }

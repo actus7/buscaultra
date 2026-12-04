@@ -70,6 +70,12 @@ fn for_each_sample(dir: &Path, range: Range, mut visit: impl FnMut(&Sample)) -> 
     }
     for day in day_of(range.from_unix)..=day_of(range.to_unix - 1) {
         let path = file::day_path(dir, day);
+        // Dia fechado: o resumo por minuto basta e é bem menor que o bruto.
+        let summary = file::summary_path(&path);
+        if file::resolution(&summary)? == Some(MINUTE) {
+            visit_minutes(&summary, range, &mut visit)?;
+            continue;
+        }
         let Some(resolution) = file::resolution(&path)? else {
             continue;
         };
@@ -182,10 +188,63 @@ fn bucket_start(range: Range, buckets: usize, index: usize) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::history::sample::Sample;
     use crate::history::testing::{TempDir, sample_at};
 
     const START: i64 = 1_700_000_000;
+
+    /// Resumo de um dia inteiro: um minuto de CPU `cpu` a cada 60 s.
+    fn write_summary(dir: &Path, day: i64, cpu: f32) {
+        let minutes: Vec<Sample> = (0..1440)
+            .map(|minute| {
+                let mut sample = sample_at(day * 86_400 + minute * 60, cpu);
+                sample.span_secs = 60;
+                sample
+            })
+            .collect();
+        let path = file::summary_path(&file::day_path(dir, day));
+        file::write_minutes(&path, &minutes).expect("grava o resumo");
+    }
+
+    #[test]
+    fn seven_closed_days_read_their_summaries_under_100_ms() {
+        let dir = TempDir::new();
+        let first = 20_000;
+        for day in first..first + 7 {
+            write_summary(dir.path(), day, 30.0);
+        }
+        let range = Range {
+            from_unix: first * 86_400,
+            to_unix: (first + 7) * 86_400,
+        };
+        let started = Instant::now();
+        let read = report(dir.path(), range, 200, 5).expect("lê o intervalo");
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let first_bucket = read.series[0][0].expect("há amostras no começo do intervalo");
+        assert!((first_bucket.avg - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn closed_day_reads_the_summary_instead_of_the_raw_file() {
+        let dir = TempDir::new();
+        let day = 20_000;
+        let mut writer = file::DayWriter::open(dir.path(), day).expect("abre o dia");
+        writer
+            .append(&sample_at(day * 86_400 + 5, 99.0))
+            .expect("grava o bruto");
+        drop(writer);
+        write_summary(dir.path(), day, 1.0);
+        let range = Range {
+            from_unix: day * 86_400,
+            to_unix: day * 86_400 + 60,
+        };
+        let read = report(dir.path(), range, 1, 5).expect("lê o intervalo");
+        let bucket = read.series[0][0].expect("há uma amostra");
+        assert!((bucket.avg - 1.0).abs() < 1e-6, "o resumo vence o bruto");
+    }
 
     #[test]
     fn report_averages_each_bucket_and_leaves_gaps_empty() {

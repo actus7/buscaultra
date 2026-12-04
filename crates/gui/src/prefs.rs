@@ -239,6 +239,8 @@ impl Prefs {
     }
 
     fn parse(raw: &[u8]) -> Option<Self> {
+        // Notepad and PowerShell save UTF-8 with a BOM; serde_json rejects it.
+        let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
         let mut prefs: Self = serde_json::from_slice(raw).ok()?;
         if prefs.space_mode.take() == Some(true) {
             prefs.tab = Tab::Espaco;
@@ -317,6 +319,12 @@ mod tests {
         assert_eq!(old.tab, Tab::Busca);
         let none = Prefs::parse(b"{}").unwrap();
         assert_eq!(none.tab, Tab::Busca);
+    }
+
+    #[test]
+    fn prefs_saved_with_utf8_bom_still_load() {
+        let p = Prefs::parse(b"\xEF\xBB\xBF{\"tab\":\"processos\"}").unwrap();
+        assert_eq!(p.tab, Tab::Processos);
     }
 
     #[test]

@@ -18,6 +18,8 @@ mod services;
 mod startup;
 mod scope;
 mod settings;
+mod settings_system;
+mod settings_system_taskmgr;
 mod space;
 mod status;
 mod tabs;
@@ -224,7 +226,7 @@ impl App {
         };
         app.worker.set_status_visible(app.visible);
         app.worker.request_status();
-        if let Some(tab) = start.settings_tab {
+        if let Some(tab) = start.settings_tab.or(start.settings_open) {
             app.open_settings_at(tab);
         }
         if start.hidden {

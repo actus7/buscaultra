@@ -1,5 +1,5 @@
 //! GPUs: nome, driver, memória, engines (D3DKMT), temperatura/potência/clock opcionais. TIME GPU.
-//! Só o driver WDDM: sem NVML, ADL ou IGCL nesta onda, então potência e temperatura podem faltar.
+//! Só o driver WDDM: sem ADL ou IGCL nesta onda, então potência e temperatura podem faltar.
 //! Adaptador em D1 a D3 não é consultado; adaptador que o Windows desliga quando ocioso é
 //! consultado só com trabalho ou de tempos em tempos.
 

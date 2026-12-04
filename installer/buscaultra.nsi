@@ -85,6 +85,8 @@ Section "BuscaUltra" SecMain
   File "${SRC}\bu.exe"
   File "${SRC}\buscaultra-service.exe"
   File "${SRC}\buscaultra-handles.exe"
+  File "${SRC}\buscaultra-taskmgr-launcher.exe"
+  File "${SRC}\buscaultra-taskmgr-recover.exe"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -164,6 +166,13 @@ Section "Uninstall"
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
   Pop $0
+  ; Devolve o Gerenciador de Tarefas e remove o início como administrador
+  ; antes de apagar os arquivos (senão taskmgr.exe apontaria para o nada).
+  nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" cleanup'
+  Pop $0
+  StrCmp $0 0 +3
+  DetailPrint "Não foi possível restaurar o Gerenciador de Tarefas ($0)."
+  Abort
   nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" uninstall'
   Pop $0
   StrCmp $0 0 +3
@@ -181,6 +190,9 @@ Section "Uninstall"
   Delete "$INSTDIR\bu.exe"
   Delete "$INSTDIR\buscaultra-service.exe"
   Delete "$INSTDIR\buscaultra-handles.exe"
+  Delete "$INSTDIR\buscaultra-taskmgr-launcher.exe"
+  Delete "$INSTDIR\buscaultra-taskmgr-recover.exe"
+  RMDir /r "$INSTDIR\Privileged"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.html"
   Delete "$INSTDIR\uninstall.exe"
