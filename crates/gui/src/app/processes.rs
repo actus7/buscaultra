@@ -8,6 +8,7 @@ pub(crate) mod dialog;
 mod export;
 mod keys;
 mod menu;
+pub(crate) mod net_data;
 mod rules;
 mod rules_dialog;
 mod selection;
@@ -42,7 +43,17 @@ impl App {
         let ctx = ui.ctx().clone();
         self.processes.set_grouping(Grouping::from_key(&self.prefs.proc_view).unwrap_or_default());
         self.processes.drain_facts();
+        self.net.touch();
+        if self.net.take_changed() {
+            self.processes.invalidate();
+        }
         self.icons.request_keys(self.processes.take_fresh_paths().into_iter());
+        if let Some(outcome) = dialog::new_task(&ctx) {
+            match outcome {
+                Ok(text) => self.toast(text),
+                Err(text) => self.toast_error(text),
+            }
+        }
         for reply in self.processes.drain_replies() {
             self.processes.forget_facts(&reply.keys);
             if reply.error {
@@ -56,7 +67,7 @@ impl App {
             return;
         };
         match &snap.roster {
-            Roster::Ready(_) => self.processes.refresh(&snap),
+            Roster::Ready(_) => self.processes.refresh(&snap, &self.net),
             Roster::NotCollected => {
                 empty_view(ui, GLYPH, "Processos", "Coletando processos…", None);
                 return;
@@ -209,11 +220,7 @@ impl App {
             }
             Pick::Rule(name) => self.open_rules(name),
             Pick::RestartExplorer => commands::spawn_restart_explorer(ctx, &self.processes.reply_sender()),
-            Pick::NewTask => {
-                if let Err(e) = Command::new("explorer").arg("shell:RunDialog").spawn() {
-                    self.toast_error(format!("Não foi possível abrir Executar: {e}"));
-                }
-            }
+            Pick::NewTask => dialog::open_new_task(ctx),
             Pick::Export => {
                 let result = export::save_csv(ctx, &self.processes);
                 self.after_export(result);

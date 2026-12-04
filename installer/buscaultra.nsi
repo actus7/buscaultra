@@ -90,9 +90,8 @@ Section "BuscaUltra" SecMain
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
   File "/oname=NOTICE.txt" "..\NOTICE"
-  ; PawnIO (LGPL-2.1-or-later): módulos assinados e licença. Só copia arquivos; não instala o driver.
+  ; PawnIO (LGPL-2.1-or-later): somente a licença. Os módulos .bin ficam embutidos no serviço (conferidos por SHA-256); o driver não é instalado aqui.
   SetOutPath "$INSTDIR\PawnIO"
-  File "..\crates\service\vendor\pawnio\*.bin"
   File "/oname=COPYING.txt" "..\crates\service\vendor\pawnio\COPYING"
   ; Layouts de sensores de CPU (amd-smu é GPL-3.0-only): licenças e fonte dos dados.
   SetOutPath "$INSTDIR\licenses"

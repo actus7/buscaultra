@@ -6,6 +6,8 @@ use std::sync::Arc;
 use buscaultra_sys::snapshot::Snapshot;
 use buscaultra_view::series::Series;
 
+use buscaultra_core::privileged::SensorSnapshot;
+
 use super::device::{Device, Entry};
 
 /// 60 amostras a 1 Hz = 60 s de histórico.
@@ -23,6 +25,8 @@ pub struct PerfState {
     disks: Vec<Series<f32>>,
     nets: Vec<Series<f32>>,
     gpus: Vec<Series<f32>>,
+    /// Última leitura de sensores do serviço; `None` = indisponível ou ainda não pedida.
+    sensors: Option<SensorSnapshot>,
 }
 
 impl PerfState {
@@ -36,7 +40,16 @@ impl PerfState {
             disks: Vec::new(),
             nets: Vec::new(),
             gpus: Vec::new(),
+            sensors: None,
         }
+    }
+
+    pub fn sensors(&self) -> Option<&SensorSnapshot> {
+        self.sensors.as_ref()
+    }
+
+    pub fn set_sensors(&mut self, sensors: Option<SensorSnapshot>) {
+        self.sensors = sensors;
     }
 
     /// Marca a lacuna ao sair da aba: o histórico fica, mas a linha não liga o antes ao depois da pausa.

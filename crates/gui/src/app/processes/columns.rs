@@ -8,6 +8,7 @@ use buscaultra_view::process_model::columns_io::{disk_text, gpu_text, net_text};
 use buscaultra_view::process_model::{heat, Row, Sort, SortKey};
 use eframe::egui::{Color32, FontId, TextureId};
 
+use super::net_data;
 use super::selection::Selection;
 use crate::table::{simple_job, Cell, Column, Lead, TableSource};
 use crate::theme::{self, Palette};
@@ -15,7 +16,6 @@ use crate::theme::{self, Palette};
 /// Recuo por nível da árvore (espaços; a fonte proporcional não tem tabulação).
 const NAME_INDENT: &str = "   ";
 const TEXT_SIZE: f32 = 12.5;
-const NET_NO_DATA_TIP: &str = "Requer administrador ou o serviço de monitoramento de rede";
 /// Uso de CPU (em % da máquina) que já aquece a célula por inteiro.
 const CPU_HEAT_SCALE: f32 = 100.0;
 
@@ -182,7 +182,7 @@ impl TableSource for ProcRows<'_> {
     fn tooltip(&self, row: usize, key: &str) -> Option<String> {
         let Row::Process { index, .. } = self.rows.get(row)? else { return None };
         let p = self.procs.get(*index)?;
-        (key == "net" && p.net_bytes_per_sec.is_none()).then(|| NET_NO_DATA_TIP.to_owned())
+        (key == "net" && p.net_bytes_per_sec.is_none()).then(|| net_data::NO_DATA_TIP.to_owned())
     }
 
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {

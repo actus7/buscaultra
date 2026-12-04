@@ -23,7 +23,6 @@ mod manager;
 mod network;
 mod ops;
 mod owner;
-mod poller;
 mod security;
 mod sensors;
 mod server;
@@ -140,6 +139,7 @@ fn run_service() -> windows_service::Result<()> {
     if let Some(c) = content::get() {
         c.shutdown();
     }
+    network::shutdown();
     status.set_service_status(set(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     // Threads de varredura/pipe são bloqueantes; encerra o processo de uma vez.
     std::process::exit(0);

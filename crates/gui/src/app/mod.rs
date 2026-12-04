@@ -134,6 +134,10 @@ pub struct App {
     /// Estado da aba Processos (TIME UI). Só o arquiteto edita este campo.
     processes: processes::ProcessesState,
     history: history::HistoryState,
+    /// Rede por processo (coluna Rede): medição em segundo plano, ligada à aba Processos.
+    net: processes::net_data::NetFeed,
+    /// Sensores (aba Desempenho): consulta em segundo plano enquanto a aba está aberta.
+    sensors: performance::SensorFeed,
     updater: crate::update::Updater,
     /// Última versão anunciada e último erro mostrado (avisos uma vez só).
     update_seen: Option<String>,
@@ -222,6 +226,8 @@ impl App {
             sampler,
             processes: processes::ProcessesState::default(),
             history: history::HistoryState::new(),
+            net: processes::net_data::NetFeed::new(ctx.clone()),
+            sensors: performance::SensorFeed::spawn(ctx.clone()),
             updater,
             update_seen: None,
             update_error_seen: None,
@@ -400,6 +406,7 @@ impl eframe::App for App {
         }
         self.filelock.show(ctx);
         self.sync_sampler(ctx);
+        self.sync_sensors();
         self.system.apply_shell(ctx, &self.prefs);
     }
 

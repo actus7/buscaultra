@@ -2,6 +2,18 @@
 
 Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referência. As versões anteriores estão só no arquivo principal.
 
+## [Unreleased]
+
+### Adicionado
+- **Sensores** (Desempenho, seção da CPU): temperatura por núcleo e do pacote, potência, clock e rotação das ventoinhas. O serviço lê pelo driver PawnIO, cujos módulos vêm embutidos e são conferidos por SHA-256. Sem o driver, os valores aparecem como `—`. Ainda não validado em hardware real.
+- **Rede por processo** (Processos, coluna Rede): taxas por processo, lidas pelo serviço via ETW ou medidas localmente quando o app roda elevado. Ainda não validado contra uma sessão ETW real.
+- **Página Sistema** (Configurações): estado do serviço, instalação do driver PawnIO, substituição do Gerenciador de Tarefas e início como administrador sem UAC.
+- **Executar nova tarefa**: executa um programa, pasta, documento ou endereço, opcionalmente como administrador, e guarda os últimos 10 itens.
+- **Editor do atalho de tarefas** nas Configurações (padrão Ctrl+Alt+Esc).
+
+### Alterado
+- O instalador não copia mais os módulos `.bin` do PawnIO soltos; eles ficam embutidos no serviço. As licenças do PawnIO e dos layouts de CPU continuam instaladas.
+
 ## [2.0.0] - 2026-12-04
 
 O BuscaUltra passa a ser também um gerenciador de tarefas. O Argus (AGPL-3.0) foi usado como referência para os recursos de processos, desempenho, histórico e serviços; veja `NOTICE`.

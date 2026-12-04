@@ -169,10 +169,13 @@ impl Drop for NetTracker {
         let mut props = Properties::bare();
         unsafe {
             let _ = ControlTraceW(self.session, PCWSTR::null(), props.as_mut(), EVENT_TRACE_CONTROL_STOP);
-            let _ = CloseTrace(self.trace);
         }
+        // ProcessTrace só retorna depois do STOP: espera a thread antes de fechar o trace.
         if let Some(consumer) = self.consumer.take() {
             let _ = consumer.join();
+        }
+        unsafe {
+            let _ = CloseTrace(self.trace);
         }
     }
 }

@@ -35,6 +35,8 @@ use errors::{process_error, refused, sys_error};
 
 /// Prazo de uma ação comum. Passou disso, a resposta é `Timeout` (a ação pode ter terminado).
 const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+/// Prazo da instalação do driver: download de até 120 s (curl) mais a execução do instalador.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
 /// Prazo da varredura de handles (cada caminho pode levar até ~15 s no helper).
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Caminhos por pedido de handles; mais que isso é recusado.
@@ -56,7 +58,8 @@ const PROTECTED_SERVICES: &[&str] = &[
     "BrokerInfrastructure",
 ];
 
-/// Pedidos que só leem status: qualquer cliente do pipe pode fazer.
+/// Pedidos que só leem status: qualquer cliente do pipe pode fazer. `NetworkSnapshot` fica
+/// de fora porque abre uma sessão ETW privilegiada.
 fn is_read_only(req: &Request) -> bool {
     matches!(
         req,
@@ -76,7 +79,6 @@ pub fn handle(caller: &Caller, req: Request) -> Response {
     if let Err(error) = caller.authorize() {
         return Response::Failed { error };
     }
-    // ponytail: NetworkSnapshot espera a API de snapshot do REDE-DISCO (network.rs).
     let sid = caller.sid();
     bounded(timeout_of(&req), move || act(req, sid))
 }
@@ -84,6 +86,7 @@ pub fn handle(caller: &Caller, req: Request) -> Response {
 fn timeout_of(req: &Request) -> Duration {
     match req {
         Request::FindHandles { .. } => SCAN_TIMEOUT,
+        Request::DriverInstall => INSTALL_TIMEOUT,
         _ => ACTION_TIMEOUT,
     }
 }
@@ -165,6 +168,7 @@ fn act(req: Request, sid: Option<String>) -> Response {
             .map(|()| Response::Ok),
         Request::FindHandles { paths } => find_handles(&paths).map(Response::Handles),
         Request::SensorSnapshot => Ok(Response::Sensors(sensors::sensor_snapshot())),
+        Request::NetworkSnapshot => crate::network::snapshot().map(Response::Network),
         Request::DriverInstall => driver::install().map(|()| Response::Driver(driver::status())),
         Request::TaskManagerEnable => taskmgr::enable().map(|()| Response::Ok),
         Request::TaskManagerDisable => taskmgr::disable().map(|()| Response::Ok),
@@ -392,6 +396,16 @@ fn admin_startup_enable(sid: Option<&str>) -> Result<(), ActionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_snapshot_starts_a_privileged_session_so_it_needs_authorization() {
+        assert!(!is_read_only(&Request::NetworkSnapshot));
+    }
+
+    #[test]
+    fn driver_install_gets_more_time_than_its_download() {
+        assert!(timeout_of(&Request::DriverInstall) > Duration::from_secs(120));
+    }
 
     #[test]
     fn second_privileged_action_is_refused_until_the_first_ends() {

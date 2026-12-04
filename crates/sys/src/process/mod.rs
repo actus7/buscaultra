@@ -11,6 +11,7 @@ pub mod model;
 
 mod cpu;
 pub mod net;
+pub mod net_meter;
 mod list;
 pub(crate) mod priority;
 mod users;

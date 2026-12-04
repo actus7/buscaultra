@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Sensors** (Performance, CPU section): temperature per core and for the package, power, clock and fan speed. The service reads them through the PawnIO driver, whose modules are embedded and checked by SHA-256. Without the driver, values show `—`. Not yet validated on real hardware.
+- **Network per process** (Processes, Network column): rates per process, read by the service through ETW or, when the app runs elevated, measured locally. Not yet validated against a real ETW session.
+- **System page** (Settings): service state, PawnIO driver installation, Task Manager replacement and administrator start without UAC.
+- **Run new task**: runs a program, folder, document or address, optionally as administrator, and keeps the last 10 entries.
+- **Task hotkey** editor in Settings (default Ctrl+Alt+Esc).
+
+### Changed
+- The installer no longer copies the PawnIO `.bin` modules loose; they are embedded in the service. The PawnIO and CPU-layout licenses are still installed.
+
 ## [2.0.0] - 2026-12-04
 
 BuscaUltra becomes a task manager as well as a search tool. The Argus task manager (AGPL-3.0) was used as a reference for the process, performance, history and service features; see `NOTICE`.

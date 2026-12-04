@@ -14,6 +14,7 @@ use buscaultra_view::process_model::{self, friendly_name, Grouping, Query, Row, 
 use eframe::egui;
 
 use super::commands::{self, Reply, Verb};
+use super::net_data::NetFeed;
 use super::rules::{self, RuleForm};
 use super::selection::Selection;
 use crate::table::TableState;
@@ -120,7 +121,7 @@ impl ProcessesState {
     }
 
     /// Reconstrói as linhas se `snap` for outro ou a consulta mudou. Barato no resto dos quadros.
-    pub fn refresh(&mut self, snap: &Arc<Snapshot>) {
+    pub fn refresh(&mut self, snap: &Arc<Snapshot>, net: &NetFeed) {
         let Roster::Ready(procs) = &snap.roster else { return };
         let same = self.snapshot.as_ref().is_some_and(|s| Arc::ptr_eq(s, snap));
         if same && !self.dirty {
@@ -128,7 +129,7 @@ impl ProcessesState {
         }
         self.snapshot = Some(Arc::clone(snap));
         self.dirty = false;
-        self.procs = Arc::clone(procs);
+        self.procs = net.apply(procs);
         self.prune_to_live();
         let query = Query { grouping: self.grouping, sort: self.sort, filter: &self.filter, collapsed: &self.collapsed, paths: &self.paths };
         let rows = process_model::build(&self.procs, &query);

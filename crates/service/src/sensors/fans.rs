@@ -1,24 +1,29 @@
-//! Conversão das leituras de tacômetro (Nuvoton NCT67xx) em RPM. Função pura, sem hardware.
+//! Conversão do contador de tacômetro dos Nuvoton NCT67xx em RPM. Função pura, sem hardware.
 
-/// Constante do contador de tacômetro dos NCT67xx: RPM = 1 350 000 / contagem.
-const TACH_CLOCK_DIVISOR: u32 = 1_350_000;
-/// Contagem máxima: ventoinha parada ou leitura inválida.
-const TACH_STOPPED: u16 = 0xFFFF;
+/// Constante do tacômetro: RPM = 1 350 000 / contagem.
+const TACH_CLOCK: f64 = 1_350_000.0;
+/// Contagem de 13 bits: byte alto são os bits 12:5, byte baixo os bits 4:0.
+const COUNT_MASK: u16 = 0x1fff;
+/// Contagem máxima do contador de 13 bits: ventoinha parada.
+const STOPPED: u16 = 0x1fff;
+/// Faixa aceita para uma ventoinha real, em RPM.
+const MAX_RPM: f64 = 20_000.0;
 
-/// Converte o contador de 16 bits (byte alto, byte baixo) em RPM. `None` se parada ou inválido.
-pub fn nuvoton_rpm(high: u8, low: u8) -> Option<u32> {
-    let count = u16::from_be_bytes([high, low]);
-    if count == 0 || count == TACH_STOPPED {
+/// RPM de uma ventoinha. `None` se parada, sem leitura ou fora da faixa.
+pub fn fan_rpm(high: u8, low: u8) -> Option<u32> {
+    let count = ((u16::from(high) << 5) | u16::from(low & 31)) & COUNT_MASK;
+    if count == 0 || count == STOPPED {
         return None;
     }
-    Some(TACH_CLOCK_DIVISOR / u32::from(count))
+    let rpm = TACH_CLOCK / f64::from(count);
+    (rpm.is_finite() && rpm <= MAX_RPM).then_some(rpm as u32)
 }
 
-/// RPM de cada ventoinha válida, na ordem das leituras (ventoinhas paradas são omitidas).
-pub fn fan_rpms(readings: &[(u8, u8)]) -> Vec<u32> {
+/// RPM das ventoinhas que giram, na ordem das leituras (paradas são omitidas).
+pub fn running_fans(readings: &[(u8, u8)]) -> Vec<u32> {
     readings
         .iter()
-        .filter_map(|&(high, low)| nuvoton_rpm(high, low))
+        .filter_map(|&(high, low)| fan_rpm(high, low))
         .collect()
 }
 
@@ -27,20 +32,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_counter_to_rpm() {
-        // 0x0960 = 2400 -> 1 350 000 / 2400 = 562 rpm
-        assert_eq!(nuvoton_rpm(0x09, 0x60), Some(562));
+    fn counter_of_1125_is_1200_rpm() {
+        // (1125 >> 5) = 35, (1125 & 31) = 5
+        assert_eq!(fan_rpm(35, 5), Some(1200));
     }
 
     #[test]
     fn stopped_or_zero_counter_has_no_rpm() {
-        assert_eq!(nuvoton_rpm(0x00, 0x00), None);
-        assert_eq!(nuvoton_rpm(0xFF, 0xFF), None);
+        assert_eq!(fan_rpm(0, 0), None);
+        assert_eq!(fan_rpm(0xff, 0x1f), None);
     }
 
     #[test]
-    fn fan_list_skips_stopped_fans_and_keeps_order() {
-        let readings = [(0x09, 0x60), (0xFF, 0xFF), (0x0B, 0xB8)];
-        assert_eq!(fan_rpms(&readings), vec![562, 450]);
+    fn implausible_speed_is_dropped() {
+        // contagem 1 -> 1 350 000 rpm, acima do limite
+        assert_eq!(fan_rpm(0, 1), None);
+    }
+
+    #[test]
+    fn running_list_skips_stopped_fans_and_keeps_order() {
+        let readings = [(35, 5), (0xff, 0x1f), (0x2d, 0x0a)];
+        assert_eq!(running_fans(&readings), vec![1200, 1350000 / 1450]);
     }
 }

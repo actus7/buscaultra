@@ -4,6 +4,7 @@ mod cores;
 mod detail;
 mod device;
 mod fmt;
+mod sensors;
 mod sidebar;
 mod state;
 
@@ -14,6 +15,7 @@ use super::App;
 use crate::prefs::Tab;
 use crate::theme;
 use device::Device;
+pub(super) use sensors::SensorFeed;
 pub(super) use state::PerfState;
 
 /// Opção de linha de comando que abre a aba no dispositivo indicado (`--perf gpu0`).
@@ -23,6 +25,15 @@ impl App {
     /// Coleta só com a aba visível. Fora dela, a thread fica pausada, a não ser que haja regras de
     /// processo (roster lento) ou bandeja/monitores ligados (CPU e hardware a cada segundo, sem avisar a interface).
     /// Chamada a cada quadro (o envio só acontece quando a cadência ou as regras mudam).
+    /// Consulta os sensores só com a aba Desempenho visível e entrega a última leitura.
+    pub(super) fn sync_sensors(&mut self) {
+        let reading = self.visible && self.prefs.tab == Tab::Desempenho;
+        self.sensors.set_open(reading);
+        if let Some(latest) = self.sensors.latest() {
+            self.desempenho.set_sensors(latest);
+        }
+    }
+
     pub(super) fn sync_sampler(&mut self, ctx: &egui::Context) {
         if let Some(rules) = self.processes.take_rules_update() {
             self.sampler.set_rules(rules);

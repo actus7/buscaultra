@@ -11,6 +11,7 @@ use eframe::egui::{self, vec2, RichText, Sense};
 use super::cores;
 use super::device::{self, Device};
 use super::fmt;
+use super::sensors;
 use super::state::PerfState;
 use crate::{charts, theme};
 
@@ -105,6 +106,15 @@ fn cpu(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Hardwa
     if let Some(cpu) = hw.map(|h| &h.cpu) {
         cpu_facts(ui, cpu);
     }
+    sensors_section(ui, state);
+}
+
+/// Seção de sensores do serviço (temperatura, potência, clock e ventoinhas).
+fn sensors_section(ui: &mut egui::Ui, state: &PerfState) {
+    let p = theme::palette(ui.ctx());
+    ui.add_space(12.0);
+    ui.label(RichText::new("Sensores").font(theme::semibold(15.0)).color(p.text2));
+    facts(ui, "sensor_facts", &sensors::rows(state.sensors()));
 }
 
 fn cpu_facts(ui: &mut egui::Ui, cpu: &Cpu) {

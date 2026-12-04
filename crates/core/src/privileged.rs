@@ -123,9 +123,14 @@ pub enum DriverState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SensorSnapshot {
     pub driver: Option<DriverState>,
+    /// Temperatura do pacote (Intel) ou Tctl (AMD).
     pub cpu_temperature_c: Option<f32>,
+    /// Temperatura de cada núcleo lógico lido (Intel). Vazio = sem leitura por núcleo.
+    #[serde(default)]
+    pub core_temperatures_c: Vec<f32>,
     pub cpu_power_w: Option<f32>,
     pub cpu_clock_mhz: Option<u32>,
+    /// RPM das ventoinhas que estão girando (paradas ficam de fora).
     pub fan_rpm: Vec<u32>,
 }
 
