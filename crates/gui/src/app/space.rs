@@ -537,6 +537,7 @@ impl App {
                 self.prefs.tab = Tab::Busca;
                 self.search_in(&folder);
             }
+            other @ (MenuChoice::ShowProcess(_) | MenuChoice::SpaceOf(_)) => self.apply_menu(other),
             MenuChoice::Act(Action::Rename(_)) => self.toast("Para renomear, use a busca por nome."),
             MenuChoice::Act(action @ Action::Delete { permanent }) => {
                 let what = format!("\"{}\" ({})", row.name, format::size(row.size));

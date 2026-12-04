@@ -8,6 +8,7 @@ mod layout;
 mod menu;
 mod performance;
 mod preview;
+mod processes;
 mod scope;
 mod settings;
 mod space;
@@ -18,6 +19,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use buscaultra_core::protocol::{SearchParams, SearchResponse, StatusResponse};
+use buscaultra_sys::rules;
 use buscaultra_sys::sampler::{self, SamplerHandle};
 use eframe::egui::{self, Align, RichText};
 
@@ -108,6 +110,8 @@ pub struct App {
     perf: crate::perf::Perf,
     /// Amostragem de CPU e memória (aba Desempenho).
     sampler: SamplerHandle,
+    /// Estado da aba Processos (TIME UI). Só o arquiteto edita este campo.
+    processes: processes::ProcessesState,
     updater: crate::update::Updater,
     /// Última versão anunciada e último erro mostrado (avisos uma vez só).
     update_seen: Option<String>,
@@ -192,8 +196,11 @@ impl App {
             perf: crate::perf::Perf::new(),
             sampler: {
                 let repaint = ctx.clone();
-                sampler::spawn(move || repaint.request_repaint())
+                let sampler = sampler::spawn(move || repaint.request_repaint());
+                sampler.set_rules(rules::load().into());
+                sampler
             },
+            processes: processes::ProcessesState::default(),
             updater,
             update_seen: None,
             update_error_seen: None,
@@ -411,7 +418,7 @@ impl App {
     fn install_service(&mut self) {
         let result = std::env::current_exe()
             .map_err(|e| e.to_string())
-            .map(|exe| exe.with_file_name("buscaultra-service.exe"))
+            .map(|exe| exe.with_file_name(buscaultra_sys::actions::SERVICE_IMAGE))
             .and_then(|svc| {
                 if svc.exists() {
                     shell::run_elevated(&svc.to_string_lossy(), "install")

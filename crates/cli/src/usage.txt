@@ -15,3 +15,7 @@ bu agents install <ids|--detected|--all>
 bu agents uninstall <ids|--all>
 bu agents snippet          JSON para configurar outros agentes
 (para buscar a palavra "mcp" ou "agents": bu -- mcp)
+
+bu ps [filtro]             processos (PID, nome, memória, threads, usuário)
+bu kill <pid|nome> [--tree] encerra o processo (ou a árvore); nome precisa ser único
+(para buscar a palavra "ps" ou "kill": bu -- ps)

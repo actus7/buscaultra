@@ -1,0 +1,16 @@
+//! Processos: roster, CPU, memória, identidade, fatos sob demanda e sessões.
+//! Tipos públicos em `model`; cada time edita os próprios submódulos.
+
+pub mod collect;
+pub mod facts;
+pub mod identity;
+pub mod model;
+
+mod cpu;
+mod list;
+pub(crate) mod priority;
+mod users;
+mod version;
+mod visible;
+
+pub use model::*;

@@ -17,6 +17,7 @@ use std::io::Write;
 use std::time::Duration;
 
 mod mcp;
+mod processes;
 mod tools;
 
 use buscaultra_core::agents;
@@ -41,6 +42,8 @@ fn main() {
             return;
         }
         Some("agents") => std::process::exit(agents_cmd(std::env::args().skip(2).collect())),
+        Some("ps") => std::process::exit(processes::ps(&std::env::args().skip(2).collect::<Vec<_>>())),
+        Some("kill") => std::process::exit(processes::kill(&std::env::args().skip(2).collect::<Vec<_>>())),
         _ => {}
     }
     let mut args = std::env::args().skip(1);

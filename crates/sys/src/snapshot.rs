@@ -1,6 +1,10 @@
 //! Fotografia de CPU e memória, lida das APIs do Windows.
 
 use std::mem::size_of;
+use std::sync::Arc;
+
+use crate::error::SysError;
+use crate::process::Process;
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -14,6 +18,16 @@ const PERCENT_MAX: f64 = 100.0;
 pub struct Snapshot {
     pub cpu: CpuUsage,
     pub memory: MemoryUsage,
+    /// Roster de processos: só vem com a cadência `Cadence::Processes`.
+    pub roster: Roster,
+}
+
+/// Estado do roster num snapshot: não coletado (outra cadência), falho (com o motivo) ou pronto.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Roster {
+    NotCollected,
+    Failed(SysError),
+    Ready(Arc<[Process]>),
 }
 
 /// Uso de CPU em `0.0..=100.0`, total e por núcleo.
@@ -94,6 +108,7 @@ pub fn take_snapshot(prev: Option<&CpuSample>) -> Option<(Snapshot, CpuSample)> 
     let snapshot = Snapshot {
         cpu: cpu_delta_percent(before, &now.times),
         memory: read_memory()?,
+        roster: Roster::NotCollected,
     };
     Some((snapshot, now))
 }

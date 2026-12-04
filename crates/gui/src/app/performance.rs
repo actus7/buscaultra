@@ -17,6 +17,7 @@ impl App {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let cadence = match (self.visible && !minimized, self.prefs.tab) {
             (true, Tab::Desempenho) => Cadence::Foreground,
+            (true, Tab::Processos) => Cadence::Processes,
             _ => Cadence::Paused,
         };
         self.sampler.set_cadence(cadence);

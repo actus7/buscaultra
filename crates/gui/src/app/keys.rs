@@ -35,6 +35,10 @@ impl App {
             return;
         }
         self.global_keys(ctx);
+        if self.prefs.tab == Tab::Processos {
+            self.process_keys(ctx);
+            return;
+        }
         let search_focused = ctx.memory(|m| m.has_focus(self.search_id));
         if self.prefs.tab != Tab::Busca {
             return;

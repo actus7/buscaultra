@@ -7,7 +7,7 @@ use super::App;
 use buscaultra_core::search::Row;
 
 use crate::actions::{Action, TextKind};
-use crate::prefs::SavedSearch;
+use crate::prefs::{SavedSearch, Tab};
 use crate::theme;
 
 use crate::widgets::menu_item as item;
@@ -18,6 +18,10 @@ const CONTEXT_MENU_W: f32 = 260.0;
 pub(super) enum MenuChoice {
     Act(Action),
     SearchIn(String),
+    /// Abre a aba Processos com o executável (pelo nome) selecionado.
+    ShowProcess(String),
+    /// Abre o Espaço na pasta.
+    SpaceOf(String),
 }
 
 /// Monta o menu de contexto. `single` = o item, quando só um está selecionado.
@@ -64,7 +68,13 @@ pub(super) fn context_menu(ui: &mut egui::Ui, single: Option<&Row>) -> Option<Me
     if let Some(r) = single {
         let (label, folder) = if r.is_dir { ("Buscar dentro desta pasta", r.full_path()) } else { ("Buscar na mesma pasta", r.path.clone()) };
         if item(ui, label, "") {
-            pick(MenuChoice::SearchIn(folder));
+            pick(MenuChoice::SearchIn(folder.clone()));
+        }
+        if item(ui, "Espaço da pasta", "") {
+            pick(MenuChoice::SpaceOf(folder));
+        }
+        if !r.is_dir && buscaultra_view::format::ext_of(&r.name) == "exe" && item(ui, "Mostrar processo", "") {
+            pick(MenuChoice::ShowProcess(r.name.clone()));
         }
         if item(ui, "Renomear", "F2") {
             pick(MenuChoice::Act(Action::Rename(String::new())));
@@ -133,6 +143,14 @@ impl App {
         match choice {
             MenuChoice::Act(action) => self.act(action),
             MenuChoice::SearchIn(folder) => self.search_in(&folder),
+            MenuChoice::ShowProcess(name) => {
+                self.processes.focus_name = Some(name);
+                self.set_tab(Tab::Processos);
+            }
+            MenuChoice::SpaceOf(folder) => {
+                self.set_tab(Tab::Espaco);
+                self.space_open(folder, true);
+            }
         }
     }
 

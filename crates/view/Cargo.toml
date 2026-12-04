@@ -11,3 +11,4 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
+buscaultra-sys.workspace = true

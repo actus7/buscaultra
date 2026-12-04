@@ -102,9 +102,10 @@ impl App {
     }
 
     /// Conteúdo de uma aba que não é Busca nem Espaço.
-    pub(super) fn tab_content(&self, ui: &mut egui::Ui, tab: Tab) {
+    pub(super) fn tab_content(&mut self, ui: &mut egui::Ui, tab: Tab) {
         match tab {
             Tab::Desempenho => self.performance_view(ui),
+            Tab::Processos => self.process_view(ui),
             _ => placeholder(ui, tab),
         }
     }

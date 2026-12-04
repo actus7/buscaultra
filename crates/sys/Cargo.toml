@@ -1,6 +1,6 @@
 [package]
 name = "buscaultra-sys"
-description = "BuscaUltra: coleta de dados do Windows (CPU, memória, processos)"
+description = "BuscaUltra: coleta de dados e ações do Windows (CPU, memória, processos)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,23 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 windows = { workspace = true, features = [
   "Wdk_System_SystemInformation",
+  "Wdk_System_Threading",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
+  "Win32_System_Memory",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
 ] }

@@ -386,6 +386,8 @@ fn scrollbar(ui: &egui::Ui, p: &Palette, body: Rect, id: &str, total: usize, sta
 }
 
 fn paint_rows<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src: &S, focused: bool, hover: Option<Pos2>) {
+    // Calculado uma vez por quadro: `cursor()` pode ser uma busca linear sobre todas as linhas.
+    let cursor = if focused { src.cursor() } else { None };
     for i in g.first..g.last {
         let rect = Rect::from_min_size(egui::pos2(g.rect.left(), g.y(i)), egui::vec2(g.rect.width(), g.row_h));
         let pill = rect.shrink2(egui::vec2(ROW_INSET, 1.0));
@@ -398,7 +400,7 @@ fn paint_rows<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src:
         } else if hover.is_some_and(|h| rect.contains(h)) {
             painter.rect_filled(pill, ROW_RADIUS, p.hover);
         }
-        if focused && src.cursor() == Some(i) {
+        if cursor == Some(i) {
             painter.rect_stroke(pill, ROW_RADIUS, Stroke::new(1.0, p.sel_line), egui::StrokeKind::Inside);
         }
         paint_cells(painter, p, g, src, rect, i);

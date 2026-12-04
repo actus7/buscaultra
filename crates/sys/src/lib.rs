@@ -1,4 +1,8 @@
-//! Coleta de dados do Windows (sem interface).
+//! Coleta de dados e ações do Windows (sem interface).
 
+pub mod actions;
+pub mod error;
+pub mod process;
+pub mod rules;
 pub mod sampler;
 pub mod snapshot;
