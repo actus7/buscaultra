@@ -23,7 +23,7 @@ fn names(i: &Index, q: &str) -> Vec<String> {
     names_opts(i, q, &SearchOptions::default(), SortField::Name)
 }
 fn names_opts(i: &Index, q: &str, o: &SearchOptions, s: SortField) -> Vec<String> {
-    let out = execute(i, q, o, s, false, &content_filter_plain).unwrap();
+    let out = execute(i, q, o, &[(s, false)], &content_filter_plain).unwrap();
     rows(i, &out.ids).into_iter().map(|r| r.name).collect()
 }
 
@@ -97,8 +97,7 @@ fn exclusions_and_sort() {
             &i,
             "relat",
             &SearchOptions::default(),
-            SortField::Name,
-            false,
+            &[(SortField::Name, false)],
             &content_filter_plain,
         )
         .unwrap()
@@ -116,8 +115,7 @@ fn rejects_global_filters_inside_or_and_not() {
                 &i,
                 q,
                 &SearchOptions::default(),
-                SortField::Name,
-                false,
+                &[(SortField::Name, false)],
                 &content_filter_plain
             )
             .is_err()
@@ -137,8 +135,7 @@ fn combines_regex_with_metadata_filters() {
         "^relat",
         Some("ext:pdf size:>1mb"),
         &opts,
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &content_filter_plain,
     )
     .unwrap();
@@ -148,8 +145,7 @@ fn combines_regex_with_metadata_filters() {
         "^relat",
         Some("ext:pdf size:<1mb"),
         &opts,
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &content_filter_plain,
     )
     .unwrap();
@@ -159,8 +155,7 @@ fn combines_regex_with_metadata_filters() {
         "mp3 | relat",
         Some("ext:pdf"),
         &SearchOptions::default(),
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &content_filter_plain,
     )
     .unwrap();
@@ -176,8 +171,7 @@ fn folder_filter_is_not_highlighted() {
         "musica",
         Some(r#""C:\Users\Ana\""#),
         &SearchOptions::default(),
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &content_filter_plain,
     )
     .unwrap();
@@ -223,8 +217,7 @@ fn content_hint_prunes_before_reading() {
         &i,
         "ext:txt content:teste",
         &SearchOptions::default(),
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &read_all,
     )
     .unwrap();
@@ -234,8 +227,7 @@ fn content_hint_prunes_before_reading() {
         &i,
         "content:teste",
         &SearchOptions::default(),
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &read_all,
     )
     .unwrap();
@@ -266,8 +258,7 @@ fn content_results_are_revalidated_after_index_changes() {
         &i,
         "ext:txt content:teste",
         &SearchOptions::default(),
-        SortField::Name,
-        false,
+        &[(SortField::Name, false)],
         &read_content,
     )
     .unwrap();
@@ -319,4 +310,45 @@ fn natural_order() {
     assert_eq!(natural_cmp("a2", "a10"), Ordering::Less);
     assert_eq!(natural_cmp("a010", "a10"), Ordering::Equal);
     assert_eq!(natural_cmp("b", "a10"), Ordering::Greater);
+}
+
+#[test]
+fn sorts_by_several_keys_in_priority_order() {
+    let mut v = Volume::new("C:", Method::Walk, 0);
+    v.set(2, 0, "b.txt", 0);
+    v.set_meta(2, 10, 0, 0);
+    v.set(3, 0, "a.txt", 0);
+    v.set_meta(3, 10, 0, 0);
+    v.set(4, 0, "c.txt", 0);
+    v.set_meta(4, 5, 0, 0);
+    let i = Index::new();
+    i.put_volume(Arc::new(RwLock::new(v)));
+    let by = |keys: &[(SortField, bool)]| -> Vec<String> {
+        let out = execute(
+            &i,
+            "",
+            &SearchOptions::default(),
+            keys,
+            &content_filter_plain,
+        )
+        .unwrap();
+        rows(&i, &out.ids).into_iter().map(|r| r.name).collect()
+    };
+    assert_eq!(
+        by(&[(SortField::Size, true), (SortField::Name, false)]),
+        ["a.txt", "b.txt", "c.txt"]
+    );
+    assert_eq!(
+        by(&[(SortField::Size, true), (SortField::Name, true)]),
+        ["b.txt", "a.txt", "c.txt"]
+    );
+    assert_eq!(
+        by(&[(SortField::Size, false), (SortField::Name, true)]),
+        ["c.txt", "b.txt", "a.txt"]
+    );
+    assert_eq!(
+        by(&[]),
+        ["a.txt", "b.txt", "c.txt"],
+        "sem chaves: nome crescente"
+    );
 }

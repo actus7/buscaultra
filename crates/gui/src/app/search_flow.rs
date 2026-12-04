@@ -1,6 +1,14 @@
 //! Busca: envia consultas ao serviço, recebe respostas e atualiza a lista e o status.
 
 use super::*;
+use buscaultra_core::search::SortField;
+
+/// Divide as colunas da Busca em ordem principal, sentido e desempates. Sem colunas,
+/// a ordem padrão é nome crescente.
+fn search_sort(keys: &[(SortField, bool)]) -> (SortField, bool, Vec<(SortField, bool)>) {
+    let (sort, descending) = keys.first().copied().unwrap_or((SortField::Name, false));
+    (sort, descending, keys.iter().skip(1).copied().collect())
+}
 
 impl App {
     pub(super) fn params(&self) -> SearchParams {
@@ -14,12 +22,14 @@ impl App {
         } else {
             self.query.clone()
         };
+        let (sort, descending, then_by) = search_sort(self.prefs.sort.keys());
         SearchParams {
             query,
             filter_query: filter_query(self.prefs.scope.as_deref(), &[&self.chip, &self.date_filter, &self.size_filter]),
             options,
-            sort: self.prefs.sort,
-            descending: self.prefs.descending,
+            sort,
+            descending,
+            then_by,
             offset: 0,
             count: PAGE,
             snapshot: None,

@@ -34,6 +34,9 @@ pub enum SortField {
     Created,
 }
 
+/// Chaves de ordenação aceitas numa busca; as extras são ignoradas.
+pub const MAX_SORT_KEYS: usize = 4;
+
 /// Resultado: `(id do volume << 32) | índice da entrada`.
 pub type ResultId = u64;
 

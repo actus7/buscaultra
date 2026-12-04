@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use buscaultra_sys::process::{Process, ProcessKey};
 
+use crate::sort::SortSpec;
+
 pub mod collation;
 pub mod columns_io;
 mod display;
@@ -58,16 +60,11 @@ pub enum SortKey {
     Gpu,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Sort {
-    pub key: SortKey,
-    pub descending: bool,
-}
-
 /// Entrada de `build`. `paths` vem do cache de fatos da UI (busca por caminho).
 pub struct Query<'a> {
     pub grouping: Grouping,
-    pub sort: Sort,
+    /// Colunas ordenadas (vazio = pelo nome).
+    pub sort: SortSpec<SortKey>,
     /// Texto digitado; casa com nome, PID ou usuário (e caminho, se houver em `paths`).
     pub filter: &'a str,
     /// Árvore: quem está recolhido. Por padrão tudo aberto.
@@ -108,9 +105,9 @@ pub fn build(procs: &[Process], query: &Query<'_>) -> Vec<Row> {
     let needle = filter::needle(query.filter);
     let shown = filter::mask(procs, &needle, query.paths);
     match query.grouping {
-        Grouping::Apps => groups::apps(procs, &shown, query.sort),
-        Grouping::Users => groups::users(procs, &shown, query.sort),
-        Grouping::List => groups::list(procs, &shown, query.sort),
+        Grouping::Apps => groups::apps(procs, &shown, &query.sort),
+        Grouping::Users => groups::users(procs, &shown, &query.sort),
+        Grouping::List => groups::list(procs, &shown, &query.sort),
         Grouping::Tree => tree::rows(procs, &shown, query, !needle.is_empty()),
     }
 }
@@ -203,7 +200,7 @@ mod tests {
         let (c, p) = (HashSet::new(), HashMap::new());
         let q = Query {
             grouping: Grouping::Apps,
-            sort: Sort::default(),
+            sort: SortSpec::default(),
             filter: "",
             collapsed: &c,
             paths: &p,

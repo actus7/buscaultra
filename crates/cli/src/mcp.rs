@@ -294,6 +294,7 @@ fn search_files(args: &Value) -> Result<String, String> {
         },
         sort,
         descending: flag(args, "descending")?,
+        then_by: Vec::new(),
         offset: 0,
         count: limit.min(MAX_ROWS),
         snapshot: None,

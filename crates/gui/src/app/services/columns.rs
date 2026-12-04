@@ -1,6 +1,10 @@
 //! Colunas da aba Serviços, rótulos em pt-BR e o adaptador `TableSource` sobre a lista filtrada.
 
+use std::cmp::Ordering;
+
+use buscaultra_core::search::natural_cmp;
 use buscaultra_sys::services::{Service, ServiceState, StartType};
+use buscaultra_view::sort::SortSpec;
 use eframe::egui::FontId;
 
 use crate::table::{fit_columns, Cell, Column, Lead, TableSource, simple_job};
@@ -75,7 +79,49 @@ fn cell_text(service: &Service, key: &str) -> String {
     }
 }
 
-/// Linhas visíveis: `order` aponta para `rows` depois do filtro.
+/// Índices de `rows` que casam com o filtro (`query` já em minúsculas), ordenados pelas colunas de
+/// `sort`. Sem colunas, fica a ordem da coleta.
+pub fn visible(rows: &[Service], query: &str, sort: &SortSpec<&'static str>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).filter(|&i| matches(&rows[i], query)).collect();
+    if !sort.is_empty() {
+        order.sort_by(|&a, &b| sort.compare(&rows[a], &rows[b], compare));
+    }
+    order
+}
+
+/// Ordem crescente de uma coluna. Texto em ordem natural e sem caixa; PID numérico; status e tipo
+/// de início na ordem lógica (rodando e automáticos primeiro).
+fn compare(key: &str, a: &Service, b: &Service) -> Ordering {
+    match key {
+        "state" => state_rank(a.state).cmp(&state_rank(b.state)),
+        "start" => start_rank(a.start_type).cmp(&start_rank(b.start_type)),
+        "pid" => a.pid.cmp(&b.pid),
+        _ => natural_cmp(&cell_text(a, key).to_lowercase(), &cell_text(b, key).to_lowercase()),
+    }
+}
+
+fn state_rank(state: ServiceState) -> u8 {
+    match state {
+        ServiceState::Running => 0,
+        ServiceState::StartPending | ServiceState::ContinuePending => 1,
+        ServiceState::PausePending | ServiceState::StopPending => 2,
+        ServiceState::Paused => 3,
+        ServiceState::Stopped => 4,
+        ServiceState::Unknown => 5,
+    }
+}
+
+fn start_rank(start: StartType) -> u8 {
+    match start {
+        StartType::Automatic => 0,
+        StartType::AutomaticDelayed => 1,
+        StartType::Manual => 2,
+        StartType::Disabled => 3,
+        StartType::Unknown => 4,
+    }
+}
+
+/// Linhas visíveis: `order` aponta para `rows` depois do filtro e da ordenação.
 pub struct ServiceRows<'a> {
     pub rows: &'a [Service],
     pub order: &'a [usize],
@@ -180,5 +226,35 @@ mod tests {
             keys(1000.0),
             vec!["name", "state", "start", "pid", "account"]
         );
+    }
+
+    #[test]
+    fn second_column_breaks_ties_of_the_first() {
+        let mut rows = [
+            service("b", "Serviço 10", ""),
+            service("a", "Serviço 2", ""),
+            service("c", "Serviço 1", ""),
+        ];
+        rows[0].state = ServiceState::Running;
+        rows[1].state = ServiceState::Running;
+        let mut sort = SortSpec::default();
+        sort.cycle("state");
+        sort.cycle("name");
+        assert_eq!(visible(&rows, "", &sort), vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn cycle_ascending_descending_then_collection_order() {
+        let mut rows = [service("a", "a", ""), service("b", "b", ""), service("c", "c", "")];
+        rows[0].pid = 30;
+        rows[1].pid = 0;
+        rows[2].pid = 10;
+        let mut sort = SortSpec::default();
+        sort.cycle("pid");
+        assert_eq!(visible(&rows, "", &sort), vec![1, 2, 0]);
+        sort.cycle("pid");
+        assert_eq!(visible(&rows, "", &sort), vec![0, 2, 1]);
+        sort.cycle("pid");
+        assert_eq!(visible(&rows, "", &sort), vec![0, 1, 2]);
     }
 }

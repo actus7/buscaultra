@@ -34,6 +34,11 @@ impl<K: Copy + PartialEq> SortSpec<K> {
         }
     }
 
+    /// Tira a coluna da ordenação (as seguintes sobem uma posição).
+    pub fn remove(&mut self, key: K) {
+        self.keys.retain(|(k, _)| *k != key);
+    }
+
     /// Posição (0 = principal) e sentido da coluna, se ela estiver ordenada.
     pub fn get(&self, key: K) -> Option<(usize, bool)> {
         self.keys.iter().position(|(k, _)| *k == key).map(|i| (i, self.keys[i].1))

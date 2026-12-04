@@ -95,6 +95,7 @@ fn main() {
         options: opts,
         sort,
         descending: desc,
+        then_by: Vec::new(),
         offset: 0,
         count: 0,
         snapshot: None,

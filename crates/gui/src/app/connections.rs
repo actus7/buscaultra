@@ -68,7 +68,8 @@ struct View {
     conns: Arc<[Connection]>,
     owners: Owners,
     filter: String,
-    sort: Option<(&'static str, bool)>,
+    sort: SortSpec<&'static str>,
+    rates: Option<Rates>,
     grouped: bool,
     entries: Arc<[Entry]>,
 }
@@ -83,12 +84,16 @@ struct SummaryCache {
 
 impl SummaryCache {
     fn is_for(&self, conns: &Arc<[Connection]>, owners: &Owners, rates: Option<&Rates>) -> bool {
-        let same_rates = match (&self.rates, rates) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        Arc::ptr_eq(&self.conns, conns) && Arc::ptr_eq(&self.owners, owners) && same_rates
+        Arc::ptr_eq(&self.conns, conns) && Arc::ptr_eq(&self.owners, owners) && same_rates(self.rates.as_ref(), rates)
+    }
+}
+
+/// Mesma medição de taxas (ou ausência dela nos dois lados).
+fn same_rates(a: Option<&Rates>, b: Option<&Rates>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
     }
 }
 
@@ -100,22 +105,29 @@ struct State {
     /// Resumo da amostra atual; refeito só quando a amostra, o dono ou as taxas trocam.
     summary: Option<SummaryCache>,
     table: TableState,
-    sort: Option<(&'static str, bool)>,
+    /// Colunas ordenadas, em ordem de prioridade (clicar cicla a coluna).
+    sort: SortSpec<&'static str>,
     /// Cabeçalhos por app (botão "Agrupar por app").
     grouped: bool,
     selected: Option<Connection>,
     dialog: Option<Dialog>,
 }
 
-/// Linhas visíveis, reaproveitadas enquanto amostra, dono, filtro e ordem não mudam.
-fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, filter: &str) -> Arc<[Entry]> {
-    let (sort, grouped) = (state.sort, state.grouped);
+/// Linhas visíveis, reaproveitadas enquanto amostra, dono, taxas, filtro e ordem não mudam.
+fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, filter: &str, rates: Option<&Rates>) -> Arc<[Entry]> {
+    let grouped = state.grouped;
     if let Some(v) = &state.view {
-        if Arc::ptr_eq(&v.conns, conns) && Arc::ptr_eq(&v.owners, owners) && v.filter == filter && v.sort == sort && v.grouped == grouped {
+        let same = Arc::ptr_eq(&v.conns, conns)
+            && Arc::ptr_eq(&v.owners, owners)
+            && v.filter == filter
+            && v.sort == state.sort
+            && v.grouped == grouped
+            && same_rates(v.rates.as_ref(), rates);
+        if same {
             return Arc::clone(&v.entries);
         }
     }
-    let rows = columns::visible(conns, owners, filter, sort);
+    let rows = columns::visible(conns, owners, filter, &state.sort, rates);
     let entries: Arc<[Entry]> = if grouped {
         columns::grouped(conns, owners, &rows).into()
     } else {
@@ -125,7 +137,8 @@ fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, f
         conns: Arc::clone(conns),
         owners: Arc::clone(owners),
         filter: filter.to_owned(),
-        sort,
+        sort: state.sort.clone(),
+        rates: rates.cloned(),
         grouped,
         entries: Arc::clone(&entries),
     });
@@ -155,9 +168,9 @@ impl App {
         if let Some(error) = &guard.feed.error {
             ui.label(RichText::new(format!("Amostra atual falhou, mostrando a anterior: {error}")).color(theme::palette(&ctx).danger));
         }
-        let entries = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes));
         self.net.touch();
         let rates = self.net.rates();
+        let entries = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes), rates.as_ref());
         let reason = self.net.unavailable();
         let summary = current_summary(&mut guard, &conns, &owners, rates.as_ref());
         header::show(ui, &summary, reason.as_deref());
@@ -173,7 +186,7 @@ impl App {
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &cols,
-            sort: &state.sort.map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d)),
+            sort: &state.sort,
             row_h: self.prefs.density.row_height(),
         };
         let src = ConnRows {
@@ -235,7 +248,7 @@ fn apply_events(shared: &Shared, conns: &[Connection], entries: &[Entry], events
     let mut st = lock(shared);
     for event in events {
         match event {
-            TableEvent::Sort(key) => st.sort = columns::next_sort(st.sort, key),
+            TableEvent::Sort(key) => st.sort.cycle(key),
             TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
                 st.selected = match entries.get(row) {
                     Some(Entry::Conn(i)) => conns.get(*i).cloned(),

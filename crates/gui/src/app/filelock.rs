@@ -1,16 +1,17 @@
 //! Diálogo "Quem está usando": processos que seguram um arquivo ou pasta, com Encerrar e
 //! Reiniciar o Explorer. A varredura e as ações rodam em threads; o resultado volta pelo canal.
 
-use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 use buscaultra_sys::actions;
 use buscaultra_sys::elevation;
 use buscaultra_sys::error::SysError;
 use buscaultra_sys::filelock::{self, Holder, Report};
 use buscaultra_view::action_text::action_error;
+use buscaultra_view::sort::SortSpec;
 use eframe::egui::{self, Button, FontId, RichText};
 
 use crate::app::processes::commands::Verb;
@@ -20,8 +21,10 @@ use crate::shell;
 use crate::table::{self, Cell, Column, TableConfig, TableEvent, TableSource, TableState};
 use crate::theme::{self, Palette};
 use menu::{holder_menu, LockAct};
+use order::{holder_order, path_text};
 
 mod menu;
+mod order;
 
 const TABLE_ID: &str = "quem-usa";
 const ROW_H: f32 = 26.0;
@@ -54,12 +57,17 @@ pub struct FileLock {
     notice: Option<(String, bool)>,
     /// A última ação falhou por falta de administrador: oferece reabrir elevado.
     needs_admin: bool,
+    /// Índice em `report.holders` do processo selecionado (não da linha: a ordem muda).
     selected: Option<usize>,
     /// Processo aguardando confirmação antes de encerrar.
     pending_end: Option<Holder>,
     /// Nome do processo pedido por "Mostrar processo", entregue a quem chama `show`.
     jump: Option<String>,
     table: TableState,
+    /// Colunas ordenadas, em ordem de prioridade (clicar cicla a coluna).
+    sort: SortSpec<&'static str>,
+    /// Índices de `report.holders` na ordem exibida; refeitos só com relatório ou ordem novos.
+    order: Arc<[usize]>,
     widths: HashMap<String, f32>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -78,6 +86,8 @@ impl Default for FileLock {
             pending_end: None,
             jump: None,
             table: TableState::default(),
+            sort: SortSpec::default(),
+            order: Arc::from(Vec::new()),
             widths: HashMap::new(),
             tx,
             rx,
@@ -85,15 +95,23 @@ impl Default for FileLock {
     }
 }
 
-/// Fonte das linhas: os processos do relatório, com a linha selecionada.
+/// Fonte das linhas: os processos do relatório na ordem `order`, com o selecionado.
 struct Rows<'a> {
     holders: &'a [Holder],
+    order: &'a [usize],
+    /// Índice em `holders` do processo selecionado.
     selected: Option<usize>,
+}
+
+impl Rows<'_> {
+    fn holder(&self, row: usize) -> Option<&Holder> {
+        self.holders.get(*self.order.get(row)?)
+    }
 }
 
 impl TableSource for Rows<'_> {
     fn total(&self) -> usize {
-        self.holders.len()
+        self.order.len()
     }
 
     fn loaded(&self, _row: usize) -> bool {
@@ -101,26 +119,20 @@ impl TableSource for Rows<'_> {
     }
 
     fn selected(&self, row: usize) -> bool {
-        self.selected == Some(row)
+        self.selected.is_some() && self.order.get(row) == self.selected.as_ref()
     }
 
     fn cursor(&self) -> Option<usize> {
-        self.selected
+        let selected = self.selected?;
+        self.order.iter().position(|&i| i == selected)
     }
 
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {
-        let holder = self.holders.get(row)?;
+        let holder = self.holder(row)?;
         let (text, right, color) = match key {
             "name" => (display_name(holder), false, p.text),
             "pid" => (holder.pid.to_string(), true, p.text2),
-            "path" => (
-                holder
-                    .image_path
-                    .as_ref()
-                    .map_or("—".to_owned(), |p| p.display().to_string()),
-                false,
-                p.text2,
-            ),
+            "path" => (path_text(holder), false, p.text2),
             _ => return None,
         };
         let font = FontId::proportional(TEXT_SIZE);
@@ -207,6 +219,13 @@ impl FileLock {
                 self.notice = Some((action_error(e), true));
             }
         }
+        self.reorder();
+    }
+
+    /// Refaz a ordem exibida. Chamada só quando o relatório ou as colunas mudam.
+    fn reorder(&mut self) {
+        let holders: &[Holder] = self.report.as_ref().map_or(&[], |r| r.holders.as_slice());
+        self.order = holder_order(holders, &self.sort);
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
@@ -215,6 +234,7 @@ impl FileLock {
         };
         self.scanning = true;
         self.report = None;
+        self.reorder();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let result = filelock::who_uses(&path);
@@ -299,30 +319,41 @@ impl FileLock {
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &COLS,
-            sort: &SortSpec::default(),
+            sort: &self.sort,
             row_h: ROW_H,
         };
         let src = Rows {
             holders,
+            order: &self.order,
             selected: self.selected,
         };
-        let mut target_row = None;
+        let mut target = None;
         // Altura fixa: sem ela a tabela cresce até o fim da janela e empurra os botões para fora.
         let (events, chosen) = ui
             .allocate_ui(egui::vec2(ui.available_width(), TABLE_H), |ui| {
                 table::show_with_menu(ui, &mut self.table, &cfg, &src, &mut self.widths, |t| {
-                    target_row = t.rows.first().copied();
-                    holder_menu(target_row.and_then(|i| holders.get(i)))
+                    target = t.rows.first().and_then(|&row| src.order.get(row)).copied();
+                    holder_menu(target.and_then(|i| holders.get(i)))
                 })
             })
             .inner;
+        let target_holder = target.and_then(|i| holders.get(i)).cloned();
+        let mut resort = false;
         for event in events {
-            if let TableEvent::Pressed { row, .. } = event {
-                self.selected = Some(row);
+            match event {
+                TableEvent::Pressed { row, .. } => self.selected = self.order.get(row).copied(),
+                TableEvent::Sort(key) => {
+                    self.sort.cycle(key);
+                    resort = true;
+                }
+                _ => {}
             }
         }
-        if let (Some(act), Some(holder)) = (chosen, target_row.and_then(|i| holders.get(i))) {
-            self.apply(ctx, act, holder.clone());
+        if resort {
+            self.reorder();
+        }
+        if let (Some(act), Some(holder)) = (chosen, target_holder) {
+            self.apply(ctx, act, holder);
         }
     }
 

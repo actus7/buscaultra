@@ -165,7 +165,7 @@ pub fn confirm_modal(ctx: &egui::Context, ask: &Ask<'_>) -> Option<bool> {
 pub fn info_modal(ctx: &egui::Context, id: &'static str, title: &str, rows: &[(&str, String)]) -> bool {
     let p = theme::palette(ctx);
     let mut close = false;
-    let s = Sheet { icon: Some(theme::icon::INFO), height: Some(INFO_MAX_H).filter(|_| rows.len() > INFO_SCROLL_ROWS), ..Sheet::new(id, title, INFO_W) };
+    let s = Sheet { icon: Some(theme::icon::INFO), height: (rows.len() > INFO_SCROLL_ROWS).then_some(INFO_MAX_H), ..Sheet::new(id, title, INFO_W) };
     let mut footer = |ui: &mut egui::Ui| close = secondary_button(ui, "Fechar");
     let closed = sheet(ctx, &s, |ui| {
         egui::Grid::new(id).num_columns(2).spacing([space::S4, space::S2]).show(ui, |ui| {

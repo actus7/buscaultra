@@ -3,8 +3,7 @@
 //! Traduz os eventos da tabela em ações sobre `Results` e `Prefs` (seleção,
 //! ordenação, páginas e abertura). O desenho e a rolagem ficam em `table`.
 
-use buscaultra_view::sort::SortSpec;
-use buscaultra_core::search::{Row, SortField};
+use buscaultra_core::search::{Row, SortField, MAX_SORT_KEYS};
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, TextFormat};
 
 use buscaultra_view::format;
@@ -69,8 +68,7 @@ pub struct ListInput<'a> {
 pub fn show(ui: &mut egui::Ui, state: &mut TableState, input: ListInput<'_>, menu: impl FnOnce(&mut egui::Ui)) -> Vec<ListEvent> {
     let ListInput { results, prefs, icon } = input;
     let cols = table::fit_columns(shown(prefs.show_created).iter().map(Col::column).collect(), ui.available_width());
-    let sort = COLS.iter().find(|c| c.sort == prefs.sort).map(|c| (c.key, prefs.descending));
-    let sort = sort.map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d));
+    let sort = prefs.sort.map(column_key);
     let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &sort, row_h: prefs.density.row_height() };
     let src = BuscaRows { results: &*results, match_path: prefs.options.match_path, icon, today: format::today() };
     let events = table::show(ui, state, &cfg, &src, &mut prefs.widths, menu);
@@ -117,15 +115,23 @@ fn apply(ev: TableEvent, results: &mut Results, prefs: &mut Prefs, out: &mut Vec
     }
 }
 
-/// Clique no cabeçalho: mesma coluna inverte; outra coluna ordena (numéricas começam pelo maior).
+/// Clique no cabeçalho: Padrão → Crescente → Decrescente → Padrão. A coluna entra no fim
+/// das ordenações, então várias colunas funcionam como desempate umas das outras.
 fn sort_by(key: &str, prefs: &mut Prefs) {
     let Some(col) = COLS.iter().find(|c| c.key == key) else { return };
-    if prefs.sort == col.sort {
-        prefs.descending = !prefs.descending;
-    } else {
-        prefs.sort = col.sort;
-        prefs.descending = col.num;
+    // O serviço ordena por até MAX_SORT_KEYS colunas: a coluna nova toma o lugar do último desempate,
+    // para o cabeçalho nunca mostrar uma ordenação que não é aplicada.
+    if prefs.sort.get(col.sort).is_none() && prefs.sort.keys().len() >= MAX_SORT_KEYS {
+        let (last, _) = prefs.sort.keys()[MAX_SORT_KEYS - 1];
+        prefs.sort.remove(last);
     }
+    prefs.sort.cycle(col.sort);
+}
+
+/// Chave do cabeçalho de um campo. Campos sem coluna (extensão) viram chave vazia: a
+/// busca os ordena, mas o cabeçalho não mostra indicador para eles.
+fn column_key(field: SortField) -> &'static str {
+    COLS.iter().find(|c| c.sort == field).map_or("", |c| c.key)
 }
 
 /// Linhas da Busca vistas pela tabela: texto com destaque, ícone e cores de linha oculta.
@@ -225,14 +231,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn header_click_sets_field_then_flips_direction() {
+    fn a_fifth_column_replaces_the_last_tie_breaker() {
+        let mut prefs = Prefs::default();
+        for key in ["name", "path", "size", "modified"] {
+            sort_by(key, &mut prefs);
+        }
+        sort_by("modified", &mut prefs); // último desempate fica decrescente
+        sort_by("created", &mut prefs);
+        let fields: Vec<SortField> = prefs.sort.keys().iter().map(|&(f, _)| f).collect();
+        assert_eq!(fields, [SortField::Name, SortField::Path, SortField::Size, SortField::Created]);
+    }
+
+    #[test]
+    fn header_click_cycles_each_column_through_three_states() {
         let mut prefs = Prefs::default();
         sort_by("size", &mut prefs);
-        assert!(prefs.sort == SortField::Size && prefs.descending, "numérica começa pelo maior");
+        assert_eq!(prefs.sort.keys(), &[(SortField::Size, false)]);
         sort_by("size", &mut prefs);
-        assert!(!prefs.descending);
+        assert_eq!(prefs.sort.keys(), &[(SortField::Size, true)]);
+        sort_by("size", &mut prefs);
+        assert!(prefs.sort.is_empty(), "terceiro clique volta ao padrão");
+    }
+
+    #[test]
+    fn header_clicks_stack_columns_and_removing_the_first_keeps_the_rest() {
+        let mut prefs = Prefs::default();
         sort_by("name", &mut prefs);
-        assert!(prefs.sort == SortField::Name && !prefs.descending, "texto começa em ordem crescente");
+        sort_by("size", &mut prefs);
+        sort_by("size", &mut prefs);
+        assert_eq!(prefs.sort.keys(), &[(SortField::Name, false), (SortField::Size, true)]);
+        sort_by("name", &mut prefs);
+        sort_by("name", &mut prefs);
+        assert_eq!(prefs.sort.keys(), &[(SortField::Size, true)]);
+    }
+
+    #[test]
+    fn column_keys_map_back_to_headers() {
+        assert_eq!(column_key(SortField::Modified), "modified");
+        assert_eq!(column_key(SortField::Extension), "", "sem coluna, sem indicador");
     }
 
     #[test]

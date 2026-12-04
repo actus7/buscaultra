@@ -1,8 +1,12 @@
 //! Linhas da tabela de inicialização: colunas, rótulos em pt-BR e filtro.
 
+use std::cmp::Ordering;
 use std::path::Path;
+use std::sync::Arc;
 
+use buscaultra_core::search::natural_cmp;
 use buscaultra_sys::startup::{StartupEntry, StartupSource};
+use buscaultra_view::sort::SortSpec;
 use eframe::egui::FontId;
 
 use crate::table::{fit_columns, Cell, Column, TableSource, simple_job};
@@ -97,10 +101,33 @@ pub(super) fn can_toggle(source: StartupSource) -> bool {
     )
 }
 
-/// Índices de `entries` que casam com o filtro (nome, origem ou comando), sem diferenciar maiúsculas.
-pub(super) fn order(entries: &[StartupEntry], filter: &str) -> Vec<usize> {
+/// Ordem exibida (índices de `entries`), com o filtro e as colunas que a produziram.
+pub(super) struct Order {
+    filter: String,
+    sort: SortSpec<&'static str>,
+    rows: Arc<[usize]>,
+}
+
+/// Índices da ordem exibida, refeitos só quando filtro ou colunas mudam (a coleta zera `slot`).
+pub(super) fn cached_order(
+    slot: &mut Option<Order>,
+    entries: &[StartupEntry],
+    filter: &str,
+    sort: &SortSpec<&'static str>,
+) -> Arc<[usize]> {
+    if let Some(cached) = slot.as_ref().filter(|c| c.filter == filter && c.sort == *sort) {
+        return Arc::clone(&cached.rows);
+    }
+    let rows: Arc<[usize]> = order(entries, filter, sort).into();
+    *slot = Some(Order { filter: filter.to_owned(), sort: sort.clone(), rows: Arc::clone(&rows) });
+    rows
+}
+
+/// Índices de `entries` que casam com o filtro (nome, origem ou comando), sem diferenciar
+/// maiúsculas, ordenados pelas colunas de `sort` (vazia = ordem da coleta).
+pub(super) fn order(entries: &[StartupEntry], filter: &str, sort: &SortSpec<&'static str>) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
-    entries
+    let mut rows: Vec<usize> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
@@ -114,7 +141,27 @@ pub(super) fn order(entries: &[StartupEntry], filter: &str) -> Vec<usize> {
                 .any(|text| text.to_lowercase().contains(&needle))
         })
         .map(|(index, _)| index)
-        .collect()
+        .collect();
+    if !sort.is_empty() {
+        rows.sort_by(|&a, &b| sort.compare(&entries[a], &entries[b], compare));
+    }
+    rows
+}
+
+/// Ordem crescente de uma coluna: texto em ordem natural e sem caixa; habilitados primeiro.
+fn compare(key: &str, a: &StartupEntry, b: &StartupEntry) -> Ordering {
+    match key {
+        "state" => b.enabled.cmp(&a.enabled),
+        _ => natural_cmp(&sort_text(a, key).to_lowercase(), &sort_text(b, key).to_lowercase()),
+    }
+}
+
+fn sort_text(entry: &StartupEntry, key: &str) -> String {
+    match key {
+        "source" => source_label(entry.source).to_owned(),
+        "command" => entry.command.clone(),
+        _ => display_name(entry),
+    }
 }
 
 /// Seleção depois de um clique na linha `row` (posição em `order`). Ctrl alterna a linha, Shift
@@ -211,6 +258,8 @@ impl TableSource for StartupRows<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn item(name: &str, command: &str, source: StartupSource) -> StartupEntry {
@@ -233,10 +282,10 @@ mod tests {
             item("Discord", r"C:\Discord\Update.exe", run),
             item("Outro", r"C:\x\y.exe", run),
         ];
-        assert_eq!(order(&entries, "DISCORD"), vec![0]);
-        assert_eq!(order(&entries, "x\\y"), vec![1]);
-        assert_eq!(order(&entries, "registro"), vec![0, 1]);
-        assert_eq!(order(&entries, "  "), vec![0, 1]);
+        assert_eq!(order(&entries, "DISCORD", &SortSpec::default()), vec![0]);
+        assert_eq!(order(&entries, "x\\y", &SortSpec::default()), vec![1]);
+        assert_eq!(order(&entries, "registro", &SortSpec::default()), vec![0, 1]);
+        assert_eq!(order(&entries, "  ", &SortSpec::default()), vec![0, 1]);
     }
 
     #[test]
@@ -297,5 +346,29 @@ mod tests {
         let titles = |w: f32| visible_cols(w).iter().map(|c| c.key).collect::<Vec<_>>();
         assert_eq!(titles(560.0), vec!["name", "source", "state"]);
         assert_eq!(titles(1180.0), vec!["name", "source", "state", "command"]);
+    }
+
+    #[test]
+    fn enabled_sorts_first_and_name_breaks_the_tie() {
+        let run = StartupSource::StartupFolder { all_users: false };
+        let mut off = item("Alfa", "", run);
+        off.enabled = false;
+        let entries = [off, item("Beta", "", run), item("alfa", "", run)];
+        let mut sort = SortSpec::default();
+        sort.cycle("state");
+        sort.cycle("name");
+        assert_eq!(order(&entries, "", &sort), vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn cached_order_is_rebuilt_only_when_filter_or_sort_change() {
+        let run = StartupSource::StartupFolder { all_users: false };
+        let entries = [item("b", "", run), item("a", "", run)];
+        let mut slot = None;
+        let mut sort = SortSpec::default();
+        let first = cached_order(&mut slot, &entries, "", &sort);
+        assert!(Arc::ptr_eq(&first, &cached_order(&mut slot, &entries, "", &sort)));
+        sort.cycle("name");
+        assert_eq!(&*cached_order(&mut slot, &entries, "", &sort), &[1, 0]);
     }
 }

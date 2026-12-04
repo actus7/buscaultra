@@ -5,7 +5,7 @@ use buscaultra_sys::history::process_key;
 use buscaultra_sys::process::ProcessKey;
 use buscaultra_sys::snapshot::{Roster, Snapshot};
 use buscaultra_view::format;
-use buscaultra_view::history::{ProcUse, Sort};
+use buscaultra_view::history::{order_by, ProcUse, Sort};
 use eframe::egui::{self, FontId};
 
 use super::menu::{proc_menu, HistAct};
@@ -91,8 +91,8 @@ pub(super) fn live_in(snap: Option<&Snapshot>, proc: &ProcUse) -> Option<Process
         .map(|p| p.key)
 }
 
-/// Chave da coluna que ordena por `sort`.
-fn sort_key(sort: Sort) -> &'static str {
+/// Chave do cabeçalho de cada coluna ordenável.
+fn column_key(sort: Sort) -> &'static str {
     match sort {
         Sort::Cpu => "cpu",
         Sort::Memory => "memoria",
@@ -109,17 +109,29 @@ fn column_sort(key: &str) -> Option<Sort> {
     }
 }
 
+/// Ordenação da tabela (várias colunas), guardada na memória do egui: vale enquanto o programa roda.
+/// Começa vazia (Padrão = ranking por CPU decrescente, ver `order_by`).
+fn spec_id() -> egui::Id {
+    egui::Id::unique("historico-processos-ordem")
+}
+
+fn stored_spec(ctx: &egui::Context) -> SortSpec<Sort> {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<SortSpec<Sort>>(spec_id()).clone())
+}
+
 impl App {
     pub(super) fn history_procs(&mut self, ui: &mut egui::Ui) {
         if self.history.procs.is_empty() {
             return;
         }
-        let (events, choice) = self.history_table(ui);
+        let spec = stored_spec(ui.ctx());
+        order_by(&mut self.history.procs, &spec);
+        let (events, choice) = self.history_table(ui, &spec);
         for event in events {
             match event {
                 TableEvent::Sort(key) => {
-                    if let Some(sort) = column_sort(key) {
-                        self.history.sort = sort;
+                    if let Some(column) = column_sort(key) {
+                        self.cycle_history_sort(ui.ctx(), column);
                     }
                 }
                 TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
@@ -134,13 +146,24 @@ impl App {
         self.history_proc_actions(ui);
     }
 
+    /// Avança a coluna clicada (Padrão → Crescente → Decrescente → Padrão). A primeira coluna
+    /// define o ranking dos processos; a tabela é reordenada pelo `SortSpec` inteiro.
+    fn cycle_history_sort(&mut self, ctx: &egui::Context, column: Sort) {
+        let mut spec = stored_spec(ctx);
+        spec.cycle(column);
+        self.history.sort = spec.keys().first().map_or(Sort::Cpu, |&(k, _)| k);
+        // A linha escolhida era um índice da ordem antiga.
+        self.history.proc_row = None;
+        ctx.data_mut(|d| d.insert_temp(spec_id(), spec));
+    }
+
     /// Tabela com menu de contexto por processo. Devolve os eventos e a ação escolhida no menu.
-    fn history_table(&mut self, ui: &mut egui::Ui) -> (Vec<TableEvent>, Option<HistAct>) {
-        let sort = sort_key(self.history.sort);
+    fn history_table(&mut self, ui: &mut egui::Ui, spec: &SortSpec<Sort>) -> (Vec<TableEvent>, Option<HistAct>) {
+        let header = spec.map(column_key);
         let cfg = TableConfig {
             id: TABLE_ID,
             cols: &COLUMNS,
-            sort: &SortSpec::by(sort, true),
+            sort: &header,
             row_h: ROW_H,
         };
         let src = Rows {

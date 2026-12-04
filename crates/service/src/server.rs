@@ -179,7 +179,7 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
 }
 
 fn same_query(a: &SearchParams, b: &SearchParams) -> bool {
-    a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending
+    a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending && a.then_by == b.then_by
 }
 
 /// Buscas canceláveis em andamento: a mais recente de cada `cancel_key`.
@@ -213,7 +213,7 @@ fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
     static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
     let stop = begin_cancellable(p.cancel_key);
     let content = |terms: &[ContentTerm], items: Vec<(ResultId, String)>| content_as_client(raw, terms, items, &stop);
-    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, p.sort, p.descending, &content);
+    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, &p.sort_keys(), &content);
     end_cancellable(p.cancel_key, &stop);
     if stop.load(Ordering::Relaxed) {
         return Err(SEARCH_CANCELLED.into());
@@ -379,7 +379,7 @@ mod tests {
             assert!(matches!(call(&mut client, Request::SetConfig { config: Default::default() }), Response::Error { .. }));
         }
         let mut params = SearchParams {
-            query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false,
+            query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false, then_by: Vec::new(),
             offset: 0, count: 1, snapshot: None, cancel_key: None,
         };
         let Response::Search(first) = call(&mut client, Request::Search(params.clone())) else { panic!("primeira página ausente") };

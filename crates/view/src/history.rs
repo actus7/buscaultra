@@ -1,7 +1,11 @@
 //! Lógica pura da aba Histórico: janelas de tempo, quem pesou num intervalo e rótulos de hora.
 //! Sem janela e sem disco. A série e os processos já vêm agregados de `buscaultra_sys::history::report`.
 
+use std::cmp::Ordering;
+
 use buscaultra_sys::history::{Bucket, Range, TopProcess};
+
+use crate::sort::SortSpec;
 
 pub const HOUR_SECS: i64 = 3_600;
 const DAY_SECS: i64 = 86_400;
@@ -98,13 +102,28 @@ pub fn rank_top(procs: &[TopProcess], sort: Sort) -> Vec<ProcUse> {
             disk_bytes_per_sec: p.disk_bytes_per_sec,
         })
         .collect();
-    rows.sort_by(|a, b| match sort {
-        Sort::Cpu => b.cpu_percent.total_cmp(&a.cpu_percent),
-        Sort::Memory => b.memory_bytes.cmp(&a.memory_bytes),
-        Sort::Disk => b.disk_bytes_per_sec.cmp(&a.disk_bytes_per_sec),
-    });
+    rows.sort_by(|a, b| column_cmp(sort, b, a));
     rows.truncate(TOP_LIMIT);
     rows
+}
+
+/// Ordena os processos pelas colunas escolhidas: a primeira manda, as seguintes só desempatam.
+/// Sem coluna escolhida (estado Padrão), volta ao ranking: CPU decrescente.
+pub fn order_by(procs: &mut [ProcUse], spec: &SortSpec<Sort>) {
+    if spec.is_empty() {
+        procs.sort_by(|a, b| column_cmp(Sort::Cpu, b, a));
+    } else {
+        procs.sort_by(|a, b| spec.compare(a, b, column_cmp));
+    }
+}
+
+/// Ordem crescente de uma coluna de processo.
+fn column_cmp(sort: Sort, a: &ProcUse, b: &ProcUse) -> Ordering {
+    match sort {
+        Sort::Cpu => a.cpu_percent.total_cmp(&b.cpu_percent),
+        Sort::Memory => a.memory_bytes.cmp(&b.memory_bytes),
+        Sort::Disk => a.disk_bytes_per_sec.cmp(&b.disk_bytes_per_sec),
+    }
 }
 
 /// Bucket sob a coordenada `x` de um gráfico que vai de `left` com `width` e tem `count` buckets
@@ -191,6 +210,28 @@ mod tests {
         let procs = [proc_at(1, 90.0, 10), proc_at(2, 5.0, 900)];
         assert_eq!(rank_top(&procs, Sort::Cpu)[0].key, 1);
         assert_eq!(rank_top(&procs, Sort::Memory)[0].key, 2);
+    }
+
+    #[test]
+    fn order_by_puts_the_first_column_first_and_the_next_ones_break_ties() {
+        let use_of = |name: &str, cpu: f32, memory: u64| ProcUse {
+            key: 0,
+            pid: 0,
+            name: name.to_owned(),
+            cpu_percent: cpu,
+            memory_bytes: memory,
+            disk_bytes_per_sec: 0,
+        };
+        let mut rows = vec![use_of("a", 5.0, 100), use_of("b", 9.0, 100), use_of("c", 1.0, 900)];
+        let mut spec = SortSpec::by(Sort::Memory, true);
+        spec.cycle(Sort::Cpu);
+        order_by(&mut rows, &spec);
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["c", "a", "b"]);
+        // Padrão (nenhuma coluna): volta ao ranking por CPU decrescente.
+        order_by(&mut rows, &SortSpec::default());
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["b", "a", "c"]);
     }
 
     #[test]

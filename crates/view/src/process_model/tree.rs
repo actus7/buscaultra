@@ -99,9 +99,9 @@ pub(super) fn rows(
         }
     }
     for list in &mut children {
-        sort_indices(procs, list, query.sort);
+        sort_indices(procs, list, &query.sort);
     }
-    sort_indices(procs, &mut roots, query.sort);
+    sort_indices(procs, &mut roots, &query.sort);
     let show = if searching {
         with_ancestors(&parents, matched)
     } else {
@@ -144,7 +144,8 @@ mod tests {
 
     use super::super::build;
     use super::super::fixtures::process;
-    use super::super::{Grouping, Sort, SortKey};
+    use super::super::{Grouping, SortKey};
+    use crate::sort::SortSpec;
     use super::*;
 
     fn query<'a>(
@@ -154,10 +155,7 @@ mod tests {
     ) -> Query<'a> {
         Query {
             grouping: Grouping::Tree,
-            sort: Sort {
-                key: SortKey::Pid,
-                descending: false,
-            },
+            sort: SortSpec::by(SortKey::Pid, false),
             filter,
             collapsed,
             paths,

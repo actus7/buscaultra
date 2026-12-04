@@ -3,8 +3,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use buscaultra_core::search::natural_cmp;
 use buscaultra_sys::connections::{Connection, Protocol};
 use buscaultra_view::format;
+use buscaultra_view::sort::SortSpec;
 use eframe::egui::{Color32, FontId, TextureId};
 
 use super::header::is_exposed;
@@ -51,32 +53,22 @@ fn is_numeric(key: &str) -> bool {
     key == RATE_KEY || COLS.iter().any(|col| col.0 == key && col.3)
 }
 
-/// Clicar numa coluna: a mesma inverte; outra começa crescente.
-pub fn next_sort(
-    current: Option<(&'static str, bool)>,
-    key: &'static str,
-) -> Option<(&'static str, bool)> {
-    match current {
-        Some((current_key, descending)) if current_key == key => Some((key, !descending)),
-        _ => Some((key, false)),
-    }
-}
-
-/// Índices das conexões visíveis, já filtradas e ordenadas.
+/// Índices das conexões visíveis, já filtradas e ordenadas pelas colunas de `sort` (vazia = ordem
+/// da coleta).
 pub fn visible(
     conns: &[Connection],
     owners: &HashMap<u32, Owner>,
     filter: &str,
-    sort: Option<(&str, bool)>,
+    sort: &SortSpec<&'static str>,
+    rates: Option<&Rates>,
 ) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     let mut rows: Vec<usize> = (0..conns.len())
         .filter(|&i| needle.is_empty() || matches(&conns[i], owners, &needle))
         .collect();
-    if let Some((key, descending)) = sort {
+    if !sort.is_empty() {
         rows.sort_by(|&a, &b| {
-            let ord = compare(&conns[a], &conns[b], owners, key);
-            if descending { ord.reverse() } else { ord }
+            sort.compare(&conns[a], &conns[b], |key, x, y| compare(x, y, owners, rates, key))
         });
     }
     rows
@@ -117,11 +109,19 @@ fn matches(conn: &Connection, owners: &HashMap<u32, Owner>, needle: &str) -> boo
         .any(|(key, ..)| text(conn, owners, key).to_lowercase().contains(needle))
 }
 
-fn compare(a: &Connection, b: &Connection, owners: &HashMap<u32, Owner>, key: &str) -> Ordering {
+/// Ordem crescente de uma coluna: PID e taxa são numéricos; o resto é texto, em ordem natural e
+/// sem diferenciar maiúsculas (`arquivo2` antes de `arquivo10`, IPs e portas na ordem certa).
+fn compare(a: &Connection, b: &Connection, owners: &HashMap<u32, Owner>, rates: Option<&Rates>, key: &str) -> Ordering {
     match key {
         "pid" => a.pid.cmp(&b.pid),
-        _ => text(a, owners, key).cmp(&text(b, owners, key)),
+        RATE_KEY => rate_of(a, rates).cmp(&rate_of(b, rates)),
+        _ => natural_cmp(&text(a, owners, key).to_lowercase(), &text(b, owners, key).to_lowercase()),
     }
+}
+
+/// Taxa total (envio + recebimento) do app dono da conexão; sem medição, 0.
+pub fn rate_of(conn: &Connection, rates: Option<&Rates>) -> u64 {
+    rates.and_then(|r| r.get(&conn.pid)).map_or(0, |rate| rate.total())
 }
 
 /// Texto de uma célula, sem cor.
@@ -191,8 +191,7 @@ impl ConnRows<'_> {
 
     /// Taxa total (envio + recebimento) do app dono; sem entrada na medição, 0 B/s.
     fn rate_text(&self, conn: &Connection) -> String {
-        let total = self.rates.and_then(|r| r.get(&conn.pid)).map_or(0, |rate| rate.total());
-        format!("{}/s", format::size(total))
+        format!("{}/s", format::size(rate_of(conn, self.rates)))
     }
 
     /// Ícone do executável do dono da conexão, se já carregado.
@@ -298,10 +297,10 @@ mod tests {
             ),
             conn(Protocol::Udp4, 99, "0.0.0.0:5353", None, ""),
         ];
-        assert_eq!(visible(&conns, &owners(), ":443", None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "navegador", None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "estabelecida", None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "", None), vec![0, 1]);
+        assert_eq!(visible(&conns, &owners(), ":443", &SortSpec::default(), None), vec![0]);
+        assert_eq!(visible(&conns, &owners(), "navegador", &SortSpec::default(), None), vec![0]);
+        assert_eq!(visible(&conns, &owners(), "estabelecida", &SortSpec::default(), None), vec![0]);
+        assert_eq!(visible(&conns, &owners(), "", &SortSpec::default(), None), vec![0, 1]);
     }
 
     #[test]
@@ -319,7 +318,7 @@ mod tests {
             conn(Protocol::Tcp4, 10, "127.0.0.1:1", None, "LISTEN"),
             conn(Protocol::Tcp4, 10, "127.0.0.1:2", None, "LISTEN"),
         ];
-        let rows = visible(&conns, &owners(), "", None);
+        let rows = visible(&conns, &owners(), "", &SortSpec::default(), None);
         assert_eq!(
             grouped(&conns, &owners(), &rows),
             vec![
@@ -333,19 +332,28 @@ mod tests {
     }
 
     #[test]
-    fn sorts_pid_numerically_and_flips_on_second_click() {
+    fn sorts_pid_numerically_with_the_secondary_column_breaking_ties() {
         let conns = [
             conn(Protocol::Udp4, 100, "0.0.0.0:1", None, ""),
             conn(Protocol::Udp4, 9, "0.0.0.0:2", None, ""),
+            conn(Protocol::Udp4, 9, "0.0.0.0:10", None, ""),
+            conn(Protocol::Udp4, 9, "0.0.0.0:9", None, ""),
         ];
-        assert_eq!(
-            visible(&conns, &owners(), "", Some(("pid", false))),
-            vec![1, 0]
-        );
-        assert_eq!(next_sort(Some(("pid", false)), "pid"), Some(("pid", true)));
-        assert_eq!(
-            next_sort(Some(("pid", true)), "local"),
-            Some(("local", false))
-        );
+        let mut sort = SortSpec::default();
+        sort.cycle("pid");
+        sort.cycle("local");
+        assert_eq!(visible(&conns, &owners(), "", &sort, None), vec![1, 3, 2, 0]);
+    }
+
+    #[test]
+    fn text_sort_is_natural_and_ignores_case() {
+        let conns = [
+            conn(Protocol::Tcp4, 1, "10.0.0.10:1", None, ""),
+            conn(Protocol::Tcp4, 1, "10.0.0.9:1", None, ""),
+            conn(Protocol::Tcp4, 1, "10.0.0.9:1", None, ""),
+        ];
+        let mut sort = SortSpec::default();
+        sort.cycle("local");
+        assert_eq!(visible(&conns, &owners(), "", &sort, None), vec![1, 2, 0]);
     }
 }

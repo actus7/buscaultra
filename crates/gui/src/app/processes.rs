@@ -15,7 +15,6 @@ mod rules_dialog;
 mod selection;
 pub(crate) mod state;
 
-use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::process::Command;
 
@@ -83,7 +82,7 @@ impl App {
         self.header(ui, &snap);
         self.toolbar(ui);
         ui.add_space(6.0);
-        details::details(ui, &self.processes);
+        details::panel(ui, &mut self.processes);
         let row_h = self.prefs.density.row_height();
         let events = self.table(ui, row_h);
         for event in &events {
@@ -155,7 +154,8 @@ impl App {
     /// clicada, e a ação escolhida é aplicada aqui com o mesmo contexto.
     fn table(&mut self, ui: &mut egui::Ui, row_h: f32) -> Vec<TableEvent> {
         let cols = columns::columns(ui.available_width());
-        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &columns::sort_column(self.processes.sort).map_or_else(SortSpec::default, |(k, d)| SortSpec::by(k, d)), row_h };
+        let sort = self.processes.sort.map(columns::column_key);
+        let cfg = TableConfig { id: TABLE_ID, cols: &cols, sort: &sort, row_h };
         let net_tip = self.net.unavailable().unwrap_or_else(|| net_data::NO_DATA_TIP.to_owned());
         let icons = &self.icons;
         let st = &mut self.processes;
@@ -189,8 +189,8 @@ impl App {
         for ev in events {
             match ev {
                 TableEvent::Sort(column) => {
-                    if let Some(sort) = columns::next_sort(st.sort, column) {
-                        st.sort = sort;
+                    if let Some(key) = columns::sort_key_of(column) {
+                        st.sort.cycle(key);
                         st.invalidate();
                     }
                 }

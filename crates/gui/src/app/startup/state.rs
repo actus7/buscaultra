@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use buscaultra_sys::error::SysError;
 use buscaultra_sys::startup::{self, StartupCollector, StartupEntry};
 use buscaultra_view::action_text::action_error;
+use buscaultra_view::sort::SortSpec;
 use eframe::egui;
 
+use super::rows::Order;
 use crate::table::TableState;
 
 const STATE_ID: &str = "inicializacao";
@@ -24,6 +26,10 @@ pub(super) struct StartupState {
     /// Âncora do Shift+clique: último item clicado sem Shift.
     pub anchor: Option<usize>,
     pub table: TableState,
+    /// Colunas ordenadas, em ordem de prioridade (clicar cicla a coluna).
+    pub sort: SortSpec<&'static str>,
+    /// Ordem exibida; zerada a cada coleta nova.
+    pub order: Option<Order>,
     /// Uma coleta ou ação está em andamento.
     pub busy: bool,
     /// Itens aguardando confirmação para serem desabilitados.
@@ -96,6 +102,7 @@ fn run(
         let entries = StartupCollector.sample();
         let mut st = lock(&shared);
         st.entries = Some(entries);
+        st.order = None;
         if notice.is_some() {
             st.notice = notice;
         }

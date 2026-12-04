@@ -10,7 +10,8 @@ use std::sync::Arc;
 use buscaultra_sys::process::{facts, Process, ProcessFacts, ProcessKey};
 use buscaultra_sys::rules::{self as sys_rules, Rule};
 use buscaultra_sys::snapshot::{Roster, Snapshot};
-use buscaultra_view::process_model::{self, friendly_name, Grouping, Query, Row, Sort, Totals};
+use buscaultra_view::process_model::{self, friendly_name, Grouping, Query, Row, SortKey, Totals};
+use buscaultra_view::sort::SortSpec;
 use eframe::egui;
 
 use super::commands::{self, Reply, Verb};
@@ -33,7 +34,10 @@ pub struct ProcessesState {
     pub table: TableState,
     pub filter: String,
     pub grouping: Grouping,
-    pub sort: Sort,
+    /// Colunas ordenadas, em ordem de prioridade (vazio = pelo nome).
+    pub sort: SortSpec<SortKey>,
+    /// Painel de detalhes aberto pelo usuário numa janela baixa (ele abre recolhido ali).
+    pub details_open: bool,
     pub collapsed: HashSet<ProcessKey>,
     pub selection: Selection,
     pub confirm: Option<Confirm>,
@@ -79,7 +83,8 @@ impl Default for ProcessesState {
             table: TableState::default(),
             filter: String::new(),
             grouping: Grouping::default(),
-            sort: Sort::default(),
+            sort: SortSpec::default(),
+            details_open: false,
             collapsed: HashSet::new(),
             selection: Selection::default(),
             confirm: None,
@@ -135,7 +140,7 @@ impl ProcessesState {
         self.dirty = false;
         self.procs = net.apply(procs);
         self.prune_to_live();
-        let query = Query { grouping: self.grouping, sort: self.sort, filter: &self.filter, collapsed: &self.collapsed, paths: &self.paths };
+        let query = Query { grouping: self.grouping, sort: self.sort.clone(), filter: &self.filter, collapsed: &self.collapsed, paths: &self.paths };
         let rows = process_model::build(&self.procs, &query);
         self.totals = process_model::totals(&self.procs);
         self.io = header::io_totals(&self.procs);
@@ -176,6 +181,14 @@ impl ProcessesState {
                 self.table.ensure_visible(row);
             }
         }
+    }
+
+    /// Nome do processo para o título do painel: o amigável, se já consultado; senão o do executável.
+    pub fn display_name(&self, key: ProcessKey) -> Option<&str> {
+        self.labels
+            .get(&key)
+            .map(String::as_str)
+            .or_else(|| self.procs.iter().find(|p| p.key == key).map(|p| &*p.name))
     }
 
     /// Fatos do processo, se já chegaram. `Some(None)` = consulta falhou.

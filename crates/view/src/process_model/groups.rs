@@ -4,7 +4,8 @@ use buscaultra_sys::process::{Category, Process};
 
 use super::collation::natural_cmp;
 use super::order::sort_indices;
-use super::{Row, Sort};
+use super::{Row, SortKey};
+use crate::sort::SortSpec;
 
 const NO_USER: &str = "Sem usuário";
 const APP_SECTIONS: [(Category, &str); 3] = [
@@ -45,7 +46,7 @@ fn push_section(
     procs: &[Process],
     title: &str,
     mut part: Vec<usize>,
-    sort: Sort,
+    sort: &SortSpec<SortKey>,
 ) {
     if part.is_empty() {
         return;
@@ -56,14 +57,14 @@ fn push_section(
 }
 
 /// Lista simples, sem cabeçalhos.
-pub(super) fn list(procs: &[Process], shown: &[bool], sort: Sort) -> Vec<Row> {
+pub(super) fn list(procs: &[Process], shown: &[bool], sort: &SortSpec<SortKey>) -> Vec<Row> {
     let mut idx = shown_indices(shown);
     sort_indices(procs, &mut idx, sort);
     idx.into_iter().map(leaf).collect()
 }
 
 /// Apps / Segundo plano / Windows, nesta ordem.
-pub(super) fn apps(procs: &[Process], shown: &[bool], sort: Sort) -> Vec<Row> {
+pub(super) fn apps(procs: &[Process], shown: &[bool], sort: &SortSpec<SortKey>) -> Vec<Row> {
     let all = shown_indices(shown);
     let mut out = Vec::new();
     for (category, title) in APP_SECTIONS {
@@ -78,7 +79,7 @@ pub(super) fn apps(procs: &[Process], shown: &[bool], sort: Sort) -> Vec<Row> {
 }
 
 /// Um cabeçalho por usuário, em ordem natural de nome.
-pub(super) fn users(procs: &[Process], shown: &[bool], sort: Sort) -> Vec<Row> {
+pub(super) fn users(procs: &[Process], shown: &[bool], sort: &SortSpec<SortKey>) -> Vec<Row> {
     let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
     for i in shown_indices(shown) {
         let name = procs[i].user.as_deref().unwrap_or(NO_USER);

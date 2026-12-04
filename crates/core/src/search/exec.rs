@@ -21,11 +21,10 @@ pub fn execute(
     index: &Index,
     query: &str,
     opts: &SearchOptions,
-    sort: SortField,
-    descending: bool,
+    keys: &[(SortField, bool)],
     content: &ContentFilter<'_>,
 ) -> Result<Outcome, ParseError> {
-    execute_with_filter(index, query, None, opts, sort, descending, content)
+    execute_with_filter(index, query, None, opts, keys, content)
 }
 
 pub fn execute_with_filter(
@@ -33,8 +32,7 @@ pub fn execute_with_filter(
     query: &str,
     filter: Option<&str>,
     opts: &SearchOptions,
-    sort: SortField,
-    descending: bool,
+    keys: &[(SortField, bool)],
     content: &ContentFilter<'_>,
 ) -> Result<Outcome, ParseError> {
     let t0 = Instant::now();
@@ -172,15 +170,12 @@ pub fn execute_with_filter(
             &guards,
             &mut ids,
             needs.dupe,
-            sort,
-            descending,
+            keys,
             &filters,
             order.as_deref().map_or(&[], Vec::as_slice),
         );
     } else {
-        finish(
-            &guards, &mut ids, needs.dupe, sort, descending, &filters, order,
-        );
+        finish(&guards, &mut ids, needs.dupe, keys, &filters, order);
     }
 
     Ok(Outcome {
@@ -203,8 +198,7 @@ fn finish<G: std::ops::Deref<Target = Volume> + Sync>(
     guards: &[G],
     ids: &mut Vec<ResultId>,
     dupe: bool,
-    sort: SortField,
-    desc: bool,
+    keys: &[(SortField, bool)],
     filters: &Filters,
     order: &[ResultId],
 ) {
@@ -227,7 +221,7 @@ fn finish<G: std::ops::Deref<Target = Volume> + Sync>(
             }) == Some(true)
         });
     }
-    sort_ids(guards, ids, sort, desc, filters, order);
+    sort_ids(guards, ids, keys, filters, order);
 }
 
 fn only_content(n: &Node) -> bool {

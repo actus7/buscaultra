@@ -48,6 +48,10 @@ pub struct SearchParams {
     pub sort: SortField,
     #[serde(default)]
     pub descending: bool,
+    /// Chaves de desempate depois de `sort`/`descending`, em ordem de prioridade.
+    /// Serviços antigos ignoram este campo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub then_by: Vec<(SortField, bool)>,
     #[serde(default)]
     pub offset: usize,
     #[serde(default = "default_count")]
@@ -58,6 +62,13 @@ pub struct SearchParams {
     /// esta chave pode ser cancelada). `None` = não cancelável.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_key: Option<u64>,
+}
+
+impl SearchParams {
+    /// Todas as chaves de ordenação: a principal seguida das de desempate.
+    pub fn sort_keys(&self) -> Vec<(SortField, bool)> {
+        std::iter::once((self.sort, self.descending)).chain(self.then_by.iter().copied()).collect()
+    }
 }
 
 /// Erro de uma busca interrompida por [`Request::Cancel`].
@@ -388,6 +399,15 @@ mod tests {
         assert_eq!(json, r#"{"type":"terminate","target":{"pid":42,"birth":7},"tree":true}"#);
         let back = round_trip(&Request::ControlService { name: "Spooler".into(), op: ServiceOp::Restart });
         assert!(matches!(back, Request::ControlService { op: ServiceOp::Restart, .. }));
+    }
+
+    #[test]
+    fn search_without_then_by_keeps_single_key_sort() {
+        let old: SearchParams = serde_json::from_str(r#"{"query":"x","sort":"size","descending":true}"#).unwrap();
+        assert!(old.then_by.is_empty());
+        assert_eq!(old.sort_keys(), vec![(SortField::Size, true)]);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("then_by"), "campo vazio não vai ao fio");
     }
 
     #[test]

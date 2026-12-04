@@ -7,12 +7,43 @@ use std::path::PathBuf;
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::SortField;
 use buscaultra_sys::history::Retention;
-use serde::{Deserialize, Serialize};
+use buscaultra_view::sort::SortSpec;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 const MAX_FAVORITES: usize = 50;
 const MAX_HISTORY: usize = 20;
 const MAX_RECENT_SCOPES: usize = 8;
 const MIB: u64 = 1024 * 1024;
+
+/// Colunas da Busca gravadas como pares `[campo, decrescente]`.
+mod sort_keys_serde {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(sort: &SortSpec<SortField>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(sort.keys())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SortSpec<SortField>, D::Error> {
+        let keys = Vec::<(SortField, bool)>::deserialize(d)?;
+        Ok(spec_from_keys(&keys))
+    }
+}
+
+/// Monta a ordenação a partir de pares (campo, decrescente). Cada coluna entra no fim
+/// (crescente) e, se for decrescente, avança mais um passo do ciclo; repetidas são ignoradas.
+fn spec_from_keys(keys: &[(SortField, bool)]) -> SortSpec<SortField> {
+    let mut spec = SortSpec::default();
+    for &(field, desc) in keys {
+        if spec.get(field).is_some() {
+            continue;
+        }
+        spec.cycle(field);
+        if desc {
+            spec.cycle(field);
+        }
+    }
+    spec
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,8 +152,14 @@ pub struct Prefs {
     pub preview_width: f32,
     pub show_created: bool,
     pub options: SearchOptions,
-    pub sort: SortField,
-    pub descending: bool,
+    /// Colunas ordenadas da Busca, em ordem de prioridade (vazio = nome crescente).
+    #[serde(default, rename = "sort_keys", with = "sort_keys_serde")]
+    pub sort: SortSpec<SortField>,
+    /// Formato antigo (uma coluna): lido em `parse` e não é mais gravado.
+    #[serde(default, rename = "sort", skip_serializing)]
+    legacy_sort: Option<SortField>,
+    #[serde(default, rename = "descending", skip_serializing)]
+    legacy_descending: bool,
     /// Larguras relativas das colunas (por id).
     pub widths: HashMap<String, f32>,
     /// Posição e tamanho da janela: `[x, y, largura, altura]` em pontos.
@@ -189,8 +226,9 @@ impl Default for Prefs {
             preview_width: 300.0,
             show_created: false,
             options: SearchOptions::default(),
-            sort: SortField::Name,
-            descending: false,
+            sort: SortSpec::default(),
+            legacy_sort: None,
+            legacy_descending: false,
             widths: HashMap::new(),
             window: None,
             favorites: Vec::new(),
@@ -244,6 +282,11 @@ impl Prefs {
         let mut prefs: Self = serde_json::from_slice(raw).ok()?;
         if prefs.space_mode.take() == Some(true) {
             prefs.tab = Tab::Espaco;
+        }
+        if let Some(field) = prefs.legacy_sort.take() {
+            if prefs.sort.is_empty() {
+                prefs.sort = SortSpec::by(field, prefs.legacy_descending);
+            }
         }
         migrate_widths(&mut prefs.widths);
         Some(prefs)
@@ -306,9 +349,34 @@ mod tests {
     fn missing_fields_fall_back_to_defaults() {
         let p: Prefs = serde_json::from_str(r#"{"density":"compact","sort":"size"}"#).unwrap();
         assert_eq!(p.density, Density::Compact);
-        assert_eq!(p.sort, SortField::Size);
         assert!(p.close_to_tray);
         assert_eq!(p.hotkey, "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn legacy_single_sort_becomes_first_key() {
+        let p = Prefs::parse(br#"{"sort":"size","descending":true}"#).unwrap();
+        assert_eq!(p.sort.keys(), &[(SortField::Size, true)]);
+        let asc = Prefs::parse(br#"{"sort":"modified"}"#).unwrap();
+        assert_eq!(asc.sort.keys(), &[(SortField::Modified, false)]);
+    }
+
+    #[test]
+    fn sort_keys_round_trip_in_priority_order() {
+        let mut p = Prefs::default();
+        p.sort.cycle(SortField::Size);
+        p.sort.cycle(SortField::Size);
+        p.sort.cycle(SortField::Name);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("\"sort\":"), "formato antigo não é mais gravado");
+        let back = Prefs::parse(json.as_bytes()).unwrap();
+        assert_eq!(back.sort.keys(), &[(SortField::Size, true), (SortField::Name, false)]);
+    }
+
+    #[test]
+    fn new_sort_keys_win_over_legacy_fields() {
+        let p = Prefs::parse(br#"{"sort":"size","sort_keys":[["name",true]]}"#).unwrap();
+        assert_eq!(p.sort.keys(), &[(SortField::Name, true)]);
     }
 
     #[test]

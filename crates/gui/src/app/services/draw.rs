@@ -1,7 +1,6 @@
 //! Tabela da aba Serviços: linhas filtradas, seleção, menu por linha e exportação. Devolve a
 //! ação pedida; quem aplica é `services.rs`.
 
-use buscaultra_view::sort::SortSpec;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -32,7 +31,7 @@ pub fn table(
     let cfg = TableConfig {
         id: TABLE_ID,
         cols: &cols,
-        sort: &SortSpec::default(),
+        sort: &link.sort,
         row_h,
     };
     let src = ServiceRows {
@@ -61,6 +60,7 @@ pub fn table(
             TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
                 select(link, &order, row)
             }
+            TableEvent::Sort(key) => link.sort.cycle(key),
             TableEvent::Activated { row, .. } => {
                 select(link, &order, row);
                 let stopped = link
@@ -78,20 +78,19 @@ fn select(link: &mut Link, order: &[usize], row: usize) {
     link.selected = order.get(row).map(|&i| link.rows[i].name.clone());
 }
 
-/// Índices filtrados, refeitos só quando chega amostra nova ou o filtro muda.
+/// Índices filtrados e ordenados, refeitos só quando chega amostra nova, o filtro ou a ordem mudam.
 fn visible_order(link: &mut Link, filter: &str) -> Arc<[usize]> {
-    if let Some((rows, typed, order)) = &link.order {
-        if Arc::ptr_eq(rows, &link.rows) && typed == filter {
+    if let Some((rows, typed, sort, order)) = &link.order {
+        if Arc::ptr_eq(rows, &link.rows) && typed == filter && *sort == link.sort {
             return Arc::clone(order);
         }
     }
     let query = filter.to_lowercase();
-    let order: Arc<[usize]> = (0..link.rows.len())
-        .filter(|&i| columns::matches(&link.rows[i], &query))
-        .collect();
+    let order: Arc<[usize]> = columns::visible(&link.rows, &query, &link.sort).into();
     link.order = Some((
         Arc::clone(&link.rows),
         filter.to_owned(),
+        link.sort.clone(),
         Arc::clone(&order),
     ));
     order

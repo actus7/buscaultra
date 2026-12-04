@@ -10,6 +10,7 @@ use buscaultra_sys::services::{
     Service, ServiceAction, ServiceState, ServicesCollector, StartType,
 };
 use buscaultra_view::action_text::action_error;
+use buscaultra_view::sort::SortSpec;
 use eframe::egui;
 
 use crate::table::TableState;
@@ -29,7 +30,8 @@ pub enum Job {
 }
 
 /// Amostra usada, filtro digitado e índices visíveis que ela produziu.
-pub type FilterOrder = (Arc<[Service]>, String, Arc<[usize]>);
+/// Ordem exibida guardada com a lista, filtro e colunas ordenadas que a produziram.
+pub type FilterOrder = (Arc<[Service]>, String, SortSpec<&'static str>, Arc<[usize]>);
 
 /// Aviso em texto para a barra de avisos.
 pub struct Notice {
@@ -78,8 +80,10 @@ pub struct Link {
     jobs: Sender<(Job, egui::Context)>,
     events: Receiver<Event>,
     pub rows: Arc<[Service]>,
-    /// Índices visíveis do último filtro.
+    /// Índices visíveis do último filtro e ordem.
     pub order: Option<FilterOrder>,
+    /// Colunas ordenadas, em ordem de prioridade (clicar cicla a coluna).
+    pub sort: SortSpec<&'static str>,
     /// Motivo de a lista estar incompleta, se a última amostra falhou.
     pub failure: Option<String>,
     /// Já chegou pelo menos uma amostra.
@@ -143,6 +147,7 @@ impl Link {
             events,
             rows: Arc::from(Vec::new()),
             order: None,
+            sort: SortSpec::default(),
             failure: None,
             loaded: false,
             busy: false,

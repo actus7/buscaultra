@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use buscaultra_sys::process::{Process, ProcessKey};
 use buscaultra_view::format;
 use buscaultra_view::process_model::columns_io::{disk_text, gpu_text, net_text};
-use buscaultra_view::process_model::{heat, Row, Sort, SortKey};
+use buscaultra_view::process_model::{heat, Row, SortKey};
 use eframe::egui::{Color32, FontId, TextureId};
 
 use super::selection::Selection;
@@ -54,19 +54,14 @@ pub fn columns(avail_w: f32) -> Vec<Column> {
     fit_columns(all, avail_w)
 }
 
-/// Coluna ordenada e sentido, para o cabeçalho.
-pub fn sort_column(sort: Sort) -> Option<(&'static str, bool)> {
-    COLS.iter().find(|c| c.sort == sort.key).map(|c| (c.key, sort.descending))
+/// Chave da coluna no cabeçalho para um critério de ordenação (vazia se não houver coluna).
+pub fn column_key(key: SortKey) -> &'static str {
+    COLS.iter().find(|c| c.sort == key).map_or("", |c| c.key)
 }
 
-/// Clicar numa coluna: a mesma inverte; outra começa pelo sentido natural
-/// (numérica decrescente, texto crescente).
-pub fn next_sort(current: Sort, column: &str) -> Option<Sort> {
-    let col = COLS.iter().find(|c| c.key == column)?;
-    if current.key == col.sort {
-        return Some(Sort { key: col.sort, descending: !current.descending });
-    }
-    Some(Sort { key: col.sort, descending: col.numeric })
+/// Critério de ordenação da coluna clicada (`None` para chave desconhecida).
+pub fn sort_key_of(column: &str) -> Option<SortKey> {
+    COLS.iter().find(|c| c.key == column).map(|c| c.sort)
 }
 
 /// Porcentagem com vírgula decimal: `3,2%` abaixo de 10, `42%` acima.
@@ -209,6 +204,7 @@ impl TableSource for ProcRows<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buscaultra_view::sort::SortSpec;
     use std::sync::Arc;
 
     fn proc(pid: u32, name: &str, cpu: f32) -> Process {
@@ -245,12 +241,19 @@ mod tests {
     }
 
     #[test]
-    fn clicking_same_column_flips_and_new_numeric_column_starts_descending() {
-        let asc = Sort { key: SortKey::Name, descending: false };
-        assert_eq!(next_sort(asc, "name"), Some(Sort { key: SortKey::Name, descending: true }));
-        assert_eq!(next_sort(asc, "cpu"), Some(Sort { key: SortKey::Cpu, descending: true }));
-        assert_eq!(next_sort(asc, "user"), Some(Sort { key: SortKey::User, descending: false }));
-        assert_eq!(next_sort(asc, "nope"), None);
+    fn header_keys_follow_the_sort_spec_in_priority_order() {
+        let mut spec = SortSpec::default();
+        spec.cycle(SortKey::Name);
+        spec.cycle(SortKey::Memory);
+        let header = spec.map(column_key);
+        assert_eq!(header.get("name"), Some((0, false)));
+        assert_eq!(header.get("memory"), Some((1, false)));
+    }
+
+    #[test]
+    fn column_keys_round_trip() {
+        assert_eq!(sort_key_of(column_key(SortKey::Cpu)), Some(SortKey::Cpu));
+        assert_eq!(sort_key_of("nope"), None);
     }
 
     #[test]
