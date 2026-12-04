@@ -293,3 +293,19 @@ fn done_verb(action: ServiceAction) -> &'static str {
         ServiceAction::SetStartType(_) => "tipo de início alterado",
     }
 }
+
+/// Rodapé da aba: total, em execução e automáticos parados (só depois da primeira amostra).
+pub(super) fn footer_facts() -> super::status::FooterFacts {
+    worker::with(|link| {
+        if !link.loaded {
+            return super::status::FooterFacts::default();
+        }
+        let c = link.counts;
+        let failed = (c.auto_stopped > 0).then(|| format!("{} automáticos parados", c.auto_stopped));
+        super::status::FooterFacts {
+            items: Some(format!("{} serviços · {} em execução", c.total, c.running)),
+            extra: failed,
+            updated_secs: None,
+        }
+    })
+}

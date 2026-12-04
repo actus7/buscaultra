@@ -244,3 +244,16 @@ fn open_in_explorer(app: &mut App, path: Option<&Path>) {
         app.toast_error(format!("Não foi possível abrir o Explorer: {e}"));
     }
 }
+
+/// Rodapé da aba: itens e quantos estão habilitados (só depois da primeira coleta).
+pub(super) fn footer_facts(ctx: &egui::Context) -> super::status::FooterFacts {
+    let shared = state::shared(ctx);
+    let st = state::lock(&shared);
+    let Some(entries) = &st.entries else { return super::status::FooterFacts::default() };
+    let enabled = entries.iter().filter(|e| e.enabled).count();
+    super::status::FooterFacts {
+        items: Some(format!("{} itens · {enabled} habilitados", entries.len())),
+        extra: None,
+        updated_secs: None,
+    }
+}

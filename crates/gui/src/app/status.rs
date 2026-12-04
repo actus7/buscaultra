@@ -60,7 +60,6 @@ impl App {
     }
 
     /// Fatos do rodapé de cada aba (só o que já está em memória, sem coleta nova).
-    /// Abas ainda sem fatos (Serviços, Inicialização, Histórico, Desempenho) ficam sem rodapé.
     fn tab_facts(&self, tab: Tab, ctx: &egui::Context) -> FooterFacts {
         match tab {
             Tab::Processos => {
@@ -72,7 +71,15 @@ impl App {
                 }
             }
             Tab::Conexoes => connections::footer_facts(ctx),
-            _ => FooterFacts::default(),
+            Tab::Servicos => super::services::footer_facts(),
+            Tab::Inicializacao => super::startup::footer_facts(ctx),
+            Tab::Historico => self.history.footer_facts(),
+            Tab::Desempenho => self.sampler.latest().map_or_else(FooterFacts::default, |snap| FooterFacts {
+                items: Some(format!("CPU {:.0}%", snap.cpu.total_percent)),
+                extra: Some(format!("Memória {}%", snap.memory.load_percent.min(100))),
+                updated_secs: None,
+            }),
+            Tab::Busca | Tab::Espaco => FooterFacts::default(),
         }
     }
 

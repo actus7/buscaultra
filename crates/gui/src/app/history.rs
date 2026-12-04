@@ -96,6 +96,19 @@ pub struct HistoryState {
 }
 
 impl HistoryState {
+    /// Rodapé da aba: duração do intervalo mostrado e amostras gravadas nele.
+    pub fn footer_facts(&self) -> super::status::FooterFacts {
+        let Some(loaded) = &self.loaded else { return super::status::FooterFacts::default() };
+        let hours = (loaded.range.to_unix - loaded.range.from_unix) / hist::HOUR_SECS;
+        let span = if hours >= 48 { format!("Últimos {} dias", hours / 24) } else { format!("Últimas {hours} h") };
+        let samples: u32 = loaded.series.first().map_or(0, |s| s.iter().flatten().map(|b| b.samples).sum());
+        super::status::FooterFacts {
+            items: Some(span),
+            extra: Some(format!("{} amostras", format::count(samples as usize))),
+            updated_secs: None,
+        }
+    }
+
     /// Lê `--hist <1h|24h|7d>` para abrir já na janela pedida (para captura).
     pub fn new() -> Self {
         let (window, custom_hours) = initial_window();
