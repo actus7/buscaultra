@@ -13,7 +13,8 @@ mod states;
 
 #[allow(unused_imports)] // API pública para as abas; some quando todas migrarem.
 pub use action_bar::{action_bar, fit_count, visible_count, Action, Variant};
-pub use dialog::{confirm_modal, info_modal, Ask};
+#[allow(unused_imports)] // primary/secondary/sheet: adotados pelas subjanelas aos poucos.
+pub use dialog::{confirm_modal, info_modal, primary_button, secondary_button, sheet, Ask, Sheet};
 pub use menu::{context_menu, entries_ui, MenuEntry};
 #[allow(unused_imports)]
 pub use metrics::{metric_card, page_header, Metric};

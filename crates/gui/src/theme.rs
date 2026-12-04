@@ -100,6 +100,8 @@ pub mod icon {
     pub const COPY: &str = "\u{E8C8}";
     pub const LOCK: &str = "\u{E72E}";
     pub const DELETE: &str = "\u{E74D}";
+    pub const INFO: &str = "\u{E946}";
+    pub const SETTINGS: &str = "\u{E713}";
 }
 
 #[derive(Clone, Copy)]

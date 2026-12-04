@@ -19,10 +19,13 @@ use eframe::egui::{self, RichText};
 use super::App;
 use crate::actions::Outcome;
 use crate::service::Service;
+use crate::widgets::{sheet as show_sheet, Sheet};
 use crate::{autostart, shell, theme};
 use general::HotkeyKind;
 
-const SETTINGS_MARGIN: i8 = 14;
+const SETTINGS_W: f32 = 820.0;
+const SETTINGS_H: f32 = 580.0;
+const NAV_W: f32 = 160.0;
 /// Espera depois da última mudança antes de enviar a configuração ao serviço.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 
@@ -106,7 +109,6 @@ impl App {
     }
 
     pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
-        const CLOSE_SIZE: f32 = 28.0;
         let Some(mut s) = self.settings.take() else { return };
         if let Some(rx) = &s.loading {
             if let Ok(cfg) = rx.try_recv() {
@@ -117,20 +119,16 @@ impl App {
             }
         }
         let p = theme::palette(ctx);
-        let mut close = false;
-        let frame = egui::Frame::window(&ctx.global_style()).inner_margin(SETTINGS_MARGIN);
-        let modal = egui::Modal::new(egui::Id::unique("configuracoes")).frame(frame).show(ctx, |ui| {
-            ui.set_width(760.0);
-            ui.set_height(520.0);
+        let sheet = Sheet { icon: Some(theme::icon::SETTINGS), height: Some(SETTINGS_H), scroll: false, ..Sheet::new("configuracoes", "Configurações", SETTINGS_W) };
+        // Tudo é aplicado na hora: só falta fechar (✕ da barra, Esc ou clique fora).
+        let closed = show_sheet(ctx, &sheet, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(150.0);
-                    ui.heading("Configurações");
-                    ui.add_space(10.0);
+                    ui.set_width(NAV_W);
                     for (tab, label) in TABS {
                         let on = s.tab == tab;
                         let text = RichText::new(label).color(if on { p.text } else { p.text2 });
-                        if ui.add(egui::Button::selectable(on, text).min_size(egui::vec2(140.0, 28.0))).clicked() {
+                        if ui.add(egui::Button::selectable(on, text).min_size(egui::vec2(NAV_W, 32.0))).clicked() {
                             s.tab = tab;
                             s.capturing_hotkey = None;
                         }
@@ -146,9 +144,9 @@ impl App {
                     }
                 });
                 ui.separator();
-                // `vertical`: senão o conteúdo herda o layout horizontal da linha.
+                // Só a coluna da direita rola: a barra de rolagem fica abaixo da barra de título.
                 ui.vertical(|ui| egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    ui.set_width(ui.available_width() - 8.0);
+                    ui.set_width(ui.available_width() - 12.0);
                     match s.tab {
                         Tab::General => self.general_tab(ui, &mut s),
                         Tab::Index => self.index_tab(ui, &mut s),
@@ -159,19 +157,13 @@ impl App {
                     }
                 }));
             });
-            // Tudo é aplicado na hora: só falta fechar (✕, Esc ou clique fora).
-            let r = ui.min_rect();
-            let at = egui::Rect::from_min_size(egui::pos2(r.right() - CLOSE_SIZE, r.top()), egui::vec2(CLOSE_SIZE, CLOSE_SIZE));
-            let icon = RichText::new(theme::icon::CLEAR).font(theme::icon_font(11.0)).color(p.text2);
-            let button = egui::Button::new(icon).frame_when_inactive(false).corner_radius(6);
-            close = ui.put(at, button).on_hover_text("Fechar (Esc)").clicked();
-        });
-        let esc = s.capturing_hotkey.is_none() && modal.should_close();
+        }, None);
+        let close = closed && s.capturing_hotkey.is_none();
         let due = s.save_at.is_some_and(|t| Instant::now() >= t);
         if let Some(t) = s.save_at {
             ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
-        if close || esc {
+        if close {
             let pending = s.save_at.is_some();
             self.settings = Some(s);
             if pending {
