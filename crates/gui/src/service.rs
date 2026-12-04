@@ -12,30 +12,44 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, SpaceResponse, SPACE_BUDGET, StatusResponse, MAX_ROWS};
+use buscaultra_core::protocol::{
+    Client, Request, Response, SearchParams, SearchResponse, SpaceResponse, SPACE_BUDGET, StatusResponse, MAX_ROWS, PROTOCOL_VERSION,
+};
 pub use buscaultra_core::protocol::SEARCH_CANCELLED;
 use eframe::egui;
 
-use crate::format;
+use buscaultra_view::format;
 
 /// Intervalo de consulta do status com a janela visível.
 const STATUS_EVERY: Duration = Duration::from_millis(1500);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Erro devolvido quando o serviço não está rodando.
 pub const UNAVAILABLE: &str = "service_unavailable";
+/// Erro devolvido quando o serviço fala outra versão do protocolo.
+pub const OUTDATED: &str = "Serviço desatualizado; reinicie/atualize o BuscaUltra.";
+
+/// Conexão aberta e a versão de protocolo que o serviço declarou (0 = serviço antigo).
+struct Link {
+    client: Client,
+    proto: u32,
+}
 
 /// Conexão com o serviço, recriada automaticamente se cair.
 #[derive(Default)]
-pub struct Service(Option<Client>);
+pub struct Service(Option<Link>);
 
 impl Service {
     pub fn call(&mut self, req: Request) -> Result<Response, String> {
         for attempt in 0..2 {
             if self.0.is_none() {
-                self.0 = Some(Client::connect(Duration::from_secs(2)).map_err(|_| UNAVAILABLE.to_string())?);
+                self.0 = Some(open().map_err(|_| UNAVAILABLE.to_string())?);
             }
-            let Some(client) = self.0.as_mut() else { continue };
-            match client.call(&req) {
+            let Some(link) = self.0.as_mut() else { continue };
+            if !compatible(link.proto) {
+                return Err(OUTDATED.into());
+            }
+            match link.client.call(&req) {
                 Ok(Response::Error { message }) => return Err(message),
                 Ok(r) => return Ok(r),
                 Err(e) => {
@@ -62,6 +76,30 @@ impl Service {
             _ => Err("resposta inesperada".into()),
         }
     }
+}
+
+/// Abre o pipe e faz o handshake. Serviço antigo não conhece `Hello` e fecha o
+/// pipe sem responder: nesse caso (ou em qualquer erro) vale proto 0 e a conexão é refeita.
+fn open() -> std::io::Result<Link> {
+    let mut client = Client::connect(CONNECT_TIMEOUT)?;
+    let proto = proto_of(client.call(&Request::Hello { proto: PROTOCOL_VERSION }));
+    if proto == 0 {
+        client = Client::connect(CONNECT_TIMEOUT)?;
+    }
+    Ok(Link { client, proto })
+}
+
+/// Versão declarada na resposta ao `Hello`; qualquer outra coisa vale proto 0.
+fn proto_of(reply: std::io::Result<Response>) -> u32 {
+    match reply {
+        Ok(Response::Hello { proto, .. }) => proto,
+        _ => 0,
+    }
+}
+
+/// Serviço antigo (0) segue funcionando; outra versão declarada é incompatível.
+fn compatible(proto: u32) -> bool {
+    proto == 0 || proto == PROTOCOL_VERSION
 }
 
 // ------------------------------------------------------------ worker
@@ -349,5 +387,27 @@ mod tests {
         ]);
         assert!(p.search.is_none());
         assert_eq!(p.pages.iter().map(|(_, page, _)| *page).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    #[test]
+    fn hello_failure_from_old_service_means_proto_zero() {
+        // Serviço antigo fecha o pipe no pedido desconhecido: EOF vira proto 0.
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(proto_of(Err(eof)), 0);
+        assert_eq!(proto_of(Ok(Response::Error { message: "x".into() })), 0);
+        assert_eq!(proto_of(Ok(Response::Ok)), 0);
+    }
+
+    #[test]
+    fn hello_reply_gives_the_declared_proto() {
+        let reply = Response::Hello { proto: PROTOCOL_VERSION, version: "1.3.1".into() };
+        assert_eq!(proto_of(Ok(reply)), PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn old_and_matching_services_are_compatible_but_others_are_not() {
+        assert!(compatible(0));
+        assert!(compatible(PROTOCOL_VERSION));
+        assert!(!compatible(PROTOCOL_VERSION + 1));
     }
 }

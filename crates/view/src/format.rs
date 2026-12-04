@@ -41,23 +41,27 @@ fn tz() -> &'static jiff::tz::TimeZone {
     TZ.get_or_init(jiff::tz::TimeZone::system)
 }
 
+/// ms Unix no fuso local; 0 ou inválido → `None`.
+fn local(ms: i64) -> Option<jiff::Zoned> {
+    if ms <= 0 {
+        return None;
+    }
+    jiff::Timestamp::from_millisecond(ms).ok().map(|t| t.to_zoned(tz().clone()))
+}
+
 /// ms Unix → `"03/12/2026 10:44"` no fuso local (0 = desconhecido → vazio).
 pub fn date(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
-    }
-    jiff::Timestamp::from_millisecond(ms)
-        .map(|t| t.to_zoned(tz().clone()).strftime("%d/%m/%Y %H:%M").to_string())
-        .unwrap_or_default()
+    local(ms).map(|z| z.strftime("%d/%m/%Y %H:%M").to_string()).unwrap_or_default()
+}
+
+/// Dia de hoje no fuso local. Calcule uma vez por quadro e passe a `date_short`.
+pub fn today() -> jiff::civil::Date {
+    jiff::Zoned::now().with_time_zone(tz().clone()).date()
 }
 
 /// Lista: `"Hoje 10:12"`, `"Ontem 09:40"` ou `"12/11/2026"` (a data completa fica no painel).
-pub fn date_short(ms: i64) -> String {
-    date_short_at(ms, jiff::Zoned::now().with_time_zone(tz().clone()).date())
-}
-
-fn date_short_at(ms: i64, today: jiff::civil::Date) -> String {
-    let Some(z) = (ms > 0).then(|| jiff::Timestamp::from_millisecond(ms).ok()).flatten().map(|t| t.to_zoned(tz().clone())) else {
+pub fn date_short(ms: i64, today: jiff::civil::Date) -> String {
+    let Some(z) = local(ms) else {
         return String::new();
     };
     let day = z.date();
@@ -111,10 +115,10 @@ mod tests {
     fn short_dates_are_relative_to_today() {
         let today = jiff::civil::date(2026, 12, 3);
         let at = |d: jiff::civil::Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned(tz().clone()).unwrap().timestamp().as_millisecond();
-        assert_eq!(date_short_at(at(today, 10, 12), today), "Hoje 10:12");
-        assert_eq!(date_short_at(at(jiff::civil::date(2026, 12, 2), 9, 40), today), "Ontem 09:40");
-        assert_eq!(date_short_at(at(jiff::civil::date(2026, 11, 12), 8, 0), today), "12/11/2026");
-        assert_eq!(date_short_at(0, today), "");
+        assert_eq!(date_short(at(today, 10, 12), today), "Hoje 10:12");
+        assert_eq!(date_short(at(jiff::civil::date(2026, 12, 2), 9, 40), today), "Ontem 09:40");
+        assert_eq!(date_short(at(jiff::civil::date(2026, 11, 12), 8, 0), today), "12/11/2026");
+        assert_eq!(date_short(0, today), "");
     }
 
     #[test]

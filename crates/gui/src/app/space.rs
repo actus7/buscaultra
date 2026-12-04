@@ -13,9 +13,11 @@ use super::dialogs::Dialog;
 use super::menu::{self, MenuChoice};
 use super::App;
 use crate::actions::{self, Action, RowSource};
+use crate::prefs::Tab;
 use crate::service::Job;
 use crate::treemap::{Kind, Map};
-use crate::{format, theme};
+use crate::{theme};
+use buscaultra_view::format;
 
 /// Intervalo mínimo entre atualizações ao vivo.
 const LIVE_EVERY: Duration = Duration::from_secs(2);
@@ -133,22 +135,13 @@ fn row_of(path: &str, size: u64, is_dir: bool) -> Row {
 
 impl App {
     pub(super) fn space_mode(&self) -> bool {
-        self.prefs.space_mode
+        self.prefs.tab == Tab::Espaco
     }
 
-    /// Entra ou sai do modo Espaço (o seletor Nome/Conteúdo/Espaço).
-    pub(super) fn set_space_mode(&mut self, on: bool) {
-        if self.prefs.space_mode == on {
-            return;
-        }
-        self.prefs.space_mode = on;
-        self.save_prefs();
-        if on {
-            let path = self.space.data.as_ref().map(|d| d.path.clone()).or_else(|| self.prefs.space_root.clone());
-            self.space_open(path.unwrap_or_else(|| self.default_drive()), false);
-        } else {
-            self.search(false);
-        }
+    /// Abre a aba Espaço na última pasta vista (ou na unidade padrão).
+    pub(super) fn enter_space(&mut self) {
+        let path = self.space.data.as_ref().map(|d| d.path.clone()).or_else(|| self.prefs.space_root.clone());
+        self.space_open(path.unwrap_or_else(|| self.default_drive()), false);
     }
 
     fn default_drive(&self) -> String {
@@ -541,7 +534,7 @@ impl App {
     fn space_menu_choice(&mut self, (choice, row): (MenuChoice, Row)) {
         match choice {
             MenuChoice::SearchIn(folder) => {
-                self.prefs.space_mode = false;
+                self.prefs.tab = Tab::Busca;
                 self.search_in(&folder);
             }
             MenuChoice::Act(Action::Rename(_)) => self.toast("Para renomear, use a busca por nome."),

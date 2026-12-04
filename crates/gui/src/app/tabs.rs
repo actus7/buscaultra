@@ -1,0 +1,111 @@
+//! Barra de abas no topo e troca de aba.
+
+use eframe::egui::{self, Color32, RichText};
+
+use super::{layout::empty_view, App};
+use crate::prefs::Tab;
+use crate::theme;
+
+const TAB_H: f32 = 30.0;
+/// Recuo do sublinhado da aba ativa, dos dois lados.
+const UNDERLINE_INSET: f32 = 8.0;
+const UNDERLINE_H: f32 = 2.0;
+
+/// Glifo Segoe Fluent de cada aba.
+fn icon(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Busca => theme::icon::SEARCH,
+        Tab::Espaco => theme::icon::DRIVE,
+        Tab::Processos => "\u{E9D9}",
+        Tab::Desempenho => "\u{E9F3}",
+        Tab::Historico => "\u{E81C}",
+        Tab::Conexoes => "\u{E774}",
+        Tab::Servicos => "\u{E713}",
+        Tab::Inicializacao => "\u{E7E8}",
+    }
+}
+
+/// Abas que mostram a caixa de busca (Busca e Espaço, onde o texto destaca o mapa).
+pub(super) fn has_search_box(tab: Tab) -> bool {
+    matches!(tab, Tab::Busca | Tab::Espaco)
+}
+
+/// Ícone e rótulo na mesma linha, com fontes diferentes.
+fn tab_text(ui: &egui::Ui, tab: Tab, color: Color32) -> egui::WidgetText {
+    let mut job = egui::text::LayoutJob::default();
+    RichText::new(icon(tab)).font(theme::icon_font(13.0)).color(color).append_to(
+        &mut job,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    RichText::new(format!("  {}", tab.label())).color(color).append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    job.into()
+}
+
+/// Aba ainda sem conteúdo nesta versão.
+fn placeholder(ui: &mut egui::Ui, tab: Tab) {
+    empty_view(ui, icon(tab), "Em construção", &format!("{} chega nas próximas versões.", tab.label()), None);
+}
+
+impl App {
+    /// Linha de abas; a ativa leva o acento e um sublinhado. Ctrl+1..8 mostra o atalho.
+    pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui.ctx());
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            for (i, tab) in Tab::ALL.into_iter().enumerate() {
+                let active = tab == self.prefs.tab;
+                let color = if active { p.accent } else { p.text2 };
+                let button = egui::Button::new(tab_text(ui, tab, color)).frame(false).min_size(egui::vec2(0.0, TAB_H));
+                let resp = ui.add(button).on_hover_text(format!("{} (Ctrl+{})", tab.label(), i + 1));
+                if active {
+                    let r = resp.rect;
+                    let line = egui::Rect::from_min_max(
+                        egui::pos2(r.left() + UNDERLINE_INSET, r.bottom() - UNDERLINE_H),
+                        egui::pos2(r.right() - UNDERLINE_INSET, r.bottom()),
+                    );
+                    ui.painter().rect_filled(line, 1.0, p.accent);
+                }
+                if resp.clicked() {
+                    picked = Some(tab);
+                }
+            }
+        });
+        if let Some(tab) = picked {
+            self.set_tab(tab);
+        }
+    }
+
+    /// Troca de aba. Entrar em Espaço abre o mapa; voltar à Busca refaz a busca.
+    pub(super) fn set_tab(&mut self, tab: Tab) {
+        if self.prefs.tab == tab {
+            return;
+        }
+        self.prefs.tab = tab;
+        self.save_prefs();
+        match tab {
+            Tab::Espaco => self.enter_space(),
+            Tab::Busca => {
+                self.focus_search = true;
+                self.search(false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Atalhos de busca (Ctrl+F, Alt+T...) levam à Busca quando a aba atual não tem caixa.
+    pub(super) fn show_search_tab(&mut self) {
+        if !has_search_box(self.prefs.tab) {
+            self.set_tab(Tab::Busca);
+        }
+    }
+
+    /// Conteúdo de uma aba que não é Busca nem Espaço.
+    pub(super) fn tab_content(&self, ui: &mut egui::Ui, tab: Tab) {
+        match tab {
+            Tab::Desempenho => self.performance_view(ui),
+            _ => placeholder(ui, tab),
+        }
+    }
+}

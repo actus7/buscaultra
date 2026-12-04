@@ -1,0 +1,17 @@
+[package]
+name = "buscaultra-sys"
+description = "BuscaUltra: coleta de dados do Windows (CPU, memória, processos)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+windows = { workspace = true, features = [
+  "Wdk_System_SystemInformation",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }

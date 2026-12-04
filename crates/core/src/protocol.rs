@@ -19,6 +19,8 @@ pub const MAX_REQUEST: usize = 1 << 20;
 pub const MAX_RESPONSE: usize = 512 << 20;
 /// Máximo de linhas por página.
 pub const MAX_ROWS: usize = 5000;
+/// Versão do protocolo. Sobe quando uma mudança quebra a compatibilidade.
+pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchParams {
@@ -75,6 +77,8 @@ pub struct SpaceResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// Handshake de versão. Serviços antigos não conhecem este pedido e fecham o pipe.
+    Hello { proto: u32 },
     Search(SearchParams),
     /// Interrompe a busca de conteúdo em andamento com esta `cancel_key`.
     Cancel { key: u64 },
@@ -149,6 +153,7 @@ pub struct ContentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    Hello { proto: u32, version: String },
     Search(SearchResponse),
     Status(StatusResponse),
     Space(SpaceResponse),
@@ -282,5 +287,34 @@ impl Client {
     pub fn call(&mut self, req: &Request) -> io::Result<Response> {
         write_frame(&mut self.pipe, req)?;
         read_frame(&mut self.pipe, MAX_RESPONSE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(req: &Request) -> Request {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, req).unwrap();
+        read_frame(&mut buf.as_slice(), MAX_REQUEST).unwrap()
+    }
+
+    #[test]
+    fn protocol_hello_round_trips() {
+        let back = round_trip(&Request::Hello { proto: PROTOCOL_VERSION });
+        assert!(matches!(back, Request::Hello { proto } if proto == PROTOCOL_VERSION));
+
+        let mut buf = Vec::new();
+        let reply = Response::Hello { proto: PROTOCOL_VERSION, version: "1.3.1".into() };
+        write_frame(&mut buf, &reply).unwrap();
+        let back: Response = read_frame(&mut buf.as_slice(), MAX_RESPONSE).unwrap();
+        assert!(matches!(back, Response::Hello { proto, version } if proto == PROTOCOL_VERSION && version == "1.3.1"));
+    }
+
+    #[test]
+    fn protocol_hello_wire_format_is_snake_case() {
+        let json = serde_json::to_string(&Request::Hello { proto: 1 }).unwrap();
+        assert_eq!(json, r#"{"type":"hello","proto":1}"#);
     }
 }

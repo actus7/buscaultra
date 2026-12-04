@@ -14,7 +14,8 @@ use super::App;
 use crate::actions::Outcome;
 use crate::prefs::{Density, Theme};
 use crate::service::Service;
-use crate::{autostart, format, shell, theme};
+use crate::{autostart, shell, theme};
+use buscaultra_view::format;
 
 const SETTINGS_MARGIN: i8 = 14;
 /// Largura reservada ao controle à direita de cada linha.

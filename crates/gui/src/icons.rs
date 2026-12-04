@@ -7,7 +7,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use buscaultra_core::search::Row;
 use eframe::egui;
 
-use crate::format::ext_of;
+use buscaultra_view::format::ext_of;
 use crate::shell::{self, Rgba};
 
 /// Extensões cujo ícone depende do próprio arquivo (atalhos, executáveis...).

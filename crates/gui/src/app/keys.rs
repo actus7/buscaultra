@@ -5,8 +5,11 @@ use eframe::egui::{self, Key, Modifiers};
 
 use super::App;
 use crate::actions::{Action, TextKind};
+use crate::prefs::Tab;
 
 const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, shift: true, ..Modifiers::NONE };
+/// Ctrl+1..8, na ordem de `Tab::ALL`.
+const TAB_KEYS: [Key; 8] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
 
 fn take(ctx: &egui::Context, mods: Modifiers, key: Key) -> bool {
     ctx.input_mut(|i| i.consume_key(mods, key))
@@ -33,7 +36,7 @@ impl App {
         }
         self.global_keys(ctx);
         let search_focused = ctx.memory(|m| m.has_focus(self.search_id));
-        if self.space_mode() {
+        if self.prefs.tab != Tab::Busca {
             return;
         }
         if search_focused {
@@ -45,7 +48,13 @@ impl App {
 
     fn global_keys(&mut self, ctx: &egui::Context) {
         if take(ctx, Modifiers::CTRL, Key::F) || take(ctx, Modifiers::CTRL, Key::L) || take(ctx, Modifiers::NONE, Key::F3) {
+            self.show_search_tab();
             self.focus_search = true;
+        }
+        for (tab, key) in Tab::ALL.into_iter().zip(TAB_KEYS) {
+            if take(ctx, Modifiers::CTRL, key) {
+                self.set_tab(tab);
+            }
         }
         if take(ctx, Modifiers::CTRL, Key::Q) {
             self.quit(ctx);
@@ -184,5 +193,15 @@ impl App {
         if let Some(c) = self.results.cursor {
             self.list.ensure_visible(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tab_has_a_shortcut() {
+        assert_eq!(TAB_KEYS.len(), Tab::ALL.len());
     }
 }

@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use buscaultra_core::protocol::{
-    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME, SEARCH_CANCELLED,
+    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME, PROTOCOL_VERSION,
+    SEARCH_CANCELLED,
 };
 use buscaultra_core::search::{self, ContentTerm, ResultId};
 use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
@@ -162,6 +163,7 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
             Err(_) => return,
         };
         let resp = match req {
+            Request::Hello { .. } => Response::Hello { proto: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into() },
             Request::SetConfig { .. } | Request::Rescan if !is_admin(raw) => Response::Error {
                 message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
             },
@@ -386,6 +388,7 @@ mod tests {
         };
         let admin = current_identity_is_admin();
         assert!(matches!(call(&mut client, Request::Status), Response::Status(s) if s.total == 2));
+        assert!(matches!(call(&mut client, Request::Hello { proto: 0 }), Response::Hello { proto, .. } if proto == PROTOCOL_VERSION));
         assert_eq!(matches!(call(&mut client, Request::Rescan), Response::Ok), admin);
         if !admin {
             assert!(matches!(call(&mut client, Request::SetConfig { config: Default::default() }), Response::Error { .. }));

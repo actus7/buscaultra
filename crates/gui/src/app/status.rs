@@ -5,7 +5,8 @@ use buscaultra_core::protocol::{ContentStatus, StatusResponse, VolumeState};
 use eframe::egui::{self, Align, Layout, RichText};
 
 use super::{settings, App, Empty};
-use crate::{format, theme};
+use crate::{theme};
+use buscaultra_view::format;
 
 const PROGRESS_W: f32 = 56.0;
 const DETAILS_W: f32 = 380.0;

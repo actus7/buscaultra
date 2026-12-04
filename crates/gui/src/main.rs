@@ -12,7 +12,6 @@ mod app;
 mod autostart;
 mod chrome;
 mod content;
-mod format;
 mod icons;
 mod instance;
 mod list;
@@ -22,6 +21,7 @@ mod results;
 mod service;
 mod shell;
 mod system;
+mod table;
 mod theme;
 mod treemap;
 mod update;
@@ -37,6 +37,13 @@ pub struct Start {
     pub listener: instance::Listener,
     /// `--elevated <aba>`: reaberto como administrador para editar o índice.
     pub settings_tab: Option<usize>,
+    /// `--tab <nome>`: abre direto nesta aba do topo.
+    pub tab: Option<prefs::Tab>,
+}
+
+/// Valor logo após `flag` (por exemplo `--tab processos`).
+fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
 fn main() -> eframe::Result {
@@ -50,6 +57,7 @@ fn main() -> eframe::Result {
         return Ok(());
     };
     let hidden = launch.is_none() && args.iter().any(|a| a == "--hidden");
+    let tab = arg_after(&args, "--tab").and_then(prefs::Tab::from_arg);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png"))
         .expect("ícone embutido válido");
     let prefs = prefs::Prefs::load();
@@ -69,6 +77,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BuscaUltra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab })?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab, tab })?))),
     )
 }

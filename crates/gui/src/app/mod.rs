@@ -4,28 +4,37 @@ mod act;
 mod dialogs;
 mod filters;
 mod keys;
+mod layout;
 mod menu;
+mod performance;
 mod preview;
 mod scope;
 mod settings;
 mod space;
 mod status;
+mod tabs;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use buscaultra_core::protocol::{SearchParams, SearchResponse, StatusResponse};
+use buscaultra_sys::sampler::{self, SamplerHandle};
 use eframe::egui::{self, Align, RichText};
 
 use crate::actions::Outcome;
 use crate::content::to_content_query;
 use crate::icons::Icons;
-use crate::list::{self, ListEvent, ListInput, ListState};
-use crate::prefs::Prefs;
+use crate::list::ListEvent;
+use crate::table::TableState;
+use crate::prefs::{Prefs, Tab};
 use crate::results::{Results, PAGE};
 use crate::service::{Job, Reply, Worker, UNAVAILABLE};
 use crate::system::{SysEvent, System};
-use crate::{format, shell, theme, widgets};
+use crate::{shell, theme, widgets};
+use buscaultra_view::format;
+use filters::filter_query;
+use layout::empty_view;
+use tabs::has_search_box;
 
 /// Intervalo mínimo entre atualizações automáticas (multiplicado pelo tempo da busca).
 const REFRESH_MIN: Duration = Duration::from_millis(1500);
@@ -40,7 +49,6 @@ const CONTENT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// `search_index_changed`: repete sozinho depois disso, até `INDEX_RETRIES` vezes.
 const INDEX_RETRY: Duration = Duration::from_millis(400);
 const INDEX_RETRIES: u8 = 3;
-const EMPTY_ICON: f32 = 64.0;
 
 /// O que mostrar quando a lista está vazia.
 enum Empty {
@@ -55,7 +63,7 @@ pub struct App {
     system: System,
     worker: Worker,
     results: Results,
-    list: ListState,
+    list: TableState,
     query: String,
     search_id: egui::Id,
     focus_search: bool,
@@ -98,40 +106,12 @@ pub struct App {
     chrome_dark: Option<bool>,
     focused: bool,
     perf: crate::perf::Perf,
+    /// Amostragem de CPU e memória (aba Desempenho).
+    sampler: SamplerHandle,
     updater: crate::update::Updater,
     /// Última versão anunciada e último erro mostrado (avisos uma vez só).
     update_seen: Option<String>,
     update_error_seen: Option<String>,
-}
-
-/// Ícone num círculo suave, título, texto e um botão opcional; devolve se foi clicado.
-fn empty_view(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str, button: Option<&str>) -> bool {
-    let p = theme::palette(ui.ctx());
-    let mut clicked = false;
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.26);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(EMPTY_ICON, EMPTY_ICON), egui::Sense::hover());
-        ui.painter().circle_filled(rect.center(), EMPTY_ICON / 2.0, p.accent_soft);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, theme::icon_font(26.0), p.accent);
-        ui.add_space(14.0);
-        ui.label(RichText::new(title).font(theme::semibold(17.0)).color(p.text));
-        ui.add_space(4.0);
-        ui.set_max_width(460.0);
-        ui.label(RichText::new(text).color(p.text2));
-        if let Some(label) = button {
-            ui.add_space(14.0);
-            let b = egui::Button::new(RichText::new(label).color(p.on_accent)).fill(p.accent).min_size(egui::vec2(0.0, 30.0));
-            clicked = ui.add(b).clicked();
-        }
-    });
-    clicked
-}
-
-/// Filtros da barra mais a pasta do "Em:" (que corta candidatos no serviço).
-fn filter_query(scope: Option<&str>, bar: &[&str]) -> Option<String> {
-    let scope = scope.map(scope::filter);
-    let parts: Vec<&str> = scope.as_deref().into_iter().chain(bar.iter().copied()).filter(|s| !s.is_empty()).collect();
-    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 fn window_hwnd(w: &impl raw_window_handle::HasWindowHandle) -> isize {
@@ -148,8 +128,11 @@ fn is_foreground(hwnd: isize) -> bool {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, icon: &egui::IconData, prefs: Prefs, start: crate::Start) -> Result<Self, String> {
+    pub fn new(cc: &eframe::CreationContext<'_>, icon: &egui::IconData, mut prefs: Prefs, start: crate::Start) -> Result<Self, String> {
         let ctx = &cc.egui_ctx;
+        if let Some(tab) = start.tab {
+            prefs.tab = tab;
+        }
         theme::install_fonts(ctx);
         theme::load_accent();
         theme::apply(ctx, prefs.theme);
@@ -166,7 +149,7 @@ impl App {
             system,
             worker: Worker::spawn(ctx.clone()),
             results: Results::default(),
-            list: ListState::default(),
+            list: TableState::default(),
             query: String::new(),
             search_id: egui::Id::unique("busca"),
             focus_search: true,
@@ -207,6 +190,10 @@ impl App {
             chrome_dark: None,
             focused: true,
             perf: crate::perf::Perf::new(),
+            sampler: {
+                let repaint = ctx.clone();
+                sampler::spawn(move || repaint.request_repaint())
+            },
             updater,
             update_seen: None,
             update_error_seen: None,
@@ -222,12 +209,19 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         match start.launch {
-            Some(crate::instance::Launch::Folder(f)) => app.set_scope(Some(&f)),
+            Some(crate::instance::Launch::Folder(f)) => {
+                app.show_search_tab();
+                app.set_scope(Some(&f));
+            }
             Some(crate::instance::Launch::Search(q)) => {
+                app.show_search_tab();
                 app.query = q;
                 app.search(false);
             }
             None => app.search(false),
+        }
+        if app.space_mode() {
+            app.enter_space();
         }
         Ok(app)
     }
@@ -394,6 +388,7 @@ impl App {
                     self.search(false);
                 } else if changed
                     && self.visible
+                    && self.prefs.tab == Tab::Busca
                     && !self.searching
                     && !self.prefs.search_content
                     && self.dialog.is_none()
@@ -476,12 +471,19 @@ impl App {
     // ------------------------------------------------------------ desenho
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        self.tab_bar(ui);
+        ui.add_space(6.0);
         // Da direita para a esquerda: ferramentas, modo e, com o resto, a busca.
         let size = egui::vec2(ui.available_width(), SEARCH_BOX_H);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), |ui| {
             self.tools(ui);
+            if !has_search_box(self.prefs.tab) {
+                return;
+            }
             ui.add_space(4.0);
-            self.mode_switch(ui, SEARCH_BOX_H);
+            if self.prefs.tab == Tab::Busca {
+                self.mode_switch(ui, SEARCH_BOX_H);
+            }
             ui.add_space(4.0);
             ui.allocate_ui(egui::vec2(ui.available_width(), SEARCH_BOX_H), |ui| self.search_box(ui));
         });
@@ -708,11 +710,13 @@ impl eframe::App for App {
                     }
                 }
                 SysEvent::SetQuery(q) => {
+                    self.show_search_tab();
                     self.query = q;
                     self.search(false);
                     self.show(ctx);
                 }
                 SysEvent::SetScope(f) => {
+                    self.show_search_tab();
                     self.set_scope(Some(&f));
                     self.show(ctx);
                 }
@@ -756,6 +760,7 @@ impl eframe::App for App {
                 self.quitting = true;
             }
         }
+        self.sync_sampler(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -766,87 +771,5 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_prefs();
-    }
-}
-
-impl App {
-    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.remember_geometry(&ctx);
-        self.handle_keys(&ctx);
-        self.handle_dropped(&ctx);
-        let p = theme::palette(&ctx);
-        let dark = ctx.global_style().visuals.dark_mode;
-        if self.chrome_dark != Some(dark) {
-            crate::chrome::apply(self.hwnd, dark, p.bg, p.line, p.text2);
-            self.chrome_dark = Some(dark);
-        }
-        ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
-        egui::Panel::top("topo")
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 8 }))
-            .show(ui, |ui| {
-                self.top_bar(ui);
-                if !self.space_mode() {
-                    ui.add_space(6.0);
-                    self.filter_bar(ui);
-                }
-            });
-        egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(12, 5)))
-            .show(ui, |ui| self.status_bar(ui));
-        if self.space_mode() {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(12, 8)))
-                .show(ui, |ui| self.space_view(ui));
-            self.show_dialog(&ctx);
-            self.show_settings(&ctx);
-            self.show_toasts(&ctx);
-            return;
-        }
-        if self.prefs.show_preview {
-            self.update_preview(&ctx);
-            let panel = egui::Panel::right("previa")
-                .resizable(true)
-                .default_size(self.prefs.preview_width)
-                .size_range(preview::MIN_W..=preview::MAX_W)
-                .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(14, 0)))
-                .show(ui, |ui| self.preview_panel(ui));
-            self.prefs.preview_width = panel.response.rect.width().clamp(preview::MIN_W, preview::MAX_W);
-        }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.surface))
-            .show(ui, |ui| {
-                if self.results.total == 0 {
-                    self.empty_state(ui);
-                    return;
-                }
-                let single = self.single_row().cloned();
-                let mut choice = None;
-                let icons = &self.icons;
-                let icon = |r: &buscaultra_core::search::Row| icons.get(r);
-                let input = ListInput { results: &mut self.results, prefs: &mut self.prefs, icon: &icon };
-                let events = list::show(ui, &mut self.list, input, |ui| choice = menu::context_menu(ui, single.as_ref()));
-                if let Some(c) = choice {
-                    egui::Popup::close_all(ui.ctx());
-                    self.apply_menu(c);
-                }
-                self.handle_list_events(events, frame);
-            });
-        self.show_dialog(&ctx);
-        self.show_settings(&ctx);
-        self.show_toasts(&ctx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::filter_query;
-
-    #[test]
-    fn filter_query_puts_scope_first_and_skips_empty() {
-        assert_eq!(filter_query(None, &["", "", ""]), None);
-        assert_eq!(filter_query(Some(r"E:\projetos"), &["", "", ""]).as_deref(), Some(r#""E:\projetos\""#));
-        assert_eq!(filter_query(Some("C:"), &["doc:", "dm:hoje", ""]).as_deref(), Some(r#""C:\" doc: dm:hoje"#));
-        assert_eq!(filter_query(None, &["pic:", "", "size:>1gb"]).as_deref(), Some("pic: size:>1gb"));
     }
 }

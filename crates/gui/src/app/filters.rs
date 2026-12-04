@@ -4,7 +4,9 @@
 use eframe::egui::{self, RichText};
 
 use super::App;
+use super::scope;
 use crate::theme;
+use crate::prefs::Tab;
 use crate::widgets::{capsule, clear_button, pill, segmented, switch};
 
 /// Filtros por tipo: (prefixo na consulta, rótulo).
@@ -136,20 +138,11 @@ fn menu_pill(ui: &mut egui::Ui, value: &mut String, options: &[(&str, &str)]) ->
 impl App {
     /// `[ Nome | Conteúdo ]` ao lado da caixa de busca (Alt+T alterna).
     pub(super) fn mode_switch(&mut self, ui: &mut egui::Ui, height: f32) {
-        let mut mode = if self.prefs.space_mode { 2 } else { usize::from(self.prefs.search_content) };
-        let resp = segmented(ui, &mut mode, &["Nome", "Conteúdo", "Espaço"], height)
-            .on_hover_text("Buscar pelo nome, pelo texto dentro dos arquivos (Alt+T) ou ver o que ocupa espaço no disco");
-        if resp.changed() {
-            if mode == 2 {
-                self.set_space_mode(true);
-            } else {
-                self.prefs.space_mode = false;
-                if self.prefs.search_content != (mode == 1) {
-                    self.toggle_content_mode();
-                } else {
-                    self.set_space_mode(false);
-                }
-            }
+        let mut mode = usize::from(self.prefs.search_content);
+        let resp = segmented(ui, &mut mode, &["Nome", "Conteúdo"], height)
+            .on_hover_text("Buscar pelo nome ou pelo texto dentro dos arquivos (Alt+T)");
+        if resp.changed() && self.prefs.search_content != (mode == 1) {
+            self.toggle_content_mode();
         }
     }
 
@@ -223,11 +216,16 @@ impl App {
     }
 
     pub(super) fn toggle_content_mode(&mut self) {
-        self.prefs.space_mode = false;
+        let in_busca = self.prefs.tab == Tab::Busca;
         self.prefs.search_content = !self.prefs.search_content;
-        self.save_prefs();
         self.focus_search = true;
-        self.search(false);
+        // `set_tab` já refaz a busca ao entrar na Busca; só buscar aqui se já estava nela.
+        if in_busca {
+            self.save_prefs();
+            self.search(false);
+        } else {
+            self.set_tab(Tab::Busca);
+        }
     }
 
     pub(super) fn filter_bar(&mut self, ui: &mut egui::Ui) {
@@ -309,4 +307,24 @@ fn help_card(ui: &mut egui::Ui) -> Option<&'static str> {
         }
     });
     picked
+}
+
+/// Filtros da barra mais a pasta do "Em:" (que corta candidatos no serviço).
+pub(super) fn filter_query(scope: Option<&str>, bar: &[&str]) -> Option<String> {
+    let scope = scope.map(scope::filter);
+    let parts: Vec<&str> = scope.as_deref().into_iter().chain(bar.iter().copied()).filter(|s| !s.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_query;
+
+    #[test]
+    fn filter_query_puts_scope_first_and_skips_empty() {
+        assert_eq!(filter_query(None, &["", "", ""]), None);
+        assert_eq!(filter_query(Some(r"E:\projetos"), &["", "", ""]).as_deref(), Some(r#""E:\projetos\""#));
+        assert_eq!(filter_query(Some("C:"), &["doc:", "dm:hoje", ""]).as_deref(), Some(r#""C:\" doc: dm:hoje"#));
+        assert_eq!(filter_query(None, &["pic:", "", "size:>1gb"]).as_deref(), Some("pic: size:>1gb"));
+    }
 }

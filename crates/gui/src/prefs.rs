@@ -38,6 +38,52 @@ impl Density {
     }
 }
 
+/// Aba do topo. A ordem de `ALL` é a de Ctrl+1..8.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    #[default]
+    Busca,
+    Espaco,
+    Processos,
+    Desempenho,
+    Historico,
+    Conexoes,
+    Servicos,
+    Inicializacao,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 8] = [
+        Tab::Busca,
+        Tab::Espaco,
+        Tab::Processos,
+        Tab::Desempenho,
+        Tab::Historico,
+        Tab::Conexoes,
+        Tab::Servicos,
+        Tab::Inicializacao,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Busca => "Busca",
+            Tab::Espaco => "Espaço",
+            Tab::Processos => "Processos",
+            Tab::Desempenho => "Desempenho",
+            Tab::Historico => "Histórico",
+            Tab::Conexoes => "Conexões",
+            Tab::Servicos => "Serviços",
+            Tab::Inicializacao => "Inicialização",
+        }
+    }
+
+    /// Nome de `--tab <nome>`: o mesmo snake_case gravado no prefs.json.
+    pub fn from_arg(arg: &str) -> Option<Tab> {
+        serde_json::from_value(serde_json::Value::String(arg.to_lowercase())).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSearch {
     pub name: String,
@@ -61,10 +107,13 @@ pub struct Prefs {
     pub close_to_tray: bool,
     pub esc_hides: bool,
     pub show_preview: bool,
+    /// Aba aberta no topo.
+    pub tab: Tab,
     /// Busca o texto digitado dentro dos arquivos (`content:`).
     pub search_content: bool,
-    /// Modo Espaço (mapa de uso de disco) no lugar da lista.
-    pub space_mode: bool,
+    /// Versões antigas guardavam o modo Espaço aqui; vira `tab` ao ler.
+    #[serde(default, skip_serializing)]
+    space_mode: Option<bool>,
     /// Última unidade vista no modo Espaço.
     pub space_root: Option<String>,
     pub preview_width: f32,
@@ -95,8 +144,9 @@ impl Default for Prefs {
             close_to_tray: true,
             esc_hides: true,
             show_preview: true,
+            tab: Tab::Busca,
             search_content: false,
-            space_mode: false,
+            space_mode: None,
             space_root: None,
             preview_width: 300.0,
             show_created: false,
@@ -115,6 +165,17 @@ impl Default for Prefs {
     }
 }
 
+/// Versões antigas gravavam a largura das colunas da Busca pela chave nua (`name`);
+/// hoje a chave é `busca.name`. Renomeia as antigas sem sobrescrever as novas.
+fn migrate_widths(widths: &mut HashMap<String, f32>) {
+    let legacy: Vec<String> = widths.keys().filter(|k| !k.contains('.')).cloned().collect();
+    for key in legacy {
+        if let Some(w) = widths.remove(&key) {
+            widths.entry(format!("busca.{key}")).or_insert(w);
+        }
+    }
+}
+
 fn file() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("BuscaUltra").join("prefs.json"))
 }
@@ -122,10 +183,16 @@ fn file() -> Option<PathBuf> {
 impl Prefs {
     /// Lê do disco; arquivo ausente ou inválido → padrões.
     pub fn load() -> Self {
-        file()
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+        file().and_then(|f| std::fs::read(f).ok()).and_then(|raw| Self::parse(&raw)).unwrap_or_default()
+    }
+
+    fn parse(raw: &[u8]) -> Option<Self> {
+        let mut prefs: Self = serde_json::from_slice(raw).ok()?;
+        if prefs.space_mode.take() == Some(true) {
+            prefs.tab = Tab::Espaco;
+        }
+        migrate_widths(&mut prefs.widths);
+        Some(prefs)
     }
 
     /// Grava de forma atômica (arquivo temporário + renomear).
@@ -188,6 +255,32 @@ mod tests {
         assert_eq!(p.sort, SortField::Size);
         assert!(p.close_to_tray);
         assert_eq!(p.hotkey, "Ctrl+Alt+Space");
+    }
+
+    #[test]
+    fn legacy_space_mode_becomes_espaco_tab() {
+        let p = Prefs::parse(br#"{"space_mode":true,"space_root":"E:"}"#).unwrap();
+        assert_eq!(p.tab, Tab::Espaco);
+        let old = Prefs::parse(br#"{"space_mode":false}"#).unwrap();
+        assert_eq!(old.tab, Tab::Busca);
+        let none = Prefs::parse(b"{}").unwrap();
+        assert_eq!(none.tab, Tab::Busca);
+    }
+
+    #[test]
+    fn legacy_column_widths_move_to_busca_table_keys() {
+        let p = Prefs::parse(br#"{"widths":{"name":40.0,"path":12.0,"busca.name":55.0}}"#).unwrap();
+        assert_eq!(p.widths.get("busca.name"), Some(&55.0), "chave nova tem prioridade");
+        assert_eq!(p.widths.get("busca.path"), Some(&12.0));
+        assert!(!p.widths.contains_key("path"));
+        assert_eq!(p.widths.len(), 2);
+    }
+
+    #[test]
+    fn tab_from_arg_ignores_case() {
+        assert_eq!(Tab::from_arg("processos"), Some(Tab::Processos));
+        assert_eq!(Tab::from_arg("Inicializacao"), Some(Tab::Inicializacao));
+        assert_eq!(Tab::from_arg("inexistente"), None);
     }
 
     #[test]
