@@ -29,6 +29,11 @@ const ROW_RADIUS: f32 = 6.0;
 const LEAD_SIZE: f32 = 16.0;
 const LEAD_W: f32 = 22.0;
 const LEAD_GLYPH: f32 = 14.0;
+/// Coluna de árvore: seta à esquerda, ícone depois, texto a partir de `TREE_W`.
+const TREE_W: f32 = 40.0;
+const TREE_CHEVRON_X: f32 = 13.0;
+const TREE_ICON_X: f32 = 34.0;
+const TREE_CHEVRON_SIZE: f32 = 9.0;
 /// Recuo do menu de contexto aberto pelo teclado (fica sob o nome).
 const MENU_INDENT: f32 = 40.0;
 /// Largura relativa mínima de uma coluna ao redimensionar.
@@ -49,6 +54,9 @@ pub struct Column {
 pub enum Lead {
     Image(egui::TextureId, Color32),
     Glyph(&'static str, Color32),
+    /// Nó de árvore: seta opcional (só nos que têm filhos) e ícone logo depois. O texto recua
+    /// `TREE_W`, igual em todas as linhas, para que as filhas fiquem alinhadas.
+    Tree { chevron: Option<(&'static str, Color32)>, icon: Option<(egui::TextureId, Color32)> },
 }
 
 /// Conteúdo de uma célula já pronto para desenhar.
@@ -65,6 +73,10 @@ pub trait TableSource {
     fn selected(&self, row: usize) -> bool;
     fn cursor(&self) -> Option<usize>;
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell>;
+    /// Dica ao passar sobre a célula (`None` = sem dica).
+    fn tooltip(&self, _row: usize, _key: &str) -> Option<String> {
+        None
+    }
 }
 
 pub struct TableConfig<'a> {
@@ -195,10 +207,20 @@ pub fn show<S: TableSource>(
     let grid = Grid { rect: rows_rect, row_h, first, last, offset, xs: &xs, cols: cfg.cols };
     let painter = ui.painter_at(rows_rect);
     paint_rows(&painter, &p, &grid, src, state.focused, resp.hover_pos());
+    if let Some(text) = hit.and_then(|i| tooltip_at(ui, &grid, src, i)) {
+        resp.clone().on_hover_text(text);
+    }
     if total > 0 {
         menu_ui(ui, state, &resp, &grid, src, menu);
     }
     events
+}
+
+/// Dica da célula da linha `row` sob o ponteiro (a coluna é a que contém o x do ponteiro).
+fn tooltip_at<S: TableSource>(ui: &egui::Ui, grid: &Grid<'_>, src: &S, row: usize) -> Option<String> {
+    let x = ui.input(|i| i.pointer.interact_pos())?.x;
+    let k = grid.xs.windows(2).position(|w| (w[0]..w[1]).contains(&x))?;
+    src.tooltip(row, grid.cols[k].key)
 }
 
 fn menu_ui<S: TableSource>(
@@ -414,7 +436,7 @@ fn paint_cells<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src
         let text = match &cell.lead {
             Some(lead) => {
                 draw_lead(painter, span, lead);
-                Rect::from_x_y_ranges(span.left() + LEAD_W..=span.right(), span.y_range())
+                Rect::from_x_y_ranges(span.left() + lead_width(lead)..=span.right(), span.y_range())
             }
             None => span,
         };
@@ -422,17 +444,36 @@ fn paint_cells<S: TableSource>(painter: &Painter, p: &Palette, g: &Grid<'_>, src
     }
 }
 
+fn lead_width(lead: &Lead) -> f32 {
+    match lead {
+        Lead::Tree { .. } => TREE_W,
+        Lead::Image(..) | Lead::Glyph(..) => LEAD_W,
+    }
+}
+
 fn draw_lead(painter: &Painter, span: Rect, lead: &Lead) {
     let center = egui::pos2(span.left() + CELL_PAD + LEAD_SIZE / 2.0, span.center().y);
     match lead {
-        Lead::Image(tex, tint) => {
-            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(*tex, Rect::from_center_size(center, egui::vec2(LEAD_SIZE, LEAD_SIZE)), uv, *tint);
-        }
+        Lead::Image(tex, tint) => draw_image(painter, center, *tex, *tint),
         Lead::Glyph(glyph, color) => {
             painter.text(center, Align2::CENTER_CENTER, glyph, theme::icon_font(LEAD_GLYPH), *color);
         }
+        Lead::Tree { chevron, icon } => {
+            let y = span.center().y;
+            if let Some((glyph, color)) = chevron {
+                let at = egui::pos2(span.left() + TREE_CHEVRON_X, y);
+                painter.text(at, Align2::CENTER_CENTER, glyph, theme::icon_font(TREE_CHEVRON_SIZE), *color);
+            }
+            if let Some((tex, tint)) = icon {
+                draw_image(painter, egui::pos2(span.left() + TREE_ICON_X, y), *tex, *tint);
+            }
+        }
     }
+}
+
+fn draw_image(painter: &Painter, center: Pos2, tex: egui::TextureId, tint: Color32) {
+    let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    painter.image(tex, Rect::from_center_size(center, egui::vec2(LEAD_SIZE, LEAD_SIZE)), uv, tint);
 }
 
 /// Texto simples de uma linha, sem quebra.
@@ -453,6 +494,8 @@ fn cell_text(painter: &Painter, cell: Rect, mut job: LayoutJob, right: bool) {
     let y = inner.center().y - galley.size().y / 2.0;
     painter.galley(egui::pos2(x, y), galley, Color32::PLACEHOLDER);
 }
+
+pub mod csv;
 
 #[cfg(test)]
 mod tests;

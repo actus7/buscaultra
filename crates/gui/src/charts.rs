@@ -8,6 +8,9 @@ use eframe::egui::{self, pos2, Color32, Pos2, Rect, Stroke};
 const GRID_DIVISIONS: usize = 4;
 const LINE_WIDTH: f32 = 1.5;
 const GRID_WIDTH: f32 = 1.0;
+/// Opacidade da área sob a curva (fração da cor da série).
+const AREA_ALPHA: f32 = 0.18;
+const LABEL_SIZE: f32 = 10.5;
 
 /// Fração de `value` em `0..=max`, limitada a `0..=1`. Valor não finito ou `max` não positivo dá 0.
 pub fn unit(value: f32, max: f32) -> f32 {
@@ -35,32 +38,72 @@ pub fn peak(series: &Series<f32>, floor: f32) -> f32 {
     series.iter().fold(floor, f32::max)
 }
 
-/// Linha do tempo de `series` dentro de `rect`, escala `0..=max`, com grade nos quartos.
+/// Série com escala: o que o gráfico precisa para desenhar uma curva.
+pub struct Trace<'a> {
+    pub series: &'a Series<f32>,
+    /// Valor que chega ao topo do gráfico.
+    pub max: f32,
+    pub color: Color32,
+}
+
+/// Cores e rótulos do gráfico grande: grade, texto e o valor do topo ("100%", por exemplo).
+pub struct Axis<'a> {
+    pub grid: Color32,
+    pub text: Color32,
+    pub top: &'a str,
+}
+
+/// Curva da série. Amostra `NaN` (lacuna, aba fora de foco) interrompe a linha.
 /// A série ocupa a direita do gráfico e cresce para a esquerda conforme chegam amostras.
-pub fn line_chart(
-    painter: &egui::Painter,
-    rect: Rect,
-    series: &Series<f32>,
-    max: f32,
-    color: Color32,
-    grid: Color32,
-) {
-    let grid_stroke = Stroke::new(GRID_WIDTH, grid);
+fn trace_points<'a>(rect: Rect, trace: &'a Trace<'_>) -> impl Iterator<Item = Option<Pos2>> + 'a {
+    let slots = trace.series.capacity();
+    let first_slot = slots - trace.series.len();
+    trace
+        .series
+        .iter()
+        .enumerate()
+        .map(move |(k, value)| (!value.is_nan()).then(|| point_at(first_slot + k, slots, value, trace.max, rect)))
+}
+
+/// Só a linha, sem grade nem área: para as sparklines da barra lateral.
+pub fn sparkline(painter: &egui::Painter, rect: Rect, trace: &Trace<'_>) {
+    let stroke = Stroke::new(LINE_WIDTH, trace.color);
+    let mut previous: Option<Pos2> = None;
+    for point in trace_points(rect, trace) {
+        if let (Some(from), Some(to)) = (previous, point) {
+            painter.line_segment([from, to], stroke);
+        }
+        previous = point;
+    }
+}
+
+/// Gráfico grande: área translúcida sob a linha, grade nos quartos e rótulos discretos
+/// (topo, "0" embaixo e "60 segundos" à direita).
+pub fn area_chart(painter: &egui::Painter, rect: Rect, trace: &Trace<'_>, axis: &Axis<'_>) {
+    let grid_stroke = Stroke::new(GRID_WIDTH, axis.grid);
     for k in 1..GRID_DIVISIONS {
         let y = rect.bottom() - rect.height() * k as f32 / GRID_DIVISIONS as f32;
         painter.hline(rect.x_range(), y, grid_stroke);
     }
-    let slots = series.capacity();
-    let first_slot = slots - series.len();
-    let stroke = Stroke::new(LINE_WIDTH, color);
+    let fill = trace.color.gamma_multiply(AREA_ALPHA);
+    let stroke = Stroke::new(LINE_WIDTH, trace.color);
     let mut previous: Option<Pos2> = None;
-    for (k, value) in series.iter().enumerate() {
-        let point = point_at(first_slot + k, slots, value, max, rect);
-        if let Some(from) = previous {
-            painter.line_segment([from, point], stroke);
+    for point in trace_points(rect, trace) {
+        if let (Some(from), Some(to)) = (previous, point) {
+            let base = rect.bottom();
+            let quad = vec![from, to, pos2(to.x, base), pos2(from.x, base)];
+            painter.add(egui::Shape::convex_polygon(quad, fill, Stroke::NONE));
+            painter.line_segment([from, to], stroke);
         }
-        previous = Some(point);
+        previous = point;
     }
+    label(painter, rect.left_top(), egui::Align2::LEFT_TOP, axis.top, axis.text);
+    label(painter, rect.left_bottom(), egui::Align2::LEFT_BOTTOM, "0", axis.text);
+    label(painter, rect.right_bottom(), egui::Align2::RIGHT_BOTTOM, "60 segundos", axis.text);
+}
+
+fn label(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: &str, color: Color32) {
+    painter.text(at, align, text, egui::FontId::proportional(LABEL_SIZE), color);
 }
 
 /// Barra horizontal de uso: trilho e preenchimento proporcional a `fraction` (0..=1).

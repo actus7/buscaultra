@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 
-use super::{layout::empty_view, App};
+use super::{layout::empty_view, App, SEARCH_BOX_H};
 use crate::prefs::Tab;
 use crate::theme;
 
@@ -44,7 +44,7 @@ fn tab_text(ui: &egui::Ui, tab: Tab, color: Color32) -> egui::WidgetText {
 }
 
 /// Aba ainda sem conteúdo nesta versão.
-fn placeholder(ui: &mut egui::Ui, tab: Tab) {
+pub(super) fn placeholder(ui: &mut egui::Ui, tab: Tab) {
     empty_view(ui, icon(tab), "Em construção", &format!("{} chega nas próximas versões.", tab.label()), None);
 }
 
@@ -83,7 +83,7 @@ impl App {
             return;
         }
         if self.prefs.tab == Tab::Desempenho {
-            self.desempenho.clear_history();
+            self.desempenho.mark_gap();
         }
         self.prefs.tab = tab;
         self.save_prefs();
@@ -109,7 +109,84 @@ impl App {
         match tab {
             Tab::Desempenho => self.performance_view(ui),
             Tab::Processos => self.process_view(ui),
+            Tab::Conexoes => self.connections_view(ui),
+            Tab::Servicos => self.services_view(ui),
+            Tab::Inicializacao => self.startup_view(ui),
             _ => placeholder(ui, tab),
+        }
+    }
+
+    /// Texto do filtro da aba (Busca e Espaço: a busca). Abas sem filtro devolvem vazio.
+    pub(super) fn tab_filter(&self, tab: Tab) -> &str {
+        match tab {
+            Tab::Busca | Tab::Espaco => &self.query,
+            Tab::Processos => &self.processes.filter,
+            Tab::Conexoes => &self.connections_filter,
+            Tab::Servicos => &self.services_filter,
+            Tab::Inicializacao => &self.startup_filter,
+            Tab::Desempenho | Tab::Historico => "",
+        }
+    }
+
+    /// Campo editável do filtro da aba; `None` quando a aba não filtra.
+    fn tab_filter_mut(&mut self, tab: Tab) -> Option<&mut String> {
+        match tab {
+            Tab::Busca | Tab::Espaco => Some(&mut self.query),
+            Tab::Processos => Some(&mut self.processes.filter),
+            Tab::Conexoes => Some(&mut self.connections_filter),
+            Tab::Servicos => Some(&mut self.services_filter),
+            Tab::Inicializacao => Some(&mut self.startup_filter),
+            Tab::Desempenho | Tab::Historico => None,
+        }
+    }
+
+    /// Dica da caixa; `None` mostra "Sem filtro nesta aba" no lugar do campo.
+    fn filter_hint(tab: Tab) -> Option<&'static str> {
+        match tab {
+            Tab::Processos => Some("Filtrar processos…"),
+            Tab::Conexoes => Some("Filtrar conexões…"),
+            Tab::Servicos => Some("Filtrar serviços…"),
+            Tab::Inicializacao => Some("Filtrar inicialização…"),
+            Tab::Busca | Tab::Espaco | Tab::Desempenho | Tab::Historico => None,
+        }
+    }
+
+    /// Caixa de filtro da barra superior nas abas que não são Busca nem Espaço.
+    pub(super) fn tab_filter_box(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        let p = theme::palette(ui.ctx());
+        let hint = Self::filter_hint(tab);
+        egui::Frame::new()
+            .fill(p.surface)
+            .stroke(egui::Stroke::new(1.0, p.line))
+            .corner_radius(10)
+            .inner_margin(egui::Margin { left: 12, right: 8, top: 0, bottom: 0 })
+            .show(ui, |ui| {
+                ui.set_height(SEARCH_BOX_H);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(theme::icon::SEARCH).font(theme::icon_font(15.0)).color(p.text3));
+                    match (hint, self.tab_filter_mut(tab)) {
+                        (Some(hint), Some(text)) => {
+                            let edit = egui::TextEdit::singleline(text)
+                                .hint_text(hint)
+                                .frame(egui::Frame::NONE)
+                                .font(egui::FontId::proportional(15.0))
+                                .desired_width(ui.available_width());
+                            if ui.add(edit).changed() {
+                                self.on_tab_filter_changed(tab);
+                            }
+                        }
+                        _ => {
+                            ui.label(RichText::new("Sem filtro nesta aba").color(p.text3));
+                        }
+                    }
+                });
+            });
+    }
+
+    /// Reaplica o filtro da aba depois de uma edição.
+    fn on_tab_filter_changed(&mut self, tab: Tab) {
+        if tab == Tab::Processos {
+            self.processes.invalidate();
         }
     }
 }

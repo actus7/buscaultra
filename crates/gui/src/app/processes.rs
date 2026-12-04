@@ -2,15 +2,16 @@
 //! A coleta roda na thread de amostragem; aqui só se desenha o último snapshot.
 
 mod columns;
-mod commands;
+pub(crate) mod commands;
 mod details;
-mod dialog;
+pub(crate) mod dialog;
+mod export;
 mod keys;
 mod menu;
 mod rules;
 mod rules_dialog;
 mod selection;
-mod state;
+pub(crate) mod state;
 
 use std::process::Command;
 
@@ -33,7 +34,6 @@ pub(super) use state::ProcessesState;
 
 const TABLE_ID: &str = "processos";
 const GLYPH: &str = "\u{E9D9}";
-const FILTER_W: f32 = 260.0;
 const GROUPS: [(Grouping, &str); 4] =
     [(Grouping::Apps, "Aplicativos"), (Grouping::Tree, "Árvore"), (Grouping::List, "Lista"), (Grouping::Users, "Usuários")];
 
@@ -90,12 +90,6 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
-            let filter =
-                egui::TextEdit::singleline(&mut self.processes.filter).hint_text("Filtrar por nome, PID, usuário ou caminho").desired_width(FILTER_W);
-            if ui.add(filter).changed() {
-                self.processes.invalidate();
-            }
-            ui.add_space(8.0);
             for (grouping, label) in GROUPS {
                 if ui.selectable_label(self.processes.grouping == grouping, label).clicked() {
                     self.set_proc_view(grouping);
@@ -219,6 +213,10 @@ impl App {
                 if let Err(e) = Command::new("explorer").arg("shell:RunDialog").spawn() {
                     self.toast_error(format!("Não foi possível abrir Executar: {e}"));
                 }
+            }
+            Pick::Export => {
+                let result = export::save_csv(ctx, &self.processes);
+                self.after_export(result);
             }
         }
     }

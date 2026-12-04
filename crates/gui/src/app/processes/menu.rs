@@ -50,6 +50,8 @@ pub(super) enum Pick {
     RestartExplorer,
     /// Abre a caixa "Executar" do Windows.
     NewTask,
+    /// Grava a lista atual em CSV.
+    Export,
 }
 
 pub(super) fn draw(ui: &mut egui::Ui, m: &MenuCtx) -> Option<Pick> {
@@ -116,6 +118,9 @@ pub(super) fn more_items(ui: &mut egui::Ui) -> Option<Pick> {
     }
     if item(ui, "Regras de processo…", "") {
         return Some(Pick::Rule(None));
+    }
+    if item(ui, "Exportar lista…", "") {
+        return Some(Pick::Export);
     }
     None
 }

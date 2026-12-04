@@ -1,0 +1,247 @@
+//! Aba Conexões: TCP e UDP com o processo dono. Uma thread própria amostra só enquanto a aba é
+//! desenhada; sem desenho por `IDLE_AFTER`, ela encerra. O estado fica na memória do contexto.
+
+mod actions;
+mod columns;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use buscaultra_sys::connections::{Connection, ConnectionsCollector};
+use buscaultra_sys::process::collect::ProcessCollector;
+use buscaultra_sys::process::{Process, ProcessKey};
+use buscaultra_view::action_text::action_error;
+use buscaultra_view::format;
+use eframe::egui::{self, Id, RichText};
+
+use super::App;
+use super::layout::empty_view;
+use crate::prefs::Tab;
+use crate::table::{self, csv, TableConfig, TableEvent, TableState};
+use crate::theme;
+use actions::{Dialog, MenuCtx, Pick};
+use columns::ConnRows;
+
+const TABLE_ID: &str = "conexoes";
+const GLYPH: &str = "\u{E774}";
+const STATE_ID: &str = "conexoes-estado";
+const SAMPLE_EVERY: Duration = Duration::from_millis(1000);
+/// Sem a aba desenhada por este tempo, a thread de amostragem encerra.
+const IDLE_AFTER: Duration = Duration::from_secs(2);
+
+/// Dono de uma conexão: chave do processo (para encerrar) e nome (para mostrar).
+#[derive(Debug, Clone)]
+pub(super) struct Owner {
+    pub key: ProcessKey,
+    pub name: Arc<str>,
+}
+
+type Owners = Arc<HashMap<u32, Owner>>;
+
+/// Última amostra e o que a thread precisa saber para continuar.
+#[derive(Default)]
+struct Feed {
+    conns: Option<Arc<[Connection]>>,
+    /// Motivo da última amostra ter falhado (a lista mostrada é a anterior).
+    error: Option<String>,
+    owners: Owners,
+    /// Último desenho da aba; `None` antes do primeiro.
+    seen: Option<Instant>,
+    running: bool,
+}
+
+/// Linhas visíveis já filtradas e ordenadas, com a entrada que as produziu.
+struct View {
+    conns: Arc<[Connection]>,
+    owners: Owners,
+    filter: String,
+    sort: Option<(&'static str, bool)>,
+    rows: Arc<[usize]>,
+}
+
+/// Estado da aba: amostra, tabela, seleção e diálogo aberto. Compartilhado com a thread.
+#[derive(Default)]
+struct State {
+    feed: Feed,
+    view: Option<View>,
+    table: TableState,
+    sort: Option<(&'static str, bool)>,
+    selected: Option<Connection>,
+    dialog: Option<Dialog>,
+}
+
+/// Linhas visíveis, reaproveitadas enquanto amostra, dono, filtro e ordem não mudam.
+fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, filter: &str) -> Arc<[usize]> {
+    let sort = state.sort;
+    if let Some(v) = &state.view {
+        if Arc::ptr_eq(&v.conns, conns) && Arc::ptr_eq(&v.owners, owners) && v.filter == filter && v.sort == sort {
+            return Arc::clone(&v.rows);
+        }
+    }
+    let rows: Arc<[usize]> = columns::visible(conns, owners, filter, sort).into();
+    state.view = Some(View {
+        conns: Arc::clone(conns),
+        owners: Arc::clone(owners),
+        filter: filter.to_owned(),
+        sort,
+        rows: Arc::clone(&rows),
+    });
+    rows
+}
+
+type Shared = Arc<Mutex<State>>;
+
+impl App {
+    pub(super) fn connections_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let shared = shared(&ctx);
+        let mut guard = lock(&shared);
+        ensure_sampling(&ctx, &shared, &mut guard);
+        let Some(conns) = guard.feed.conns.clone() else {
+            let text = guard
+                .feed
+                .error
+                .clone()
+                .map_or_else(|| "Coletando conexões…".to_owned(), |e| format!("Não foi possível ler as conexões: {e}"));
+            drop(guard);
+            empty_view(ui, GLYPH, "Conexões", &text, None);
+            return;
+        };
+        let owners = Arc::clone(&guard.feed.owners);
+        if let Some(error) = &guard.feed.error {
+            ui.label(RichText::new(format!("Amostra atual falhou, mostrando a anterior: {error}")).color(theme::palette(&ctx).danger));
+        }
+        let rows = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes));
+        let state = &mut *guard;
+        let menu = MenuCtx::new(state.selected.clone(), &owners);
+        let export = toolbar(ui, rows.len());
+        ui.add_space(6.0);
+        let cols = columns::columns();
+        let cfg = TableConfig {
+            id: TABLE_ID,
+            cols: &cols,
+            sort: state.sort,
+            row_h: self.prefs.density.row_height(),
+        };
+        let src = ConnRows {
+            conns: &conns,
+            rows: &rows,
+            owners: &owners,
+            selected: state.selected.as_ref(),
+        };
+        let mut pick: Option<Pick> = None;
+        let events = table::show(
+            ui,
+            &mut state.table,
+            &cfg,
+            &src,
+            &mut self.prefs.widths,
+            |ui| pick = actions::menu(ui, &menu),
+        );
+        if export {
+            let result = csv::save_dialog("conexoes.csv", &cols, &src, &theme::palette(&ctx));
+            self.after_export(result);
+        }
+        drop(guard);
+        apply_events(&shared, &conns, &rows, events);
+        if let Some(pick) = pick {
+            self.connection_pick(&ctx, &shared, pick);
+        }
+        self.connection_dialog(&ctx, &shared);
+    }
+}
+
+/// Contagem de conexões na linha de cima da aba.
+fn toolbar(ui: &mut egui::Ui, shown: usize) -> bool {
+    let p = theme::palette(ui.ctx());
+    let text = format!("{} conexões", format::count(shown));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).color(p.text2).font(theme::data_font(11.5)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Exportar lista…").clicked()).inner
+    })
+    .inner
+}
+
+/// Traduz eventos da tabela em ordenação e seleção.
+fn apply_events(shared: &Shared, conns: &[Connection], rows: &[usize], events: Vec<TableEvent>) {
+    let mut st = lock(shared);
+    for event in events {
+        match event {
+            TableEvent::Sort(key) => st.sort = columns::next_sort(st.sort, key),
+            TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
+                st.selected = rows.get(row).and_then(|&i| conns.get(i)).cloned();
+            }
+            TableEvent::Released { .. }
+            | TableEvent::Visible(_)
+            | TableEvent::DragStarted(_)
+            | TableEvent::Activated { .. } => {}
+        }
+    }
+}
+
+/// Estado compartilhado da aba, guardado na memória do contexto (uma instância por janela).
+fn shared(ctx: &egui::Context) -> Shared {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Shared>(Id::unique(STATE_ID))
+            .clone()
+    })
+}
+
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marca que a aba foi desenhada e inicia a thread, se ela não estiver rodando.
+fn ensure_sampling(ctx: &egui::Context, shared: &Shared, st: &mut State) {
+    st.feed.seen = Some(Instant::now());
+    if st.feed.running {
+        return;
+    }
+    st.feed.running = true;
+    let (ctx, shared) = (ctx.clone(), Arc::clone(shared));
+    thread::spawn(move || sample_loop(&ctx, &shared));
+}
+
+fn sample_loop(ctx: &egui::Context, shared: &Shared) {
+    let mut conns = ConnectionsCollector;
+    let mut procs = ProcessCollector::default();
+    loop {
+        let sample = conns.sample();
+        let owners = procs.sample().ok().map(|list| owners_of(&list));
+        {
+            let mut st = lock(shared);
+            if st.feed.seen.is_none_or(|seen| seen.elapsed() > IDLE_AFTER) {
+                st.feed.running = false;
+                return;
+            }
+            match sample {
+                Ok(found) => {
+                    st.feed.conns = Some(found.into());
+                    st.feed.error = None;
+                }
+                Err(error) => st.feed.error = Some(action_error(error)),
+            }
+            if let Some(owners) = owners {
+                st.feed.owners = Arc::new(owners);
+            }
+        }
+        ctx.request_repaint();
+        thread::sleep(SAMPLE_EVERY);
+    }
+}
+
+fn owners_of(list: &[Process]) -> HashMap<u32, Owner> {
+    list.iter()
+        .map(|p| {
+            (
+                p.key.pid,
+                Owner {
+                    key: p.key,
+                    name: Arc::clone(&p.name),
+                },
+            )
+        })
+        .collect()
+}

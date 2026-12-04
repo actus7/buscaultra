@@ -12,7 +12,7 @@ const BUTTON_SIZE: egui::Vec2 = egui::vec2(96.0, 30.0);
 
 /// `Some(true)` confirma, `Some(false)` cancela, `None` segue aberto.
 /// Enter confirma e Esc cancela, como nos outros diálogos.
-pub(super) fn confirm(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
+pub(crate) fn confirm(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
     let p = theme::palette(ctx);
     let (title, body, ok) = wording(c);
     let mut answer = None;

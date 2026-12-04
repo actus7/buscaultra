@@ -10,6 +10,8 @@ use super::device::{Device, Entry};
 
 /// 60 amostras a 1 Hz = 60 s de histórico.
 pub const HISTORY_LEN: usize = 60;
+/// Amostra de lacuna: `NaN` não entra no gráfico e interrompe a linha.
+const GAP: f32 = f32::NAN;
 
 pub struct PerfState {
     pub selected: Device,
@@ -37,9 +39,13 @@ impl PerfState {
         }
     }
 
-    /// Esvazia o histórico ao sair da aba: as amostras de antes da pausa não são contínuas.
-    pub fn clear_history(&mut self) {
-        *self = Self::new(self.selected);
+    /// Marca a lacuna ao sair da aba: o histórico fica, mas a linha não liga o antes ao depois da pausa.
+    pub fn mark_gap(&mut self) {
+        self.cpu.push(GAP);
+        self.memory.push(GAP);
+        for series in self.disks.iter_mut().chain(&mut self.nets).chain(&mut self.gpus) {
+            series.push(GAP);
+        }
     }
 
     /// Acrescenta uma amostra. Devolve `false` se for o mesmo snapshot do quadro anterior.
@@ -117,6 +123,24 @@ mod tests {
         let state = PerfState::new(Device::Battery);
         assert!(state.series(Device::Disk(0)).is_none());
         assert!(state.series(Device::Battery).is_none());
+    }
+
+    #[test]
+    fn leaving_the_tab_keeps_history_and_marks_a_gap() {
+        let mut state = PerfState::new(Device::Cpu);
+        let snap = Arc::new(Snapshot {
+            cpu: Default::default(),
+            memory: buscaultra_sys::snapshot::memory_usage(100, 50, 50),
+            roster: buscaultra_sys::snapshot::Roster::NotCollected,
+            hardware: None,
+        });
+        state.ingest(&snap);
+        state.mark_gap();
+        let cpu = state.series(Device::Cpu).expect("cpu series");
+        assert_eq!(cpu.len(), 2);
+        let values: Vec<f32> = cpu.iter().collect();
+        assert!(values[1].is_nan());
+        assert_eq!(state.selected, Device::Cpu);
     }
 
     #[test]

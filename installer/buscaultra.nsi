@@ -12,7 +12,7 @@ RequestExecutionLevel admin
   !error "Passe /DVERSION=x.y.z"
 !endif
 !ifndef SRC
-  !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe e buscaultra-service.exe>"
+  !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe, buscaultra-service.exe e buscaultra-handles.exe>"
 !endif
 !ifndef LICENSES
   !error "Passe /DLICENSES=<THIRD_PARTY_LICENSES.html gerado pelo cargo about>"
@@ -84,6 +84,7 @@ Section "BuscaUltra" SecMain
   File "${SRC}\BuscaUltra.exe"
   File "${SRC}\bu.exe"
   File "${SRC}\buscaultra-service.exe"
+  File "${SRC}\buscaultra-handles.exe"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -179,6 +180,7 @@ Section "Uninstall"
   Delete "$INSTDIR\BuscaUltra.exe"
   Delete "$INSTDIR\bu.exe"
   Delete "$INSTDIR\buscaultra-service.exe"
+  Delete "$INSTDIR\buscaultra-handles.exe"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.html"
   Delete "$INSTDIR\uninstall.exe"

@@ -15,6 +15,7 @@ use crate::theme::{self, Palette};
 /// Recuo por nível da árvore (espaços; a fonte proporcional não tem tabulação).
 const NAME_INDENT: &str = "   ";
 const TEXT_SIZE: f32 = 12.5;
+const NET_NO_DATA_TIP: &str = "Requer administrador ou o serviço de monitoramento de rede";
 /// Uso de CPU (em % da máquina) que já aquece a célula por inteiro.
 const CPU_HEAT_SCALE: f32 = 100.0;
 
@@ -117,11 +118,13 @@ fn lead_for(key: &str, row: &Row, p: &Palette, icon: Option<TextureId>) -> Optio
         return None;
     }
     match row {
-        Row::Process { has_children: true, expanded, .. } => {
-            let glyph = if *expanded { theme::icon::CHEVRON } else { theme::icon::CHEVRON_RIGHT };
-            Some(Lead::Glyph(glyph, p.text3))
+        Row::Process { has_children, expanded, .. } => {
+            let chevron = has_children.then(|| {
+                let glyph = if *expanded { theme::icon::CHEVRON } else { theme::icon::CHEVRON_RIGHT };
+                (glyph, p.text3)
+            });
+            Some(Lead::Tree { chevron, icon: icon.map(|id| (id, p.text2)) })
         }
-        Row::Process { .. } => icon.map(|id| Lead::Image(id, p.text2)),
         Row::Header { .. } => None,
     }
 }
@@ -174,6 +177,12 @@ impl TableSource for ProcRows<'_> {
     fn cursor(&self) -> Option<usize> {
         let cur = self.selection.cursor()?;
         self.order.iter().position(|k| *k == Some(cur))
+    }
+
+    fn tooltip(&self, row: usize, key: &str) -> Option<String> {
+        let Row::Process { index, .. } = self.rows.get(row)? else { return None };
+        let p = self.procs.get(*index)?;
+        (key == "net" && p.net_bytes_per_sec.is_none()).then(|| NET_NO_DATA_TIP.to_owned())
     }
 
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {

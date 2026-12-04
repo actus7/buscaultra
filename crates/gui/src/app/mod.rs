@@ -2,6 +2,8 @@
 
 mod act;
 mod dialogs;
+mod export;
+mod filelock;
 mod filters;
 mod keys;
 mod layout;
@@ -9,6 +11,9 @@ mod menu;
 mod performance;
 mod preview;
 mod processes;
+mod connections;
+mod services;
+mod startup;
 mod scope;
 mod settings;
 mod space;
@@ -73,6 +78,12 @@ pub struct App {
     chip: String,
     date_filter: String,
     size_filter: String,
+    /// Filtros das abas Conexões, Serviços e Inicialização (Processos guarda o seu em `processes`).
+    connections_filter: String,
+    services_filter: String,
+    startup_filter: String,
+    /// Diálogo "Quem está usando" (aberto pela Busca, pela linha de comando ou pelo ⋯).
+    filelock: filelock::FileLock,
     icons: Icons,
     outcomes_tx: Sender<Outcome>,
     outcomes: Receiver<Outcome>,
@@ -120,19 +131,6 @@ pub struct App {
     update_error_seen: Option<String>,
 }
 
-fn window_hwnd(w: &impl raw_window_handle::HasWindowHandle) -> isize {
-    match w.window_handle().map(|h| h.as_raw()) {
-        Ok(raw_window_handle::RawWindowHandle::Win32(h)) => h.hwnd.get(),
-        _ => 0,
-    }
-}
-
-fn is_foreground(hwnd: isize) -> bool {
-    // SAFETY: GetForegroundWindow não tem pré-condições.
-    let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    fg as isize == hwnd
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, icon: &egui::IconData, mut prefs: Prefs, start: crate::Start) -> Result<Self, String> {
         let ctx = &cc.egui_ctx;
@@ -162,6 +160,10 @@ impl App {
             chip: String::new(),
             date_filter: String::new(),
             size_filter: String::new(),
+            connections_filter: String::new(),
+            services_filter: String::new(),
+            startup_filter: String::new(),
+            filelock: filelock::FileLock::default(),
             icons: Icons::new(ctx),
             outcomes_tx,
             outcomes,
@@ -192,7 +194,7 @@ impl App {
             visible: !start.hidden,
             quitting: false,
             admin_mode: start.settings_tab.is_some(),
-            hwnd: window_hwnd(cc),
+            hwnd: shell::window_hwnd(cc),
             chrome_dark: None,
             focused: true,
             perf: crate::perf::Perf::new(),
@@ -229,6 +231,9 @@ impl App {
                 app.search(false);
             }
             None => app.search(false),
+        }
+        if let Some(path) = start.who {
+            app.filelock.open(ctx, path);
         }
         if app.space_mode() {
             app.enter_space();
@@ -487,11 +492,13 @@ impl App {
         let size = egui::vec2(ui.available_width(), SEARCH_BOX_H);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), |ui| {
             self.tools(ui);
-            if !has_search_box(self.prefs.tab) {
+            ui.add_space(4.0);
+            let tab = self.prefs.tab;
+            if !has_search_box(tab) {
+                self.tab_filter_box(ui, tab);
                 return;
             }
-            ui.add_space(4.0);
-            if self.prefs.tab == Tab::Busca {
+            if tab == Tab::Busca {
                 self.mode_switch(ui, SEARCH_BOX_H);
             }
             ui.add_space(4.0);
@@ -710,7 +717,7 @@ impl eframe::App for App {
             match ev {
                 SysEvent::Toggle => {
                     // `viewport().focused` fica desatualizado com a janela oculta.
-                    if self.visible && is_foreground(self.hwnd) { self.hide(ctx) } else { self.show(ctx) }
+                    if self.visible && shell::is_foreground(self.hwnd) { self.hide(ctx) } else { self.show(ctx) }
                 }
                 SysEvent::Show => self.show(ctx),
                 SysEvent::OpenSettings => {
@@ -770,6 +777,7 @@ impl eframe::App for App {
                 self.quitting = true;
             }
         }
+        self.filelock.show(ctx);
         self.sync_sampler(ctx);
     }
 

@@ -28,6 +28,8 @@ pub enum Dialog {
     /// `stem` = caracteres selecionados ao abrir (nome sem extensão).
     Rename { index: usize, original: String, name: String, stem: usize, fresh: bool },
     SaveFavorite { name: String, fresh: bool },
+    /// Falta de administrador: oferece reabrir o BuscaUltra com `args` (relançamento elevado).
+    Admin { text: String, args: &'static str },
 }
 
 enum Choice {
@@ -129,6 +131,13 @@ impl App {
                     ui.add_space(18.0);
                     choice = buttons(ui, "Renomear", false, enter, esc);
                 }
+                Dialog::Admin { text, .. } => {
+                    title_label(ui, "Permissão de administrador");
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(text.as_str()).color(p.text2));
+                    ui.add_space(18.0);
+                    choice = buttons(ui, "Reabrir como administrador", false, enter, esc);
+                }
                 Dialog::SaveFavorite { name, fresh } => {
                     title_label(ui, "Salvar busca nos favoritos");
                     ui.add_space(10.0);
@@ -159,6 +168,11 @@ impl App {
                 let name = name.trim().to_string();
                 if !name.is_empty() && name != original {
                     self.run_action(Action::Rename(name), vec![index]);
+                }
+            }
+            Dialog::Admin { args, .. } => {
+                if crate::shell::relaunch_elevated(args).is_err() {
+                    self.toast_error("Permissão de administrador não concedida");
                 }
             }
             Dialog::SaveFavorite { name, .. } => {

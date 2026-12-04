@@ -75,6 +75,12 @@ pub fn run_elevated(file: &str, params: &str) -> Result<(), String> {
     shell_execute(Some("runas"), file, Some(params), None)
 }
 
+/// Reabre este próprio executável como administrador com `args` (o UAC é confirmado pelo usuário).
+pub fn relaunch_elevated(args: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    run_elevated(&exe.to_string_lossy(), args)
+}
+
 /// Abre `file` sem privilégio de administrador, com o token do Explorador
 /// (de um processo elevado, ShellExecute herdaria a elevação).
 pub fn run_unelevated(file: &str, args: &str) -> Result<(), String> {
@@ -422,6 +428,21 @@ pub fn text_preview(path: &str, max_bytes: u64) -> Option<String> {
     }
     let text = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
     Some(String::from_utf8_lossy(text).into_owned())
+}
+
+/// Identificador Win32 da janela (0 se não houver).
+pub(crate) fn window_hwnd(w: &impl raw_window_handle::HasWindowHandle) -> isize {
+    match w.window_handle().map(|h| h.as_raw()) {
+        Ok(raw_window_handle::RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// A janela `hwnd` é a que está em primeiro plano?
+pub(crate) fn is_foreground(hwnd: isize) -> bool {
+    // SAFETY: GetForegroundWindow não tem pré-condições.
+    let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    fg as isize == hwnd
 }
 
 #[cfg(test)]

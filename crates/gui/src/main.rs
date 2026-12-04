@@ -40,6 +40,8 @@ pub struct Start {
     pub settings_tab: Option<usize>,
     /// `--tab <nome>`: abre direto nesta aba do topo.
     pub tab: Option<prefs::Tab>,
+    /// `--who <caminho>`: abre o diálogo "Quem está usando" para o caminho.
+    pub who: Option<std::path::PathBuf>,
 }
 
 /// Valor logo após `flag` (por exemplo `--tab processos`).
@@ -61,6 +63,7 @@ fn main() -> eframe::Result {
     let tab = arg_after(&args, "--tab").and_then(prefs::Tab::from_arg);
     // `--perf <dispositivo>`: abre a aba Desempenho direto no dispositivo (lido pela própria aba).
     let tab = tab.or_else(|| arg_after(&args, "--perf").map(|_| prefs::Tab::Desempenho));
+    let who = arg_after(&args, "--who").map(std::path::PathBuf::from);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png"))
         .expect("ícone embutido válido");
     let mut prefs = prefs::Prefs::load();
@@ -84,6 +87,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "BuscaUltra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab, tab })?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, &icon, prefs, Start { launch, hidden, listener, settings_tab, tab, who })?))),
     )
 }

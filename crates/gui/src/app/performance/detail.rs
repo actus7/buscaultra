@@ -61,8 +61,18 @@ fn chart(ui: &mut egui::Ui, state: &PerfState, device: Device) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CHART_RADIUS, p.surface2);
     let max = device::chart_max(device, series);
-    charts::line_chart(&painter, rect.shrink(8.0), series, max, p.accent, p.line);
+    let trace = charts::Trace { series, max, color: p.accent };
+    let axis = charts::Axis { grid: p.line, text: p.text3, top: &top_label(device, max) };
+    charts::area_chart(&painter, rect.shrink(8.0), &trace, &axis);
     ui.add_space(12.0);
+}
+
+/// Valor do topo do gráfico: a porcentagem, ou a taxa máxima na rede.
+fn top_label(device: Device, max: f32) -> String {
+    match device {
+        Device::Net(_) => format!("{}/s", format::size(max as u64)),
+        _ => format!("{}%", max as u32),
+    }
 }
 
 /// Pares chave/valor em duas colunas.

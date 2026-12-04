@@ -20,7 +20,7 @@ try {
   if ($LASTEXITCODE) { throw "tests failed" }
 
   Write-Host "==> Binaries" -ForegroundColor Cyan
-  cargo build --release --locked -p buscaultra-service -p bu -p buscaultra
+  cargo build --release --locked -p buscaultra-service -p bu -p buscaultra -p buscaultra-handles
   if ($LASTEXITCODE) { throw "build failed" }
 
   $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |

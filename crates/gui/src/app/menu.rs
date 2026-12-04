@@ -22,6 +22,8 @@ pub(super) enum MenuChoice {
     ShowProcess(String),
     /// Abre o Espaço na pasta.
     SpaceOf(String),
+    /// Abre o diálogo "Quem está usando" para o arquivo ou pasta.
+    WhoUses(String),
 }
 
 /// Monta o menu de contexto. `single` = o item, quando só um está selecionado.
@@ -75,6 +77,9 @@ pub(super) fn context_menu(ui: &mut egui::Ui, single: Option<&Row>) -> Option<Me
         }
         if !r.is_dir && buscaultra_view::format::ext_of(&r.name) == "exe" && item(ui, "Mostrar processo", "") {
             pick(MenuChoice::ShowProcess(r.name.clone()));
+        }
+        if item(ui, "Quem está usando", "") {
+            pick(MenuChoice::WhoUses(r.full_path()));
         }
         if item(ui, "Renomear", "F2") {
             pick(MenuChoice::Act(Action::Rename(String::new())));
@@ -151,6 +156,7 @@ impl App {
                 self.set_tab(Tab::Espaco);
                 self.space_open(folder, true);
             }
+            MenuChoice::WhoUses(path) => self.filelock.open(&self.ctx, path.into()),
         }
     }
 
