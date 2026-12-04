@@ -108,6 +108,8 @@ pub struct App {
     chrome_dark: Option<bool>,
     focused: bool,
     perf: crate::perf::Perf,
+    /// Estado da aba Desempenho: histórico e dispositivo selecionado.
+    desempenho: performance::PerfState,
     /// Amostragem de CPU e memória (aba Desempenho).
     sampler: SamplerHandle,
     /// Estado da aba Processos (TIME UI). Só o arquiteto edita este campo.
@@ -194,6 +196,7 @@ impl App {
             chrome_dark: None,
             focused: true,
             perf: crate::perf::Perf::new(),
+            desempenho: performance::PerfState::new(performance::initial_device()),
             sampler: {
                 let repaint = ctx.clone();
                 let sampler = sampler::spawn(move || repaint.request_repaint());

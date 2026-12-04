@@ -19,6 +19,9 @@ pub(super) fn compare(a: &Process, b: &Process, sort: Sort) -> Ordering {
         ),
         SortKey::Threads => a.threads.cmp(&b.threads),
         SortKey::Handles => a.handles.cmp(&b.handles),
+        SortKey::Disk => a.disk_bytes_per_sec.cmp(&b.disk_bytes_per_sec),
+        SortKey::Net => a.net_bytes_per_sec.cmp(&b.net_bytes_per_sec),
+        SortKey::Gpu => a.gpu_percent.unwrap_or(0.0).total_cmp(&b.gpu_percent.unwrap_or(0.0)),
     };
     let primary = if sort.descending {
         primary.reverse()

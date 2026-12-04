@@ -82,6 +82,9 @@ impl App {
         if self.prefs.tab == tab {
             return;
         }
+        if self.prefs.tab == Tab::Desempenho {
+            self.desempenho.clear_history();
+        }
         self.prefs.tab = tab;
         self.save_prefs();
         match tab {

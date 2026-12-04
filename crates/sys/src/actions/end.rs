@@ -100,6 +100,11 @@ mod tests {
             working_set_bytes: 0,
             threads: 1,
             handles: 1,
+            disk_total_bytes: 0,
+            disk_bytes_per_sec: 0,
+            net_bytes_per_sec: None,
+            gpu_percent: None,
+            gpu_memory_bytes: None,
         }
     }
 

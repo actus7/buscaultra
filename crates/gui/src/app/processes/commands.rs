@@ -42,6 +42,19 @@ pub struct Reply {
     pub keys: Vec<ProcessKey>,
 }
 
+/// Reinicia o Explorer numa thread e manda o resumo pelo canal (sem processos afetados).
+pub fn spawn_restart_explorer(ctx: &egui::Context, tx: &Sender<Reply>) {
+    let (ctx, tx) = (ctx.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let reply = match actions::restart_explorer() {
+            Ok(()) => Reply { text: "Explorer reiniciado".into(), error: false, keys: Vec::new() },
+            Err(e) => Reply { text: action_error(e), error: true, keys: Vec::new() },
+        };
+        let _ = tx.send(reply);
+        ctx.request_repaint();
+    });
+}
+
 /// Executa `verb` em cada chave (sequencial, numa thread) e manda o resumo pelo canal.
 pub fn spawn(ctx: &egui::Context, tx: &Sender<Reply>, verb: Verb, keys: Vec<ProcessKey>) {
     let (ctx, tx) = (ctx.clone(), tx.clone());

@@ -1,16 +1,20 @@
-//! Estado da aba Processos: consulta, linhas em cache e fatos sob demanda.
-//! Reconstrói as linhas só quando chega snapshot novo ou a consulta muda.
+//! Estado da aba Processos: consulta, linhas em cache, fatos sob demanda (nome, caminho, ícone)
+//! e regras. Reconstrói as linhas só quando chega snapshot novo ou a consulta muda.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use buscaultra_sys::process::{facts, Process, ProcessFacts, ProcessKey};
+use buscaultra_sys::rules::{self as sys_rules, Rule};
 use buscaultra_sys::snapshot::{Roster, Snapshot};
-use buscaultra_view::process_model::{self, Grouping, Query, Row, Sort, Totals};
+use buscaultra_view::process_model::{self, friendly_name, Grouping, Query, Row, Sort, Totals};
 use eframe::egui;
 
 use super::commands::{self, Reply, Verb};
+use super::rules::{self, RuleForm};
 use super::selection::Selection;
 use crate::table::TableState;
 
@@ -41,7 +45,20 @@ pub struct ProcessesState {
     pub facts: HashMap<ProcessKey, Option<ProcessFacts>>,
     /// Caminhos já conhecidos (só dos processos consultados): o filtro casa com eles.
     pub paths: HashMap<ProcessKey, String>,
+    /// Nome amigável (FileDescription) dos processos já consultados. Sem entrada = nome do exe.
+    pub labels: HashMap<ProcessKey, String>,
+    /// Caminhos que chegaram desde a última vez que a interface pediu os ícones.
+    fresh_paths: Vec<String>,
     pending_facts: HashSet<ProcessKey>,
+    /// Fila da thread que consulta os fatos (criada na primeira consulta).
+    facts_jobs: Option<Sender<ProcessKey>>,
+    rules: Vec<Rule>,
+    rules_path: Option<PathBuf>,
+    /// Regras mudaram e a amostragem ainda não recebeu a lista nova.
+    rules_dirty: bool,
+    /// Janela de regras aberta, e o formulário dela.
+    pub rules_open: bool,
+    pub rule_form: RuleForm,
     snapshot: Option<Arc<Snapshot>>,
     dirty: bool,
     facts_tx: Sender<FactsReply>,
@@ -69,7 +86,15 @@ impl Default for ProcessesState {
             totals: Totals::default(),
             facts: HashMap::new(),
             paths: HashMap::new(),
+            labels: HashMap::new(),
+            fresh_paths: Vec::new(),
             pending_facts: HashSet::new(),
+            facts_jobs: None,
+            rules: sys_rules::load(),
+            rules_path: sys_rules::default_path(),
+            rules_dirty: true,
+            rules_open: false,
+            rule_form: RuleForm::default(),
             snapshot: None,
             dirty: true,
             facts_tx,
@@ -84,6 +109,14 @@ impl ProcessesState {
     /// Marca as linhas como desatualizadas (consulta, agrupamento, ordenação, árvore).
     pub fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    /// Troca o agrupamento (só marca as linhas se mudou).
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        if self.grouping != grouping {
+            self.grouping = grouping;
+            self.invalidate();
+        }
     }
 
     /// Reconstrói as linhas se `snap` for outro ou a consulta mudou. Barato no resto dos quadros.
@@ -111,12 +144,13 @@ impl ProcessesState {
         self.apply_focus_name();
     }
 
-    /// Esquece o que é de processos que já saíram (selection, fatos, caminhos, árvore).
+    /// Esquece o que é de processos que já saíram (seleção, fatos, caminhos, nomes, árvore).
     fn prune_to_live(&mut self) {
         let alive: HashSet<ProcessKey> = self.procs.iter().map(|p| p.key).collect();
         self.selection.retain(|k| alive.contains(&k));
         self.facts.retain(|k, _| alive.contains(k));
         self.paths.retain(|k, _| alive.contains(k));
+        self.labels.retain(|k, _| alive.contains(k));
         self.collapsed.retain(|k| alive.contains(k));
     }
 
@@ -143,34 +177,66 @@ impl ProcessesState {
         self.facts.get(&key)
     }
 
-    /// Pede os fatos de `key` numa thread (só se ainda não há e não está em curso).
+    /// Pede os fatos de `key` à thread de consulta (só se ainda não há e não está em curso).
     pub fn request_facts(&mut self, ctx: &egui::Context, key: ProcessKey) {
         if self.facts.contains_key(&key) || !self.pending_facts.insert(key) {
             return;
         }
-        let (tx, ctx) = (self.facts_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let reply = facts::facts(key).ok();
-            let _ = tx.send((key, reply));
-            ctx.request_repaint();
-        });
+        if self.facts_jobs.is_none() {
+            self.facts_jobs = Some(spawn_facts_worker(ctx.clone(), self.facts_tx.clone()));
+        }
+        if let Some(jobs) = &self.facts_jobs {
+            let _ = jobs.send(key);
+        }
+    }
+
+    /// Pede fatos das linhas visíveis (nome amigável e ícone dependem deles).
+    // ponytail: uma thread consulta em fila; com centenas de linhas visíveis, a fila leva um instante.
+    pub fn request_visible(&mut self, ctx: &egui::Context, range: Range<usize>) {
+        for index in range {
+            if let Some(Some(key)) = self.order.get(index).copied() {
+                self.request_facts(ctx, key);
+            }
+        }
     }
 
     /// Recebe os fatos que chegaram. Com filtro ativo, marca as linhas para reconstruir (caminhos novos).
     pub fn drain_facts(&mut self) {
         while let Ok((key, reply)) = self.facts_rx.try_recv() {
             self.pending_facts.remove(&key);
-            if let Some(path) = reply.as_ref().and_then(|f| f.image_path.clone()) {
-                self.paths.insert(key, path);
-                self.dirty |= !self.filter.is_empty();
+            if let Some(facts) = reply.as_ref() {
+                self.learn(key, facts);
             }
             self.facts.insert(key, reply);
         }
     }
 
+    /// Guarda nome amigável e caminho (para o filtro e o ícone) de um processo consultado.
+    fn learn(&mut self, key: ProcessKey, facts: &ProcessFacts) {
+        if let Some(name) = self.procs.iter().find(|p| p.key == key).map(|p| p.name.to_string()) {
+            self.labels.insert(key, friendly_name(facts.description.as_deref(), &name));
+        }
+        if let Some(path) = &facts.image_path {
+            if self.paths.insert(key, path.clone()).is_none() {
+                self.fresh_paths.push(path.clone());
+            }
+            self.dirty |= !self.filter.is_empty();
+        }
+    }
+
+    /// Caminhos que chegaram desde a última chamada (para pedir os ícones).
+    pub fn take_fresh_paths(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.fresh_paths)
+    }
+
     /// Respostas de ações que terminaram desde o último quadro.
     pub fn drain_replies(&self) -> Vec<Reply> {
         self.reply_rx.try_iter().collect()
+    }
+
+    /// Canal para tarefas de fora das ações de processo (ex.: reiniciar o Explorer) avisarem o aviso.
+    pub fn reply_sender(&self) -> Sender<Reply> {
+        self.reply_tx.clone()
     }
 
     /// Após uma ação, prioridade e eficiência dessas chaves podem ter mudado: descarta os fatos
@@ -205,4 +271,43 @@ impl ProcessesState {
     pub fn single_key(&self) -> Option<ProcessKey> {
         (self.selection.len() == 1).then(|| self.selection.cursor()).flatten()
     }
+
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    /// Há alguma regra? Com regras, a amostragem segue coletando em segundo plano.
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Lista nova para a amostragem, se mudou desde a última entrega (uma vez por mudança).
+    pub fn take_rules_update(&mut self) -> Option<Arc<[Rule]>> {
+        std::mem::take(&mut self.rules_dirty).then(|| Arc::from(self.rules.as_slice()))
+    }
+
+    /// Edita as regras, grava em `rules.json` e avisa a amostragem. Erro de gravação volta como texto.
+    pub fn change_rules(&mut self, edit: impl FnOnce(&mut Vec<Rule>)) -> Result<(), String> {
+        edit(&mut self.rules);
+        self.rules_dirty = true;
+        match &self.rules_path {
+            Some(path) => rules::save_to(path, &self.rules),
+            None => Err("APPDATA não definido: a regra vale só até fechar o programa".into()),
+        }
+    }
+}
+
+/// Thread que consulta os fatos em ordem, uma chave por vez, e avisa a interface.
+fn spawn_facts_worker(ctx: egui::Context, done: Sender<FactsReply>) -> Sender<ProcessKey> {
+    let (jobs, queue) = mpsc::channel::<ProcessKey>();
+    std::thread::spawn(move || {
+        for key in queue {
+            let reply = facts::facts(key).ok();
+            if done.send((key, reply)).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+    jobs
 }

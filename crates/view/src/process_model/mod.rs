@@ -6,10 +6,14 @@ use std::collections::{HashMap, HashSet};
 use buscaultra_sys::process::{Process, ProcessKey};
 
 pub mod collation;
+pub mod columns_io;
+mod display;
 mod filter;
 mod groups;
 mod order;
 mod tree;
+
+pub use display::{friendly_name, heat};
 
 /// Alternância de visão da aba.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,6 +23,23 @@ pub enum Grouping {
     Tree,
     List,
     Users,
+}
+
+impl Grouping {
+    /// Nome estável para preferências e `--proc-view`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Apps => "apps",
+            Self::Tree => "arvore",
+            Self::List => "lista",
+            Self::Users => "usuarios",
+        }
+    }
+
+    /// Visão pelo nome de `key`; `None` se desconhecido.
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Apps, Self::Tree, Self::List, Self::Users].into_iter().find(|g| g.key() == key)
+    }
 }
 
 /// Colunas ordenáveis.
@@ -32,6 +53,9 @@ pub enum SortKey {
     User,
     Threads,
     Handles,
+    Disk,
+    Net,
+    Gpu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,6 +99,8 @@ pub struct Totals {
     pub handles: u64,
     pub cpu_percent: f32,
     pub private_bytes: u64,
+    /// Maior conjunto de trabalho entre os processos: escala do calor da coluna Memória.
+    pub peak_working_set: u64,
 }
 
 /// Linhas achatadas para a visão escolhida.
@@ -98,6 +124,7 @@ pub fn totals(procs: &[Process]) -> Totals {
         // ponytail: PID 0 (inatividade) marca o ocioso; somá-lo daria ~99% sempre.
         cpu_percent: procs.iter().filter(|p| p.key.pid != 0).map(|p| p.cpu_percent).sum::<f32>().min(100.0),
         private_bytes: procs.iter().map(|p| p.private_bytes).sum(),
+        peak_working_set: procs.iter().map(|p| p.working_set_bytes).max().unwrap_or(0),
     }
 }
 
@@ -126,6 +153,11 @@ pub(crate) mod fixtures {
             working_set_bytes: 0,
             threads: 1,
             handles: 10,
+            disk_total_bytes: 0,
+            disk_bytes_per_sec: 0,
+            net_bytes_per_sec: None,
+            gpu_percent: None,
+            gpu_memory_bytes: None,
         }
     }
 }
@@ -149,6 +181,15 @@ mod tests {
         assert_eq!(t.handles, 20);
         assert_eq!(t.cpu_percent, 100.0);
         assert_eq!(t.private_bytes, 150);
+    }
+
+    #[test]
+    fn grouping_keys_round_trip_and_reject_unknown_names() {
+        for grouping in [Grouping::Apps, Grouping::Tree, Grouping::List, Grouping::Users] {
+            assert_eq!(Grouping::from_key(grouping.key()), Some(grouping));
+        }
+        assert_eq!(Grouping::from_key("arvore"), Some(Grouping::Tree));
+        assert_eq!(Grouping::from_key("nada"), None);
     }
 
     #[test]

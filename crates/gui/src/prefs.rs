@@ -133,6 +133,8 @@ pub struct Prefs {
     pub recent_scopes: Vec<String>,
     /// Verifica novas versões a cada 30 minutos.
     pub auto_update: bool,
+    /// Visão da aba Processos: `apps`, `arvore`, `lista` ou `usuarios` (ver `Grouping::key`).
+    pub proc_view: String,
 }
 
 impl Default for Prefs {
@@ -144,6 +146,7 @@ impl Default for Prefs {
             close_to_tray: true,
             esc_hides: true,
             show_preview: true,
+            proc_view: "apps".into(),
             tab: Tab::Busca,
             search_content: false,
             space_mode: None,

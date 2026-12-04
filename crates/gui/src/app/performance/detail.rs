@@ -1,0 +1,196 @@
+//! Painel de detalhes da aba Desempenho: cabeçalho, gráfico e dados do dispositivo selecionado.
+
+mod hw;
+
+use buscaultra_sys::hardware::cpu::Cpu;
+use buscaultra_sys::hardware::Hardware;
+use buscaultra_sys::snapshot::Snapshot;
+use buscaultra_view::format;
+use eframe::egui::{self, vec2, RichText, Sense};
+
+use super::cores;
+use super::device::{self, Device};
+use super::fmt;
+use super::state::PerfState;
+use crate::{charts, theme};
+
+const CHART_H: f32 = 220.0;
+const CHART_RADIUS: f32 = 8.0;
+const GRID_SPACING: [f32; 2] = [28.0, 6.0];
+
+/// Desenha o painel do dispositivo selecionado, com rolagem.
+pub fn show(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot) {
+    let hw = snap.hardware.as_deref();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // A rolagem herda o layout horizontal de quem chama; o painel é uma coluna.
+            ui.vertical(|ui| match state.selected {
+                Device::Cpu => cpu(ui, state, snap, hw),
+                Device::Memory => memory(ui, state, snap, hw),
+                Device::Battery => battery(ui, hw),
+                device => hw::show(ui, state, device, hw),
+            });
+        });
+}
+
+/// Título, valor grande e linha de apoio.
+fn header(ui: &mut egui::Ui, title: &str, value: &str, subtitle: &str) {
+    let p = theme::palette(ui.ctx());
+    ui.label(
+        RichText::new(title)
+            .font(theme::semibold(15.0))
+            .color(p.text2),
+    );
+    ui.label(
+        RichText::new(value)
+            .font(theme::semibold(30.0))
+            .color(p.text),
+    );
+    ui.label(RichText::new(subtitle).color(p.text3));
+    ui.add_space(8.0);
+}
+
+/// Gráfico de 60 s do dispositivo, se ele tem histórico.
+fn chart(ui: &mut egui::Ui, state: &PerfState, device: Device) {
+    let Some(series) = state.series(device) else {
+        return;
+    };
+    let p = theme::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHART_H), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CHART_RADIUS, p.surface2);
+    let max = device::chart_max(device, series);
+    charts::line_chart(&painter, rect.shrink(8.0), series, max, p.accent, p.line);
+    ui.add_space(12.0);
+}
+
+/// Pares chave/valor em duas colunas.
+fn facts(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
+    let p = theme::palette(ui.ctx());
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing(GRID_SPACING)
+        .show(ui, |ui| {
+            for (key, value) in rows {
+                ui.label(RichText::new(*key).color(p.text2));
+                ui.label(RichText::new(value).color(p.text));
+                ui.end_row();
+            }
+        });
+}
+
+fn cpu(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Hardware>) {
+    let name = hw.map_or("", |h| h.cpu.name.as_str());
+    header(
+        ui,
+        "Processador",
+        &fmt::percent(snap.cpu.total_percent),
+        name,
+    );
+    chart(ui, state, Device::Cpu);
+    let kinds = hw.map_or(&[][..], |h| h.cpu.core_kinds.as_slice());
+    cores::show(ui, snap, kinds);
+    ui.add_space(12.0);
+    if let Some(cpu) = hw.map(|h| &h.cpu) {
+        cpu_facts(ui, cpu);
+    }
+}
+
+fn cpu_facts(ui: &mut egui::Ui, cpu: &Cpu) {
+    facts(
+        ui,
+        "cpu_facts",
+        &[
+            ("Velocidade base", fmt::mhz(cpu.base_mhz)),
+            ("Velocidade atual", fmt::opt(cpu.current_mhz, fmt::mhz)),
+            ("Núcleos", cpu.cores.to_string()),
+            ("Processadores lógicos", cpu.logical.to_string()),
+            ("Sockets", cpu.sockets.to_string()),
+            ("Processos", cpu.processes.to_string()),
+            ("Threads", cpu.threads.to_string()),
+            ("Identificadores", cpu.handles.to_string()),
+            ("Tempo ligado", fmt::uptime(cpu.uptime_secs)),
+            ("Virtualização", fmt::opt(cpu.virtualization, fmt::yes_no)),
+            ("Cache L1", fmt::opt(cpu.l1_kb, fmt::cache_kib)),
+            ("Cache L2", fmt::opt(cpu.l2_kb, fmt::cache_kib)),
+            ("Cache L3", fmt::opt(cpu.l3_kb, fmt::cache_kib)),
+            ("Potência", fmt::opt(cpu.power_watts, fmt::watts)),
+        ],
+    );
+}
+
+fn memory(ui: &mut egui::Ui, state: &PerfState, snap: &Snapshot, hw: Option<&Hardware>) {
+    let total = snap.memory.total_bytes;
+    let used = total.saturating_sub(snap.memory.available_bytes);
+    let subtitle = format!("{} em uso de {}", format::size(used), format::size(total));
+    header(
+        ui,
+        "Memória",
+        &fmt::percent(snap.memory.load_percent as f32),
+        &subtitle,
+    );
+    chart(ui, state, Device::Memory);
+    let Some(mem) = hw.map(|h| &h.memory) else {
+        return;
+    };
+    let size = format::size;
+    facts(
+        ui,
+        "mem_facts",
+        &[
+            ("Em uso", size(mem.in_use_bytes)),
+            ("Disponível", size(mem.available_bytes)),
+            ("Em cache", size(mem.cached_bytes)),
+            (
+                "Commit",
+                format!(
+                    "{} de {}",
+                    size(mem.committed_bytes),
+                    size(mem.commit_limit_bytes)
+                ),
+            ),
+            ("Pool paginado", size(mem.paged_pool_bytes)),
+            ("Pool não paginado", size(mem.nonpaged_pool_bytes)),
+            ("Compactada", size(mem.compressed_bytes)),
+            (
+                "Velocidade",
+                fmt::opt(mem.speed_mts, |v| format!("{v} MT/s")),
+            ),
+            (
+                "Slots em uso",
+                fmt::opt(mem.slots_used.zip(mem.slots_total), |(u, t)| {
+                    format!("{u} de {t}")
+                }),
+            ),
+        ],
+    );
+}
+
+fn battery(ui: &mut egui::Ui, hw: Option<&Hardware>) {
+    let Some(bat) = hw.and_then(|h| h.battery.as_ref()) else {
+        header(ui, "Bateria", "—", "Sem bateria neste equipamento");
+        return;
+    };
+    let status = if bat.charging {
+        "Carregando"
+    } else if bat.ac_online {
+        "Na tomada"
+    } else {
+        "Na bateria"
+    };
+    header(ui, "Bateria", &format!("{}%", bat.percent), status);
+    facts(
+        ui,
+        "battery_facts",
+        &[
+            ("Tomada", fmt::yes_no(bat.ac_online)),
+            ("Taxa", fmt::opt(bat.rate_mw, fmt::milliwatts)),
+            (
+                "Tempo restante",
+                fmt::opt(bat.remaining_minutes, fmt::minutes_left),
+            ),
+            ("Desgaste", fmt::opt(bat.wear_percent, fmt::percent)),
+        ],
+    );
+}

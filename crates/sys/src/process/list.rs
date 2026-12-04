@@ -26,8 +26,11 @@ const OFF_PARENT_PID: usize = 88;
 const OFF_HANDLE_COUNT: usize = 96;
 const OFF_SESSION_ID: usize = 100;
 const OFF_WORKING_SET: usize = 144;
-/// Até o fim de `PrivatePageCount` (200 + 8): tudo o que a leitura precisa cabe aqui.
-const HEADER_BYTES: usize = 208;
+/// `IoCounters` (IO_COUNTERS, 48 bytes): leitura e escrita em bytes ficam em +24 e +32.
+const OFF_IO_READ_BYTES: usize = 232;
+const OFF_IO_WRITE_BYTES: usize = 240;
+/// Até o fim de `IoCounters` (208 + 48): tudo o que a leitura precisa cabe aqui.
+const HEADER_BYTES: usize = 256;
 
 /// Um processo como o kernel o descreve, antes da CPU por delta e das contas.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,8 @@ pub(super) struct RawProcess {
     pub cpu_100ns: u64,
     pub private_bytes: u64,
     pub working_set_bytes: u64,
+    /// Leitura + escrita acumuladas, bytes (IO_COUNTERS: inclui também rede e pipes).
+    pub io_bytes: u64,
 }
 
 /// Uma amostra completa do kernel. Erro da API vira `SysError`.
@@ -114,6 +119,8 @@ fn record(buf: &[u8], base: usize, at: usize) -> Option<RawProcess> {
         cpu_100ns: user.wrapping_add(kernel),
         private_bytes: u64::from_le_bytes(read_le(buf, at + OFF_PRIVATE_PAGE_COUNT)?),
         working_set_bytes: field_u64(buf, at + OFF_WORKING_SET)?,
+        io_bytes: field_u64(buf, at + OFF_IO_READ_BYTES)?
+            .saturating_add(field_u64(buf, at + OFF_IO_WRITE_BYTES)?),
     })
 }
 
@@ -184,6 +191,10 @@ mod tests {
                 .copy_from_slice(&session.to_le_bytes());
             buf[at + OFF_PRIVATE_PAGE_COUNT..at + OFF_PRIVATE_PAGE_COUNT + 8]
                 .copy_from_slice(&PRIVATE_BYTES.to_le_bytes());
+            buf[at + OFF_IO_READ_BYTES..at + OFF_IO_READ_BYTES + 8]
+                .copy_from_slice(&1000u64.to_le_bytes());
+            buf[at + OFF_IO_WRITE_BYTES..at + OFF_IO_WRITE_BYTES + 8]
+                .copy_from_slice(&24u64.to_le_bytes());
             buf.extend_from_slice(&name_units);
         }
         buf
@@ -222,6 +233,7 @@ mod tests {
         assert_eq!(procs[0].cpu_100ns, 42);
         assert_eq!(procs[0].threads, 7);
         assert_eq!(procs[0].private_bytes, PRIVATE_BYTES);
+        assert_eq!(procs[0].io_bytes, 1024);
         assert_eq!(procs[1].name, "x.exe");
     }
 

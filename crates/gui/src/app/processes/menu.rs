@@ -31,6 +31,8 @@ pub(super) struct MenuCtx {
     pub efficiency: Option<bool>,
     /// Caminho do executável (só com um processo selecionado e fatos prontos).
     pub image: Option<String>,
+    /// Nome do executável do processo único (para criar regra).
+    pub name: Option<String>,
 }
 
 /// Escolha do menu.
@@ -42,6 +44,12 @@ pub(super) enum Pick {
     Reveal(String),
     /// Abre o Espaço na pasta dada.
     SpaceOf(String),
+    /// Abre a janela de regras, com o formulário preenchido para este executável (se houver).
+    Rule(Option<String>),
+    /// Reinicia o Explorer.
+    RestartExplorer,
+    /// Abre a caixa "Executar" do Windows.
+    NewTask,
 }
 
 pub(super) fn draw(ui: &mut egui::Ui, m: &MenuCtx) -> Option<Pick> {
@@ -77,6 +85,9 @@ pub(super) fn draw(ui: &mut egui::Ui, m: &MenuCtx) -> Option<Pick> {
     if single && item(ui, "Criar arquivo de despejo", "") {
         pick = Some(Pick::Verb(Verb::Dump));
     }
+    if single && item(ui, "Criar regra para este processo…", "") {
+        pick = Some(Pick::Rule(m.name.clone()));
+    }
     if let Some(image) = m.image.as_deref().filter(|_| single) {
         ui.separator();
         if item(ui, "Mostrar no Explorer", "") {
@@ -92,6 +103,21 @@ pub(super) fn draw(ui: &mut egui::Ui, m: &MenuCtx) -> Option<Pick> {
         }
     }
     pick
+}
+
+/// Itens do menu ⋯ da barra da aba (ações que não dependem da seleção).
+pub(super) fn more_items(ui: &mut egui::Ui) -> Option<Pick> {
+    ui.set_width(MENU_W);
+    if item(ui, "Executar nova tarefa…", "") {
+        return Some(Pick::NewTask);
+    }
+    if item(ui, "Reiniciar o Explorer", "") {
+        return Some(Pick::RestartExplorer);
+    }
+    if item(ui, "Regras de processo…", "") {
+        return Some(Pick::Rule(None));
+    }
+    None
 }
 
 /// Pasta de um caminho completo (`None` se não houver).

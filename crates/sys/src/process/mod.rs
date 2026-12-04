@@ -3,6 +3,9 @@
 
 pub mod collect;
 pub mod facts;
+pub mod gpu;
+pub mod io;
+pub mod meta;
 pub mod identity;
 pub mod model;
 

@@ -1,9 +1,12 @@
 //! Colunas da aba Processos e o adaptador `TableSource` sobre as linhas do modelo.
 
+use std::collections::HashMap;
+
 use buscaultra_sys::process::{Process, ProcessKey};
 use buscaultra_view::format;
-use buscaultra_view::process_model::{Row, Sort, SortKey};
-use eframe::egui::FontId;
+use buscaultra_view::process_model::columns_io::{disk_text, gpu_text, net_text};
+use buscaultra_view::process_model::{heat, Row, Sort, SortKey};
+use eframe::egui::{Color32, FontId, TextureId};
 
 use super::selection::Selection;
 use crate::table::{simple_job, Cell, Column, Lead, TableSource};
@@ -12,6 +15,8 @@ use crate::theme::{self, Palette};
 /// Recuo por nível da árvore (espaços; a fonte proporcional não tem tabulação).
 const NAME_INDENT: &str = "   ";
 const TEXT_SIZE: f32 = 12.5;
+/// Uso de CPU (em % da máquina) que já aquece a célula por inteiro.
+const CPU_HEAT_SCALE: f32 = 100.0;
 
 /// Coluna com a chave da tabela, o rótulo e o critério de ordenação.
 struct Col {
@@ -23,7 +28,7 @@ struct Col {
 }
 
 /// Ordem da tabela. Larguras padrão em partes relativas.
-const COLS: [Col; 7] = [
+const COLS: [Col; 10] = [
     Col { key: "name", title: "Nome", default: 34.0, numeric: false, sort: SortKey::Name },
     Col { key: "pid", title: "PID", default: 8.0, numeric: true, sort: SortKey::Pid },
     Col { key: "cpu", title: "CPU", default: 9.0, numeric: true, sort: SortKey::Cpu },
@@ -31,6 +36,9 @@ const COLS: [Col; 7] = [
     Col { key: "user", title: "Usuário", default: 19.0, numeric: false, sort: SortKey::User },
     Col { key: "threads", title: "Threads", default: 9.0, numeric: true, sort: SortKey::Threads },
     Col { key: "handles", title: "Identificadores", default: 13.0, numeric: true, sort: SortKey::Handles },
+    Col { key: "disk", title: "Disco", default: 10.0, numeric: true, sort: SortKey::Disk },
+    Col { key: "net", title: "Rede", default: 10.0, numeric: true, sort: SortKey::Net },
+    Col { key: "gpu", title: "GPU", default: 8.0, numeric: true, sort: SortKey::Gpu },
 ];
 
 /// Colunas para o `TableConfig`.
@@ -63,7 +71,8 @@ pub fn percent(value: f32) -> String {
 }
 
 /// Texto de uma célula, sem cor. O cabeçalho de grupo leva título e contagem na coluna de nome.
-pub fn text(row: &Row, procs: &[Process], key: &str) -> String {
+/// `labels` traz o nome amigável dos processos já consultados (sem entrada = nome do exe).
+pub fn text(row: &Row, procs: &[Process], labels: &HashMap<ProcessKey, String>, key: &str) -> String {
     match row {
         Row::Header { title, count, cpu_percent, memory_bytes } => match key {
             "name" => format!("{title} ({})", format::count(*count)),
@@ -72,33 +81,48 @@ pub fn text(row: &Row, procs: &[Process], key: &str) -> String {
             _ => String::new(),
         },
         Row::Process { index, depth, .. } => match procs.get(*index) {
-            Some(p) => process_text(p, *depth, key),
+            Some(p) => process_text(p, *depth, labels, key),
             None => String::new(),
         },
     }
 }
 
-fn process_text(p: &Process, depth: u8, key: &str) -> String {
+fn process_text(p: &Process, depth: u8, labels: &HashMap<ProcessKey, String>, key: &str) -> String {
     match key {
-        "name" => format!("{}{}", NAME_INDENT.repeat(usize::from(depth)), p.name),
+        "name" => {
+            let name = labels.get(&p.key).map_or(p.name.as_ref(), String::as_str);
+            format!("{}{name}", NAME_INDENT.repeat(usize::from(depth)))
+        }
         "pid" => p.key.pid.to_string(),
         "cpu" => percent(p.cpu_percent),
         "memory" => format::size(p.working_set_bytes),
         "user" => p.user.as_deref().unwrap_or("—").to_owned(),
         "threads" => p.threads.to_string(),
         "handles" => p.handles.to_string(),
+        "disk" => disk_text(p),
+        "net" => net_text(p),
+        "gpu" => gpu_text(p),
         _ => String::new(),
     }
 }
 
-/// Seta da árvore na coluna de nome (aberta ou recolhida), só em processos com filhos.
-fn lead_for(key: &str, row: &Row, p: &Palette) -> Option<Lead> {
+/// Cor da célula com calor: do texto normal até o de aviso, pela intensidade de 0 a 1.
+pub fn heat_color(base: Color32, hot: Color32, intensity: f32) -> Color32 {
+    base.lerp_to_gamma(hot, intensity)
+}
+
+/// Seta da árvore ou ícone do processo na coluna de nome.
+fn lead_for(key: &str, row: &Row, p: &Palette, icon: Option<TextureId>) -> Option<Lead> {
+    if key != "name" {
+        return None;
+    }
     match row {
-        Row::Process { has_children: true, expanded, .. } if key == "name" => {
+        Row::Process { has_children: true, expanded, .. } => {
             let glyph = if *expanded { theme::icon::CHEVRON } else { theme::icon::CHEVRON_RIGHT };
             Some(Lead::Glyph(glyph, p.text3))
         }
-        _ => None,
+        Row::Process { .. } => icon.map(|id| Lead::Image(id, p.text2)),
+        Row::Header { .. } => None,
     }
 }
 
@@ -109,6 +133,29 @@ pub struct ProcRows<'a> {
     /// Chave de cada linha (`None` no cabeçalho de grupo).
     pub order: &'a [Option<ProcessKey>],
     pub selection: &'a Selection,
+    pub labels: &'a HashMap<ProcessKey, String>,
+    /// Ícone de cada processo, se já carregado.
+    pub icon: &'a dyn Fn(ProcessKey) -> Option<TextureId>,
+    /// Maior conjunto de trabalho visível: escala do calor da coluna Memória.
+    pub peak_memory: u64,
+}
+
+impl ProcRows<'_> {
+    /// Intensidade do calor da célula `key` na linha, 0 quando a coluna não aquece.
+    fn heat_of(&self, row: &Row, key: &str) -> f32 {
+        let Row::Process { index, .. } = row else { return 0.0 };
+        let Some(p) = self.procs.get(*index) else { return 0.0 };
+        match key {
+            "cpu" => heat(p.cpu_percent, CPU_HEAT_SCALE),
+            "memory" => heat(p.working_set_bytes as f32, self.peak_memory as f32),
+            _ => 0.0,
+        }
+    }
+
+    fn icon_of(&self, row: &Row) -> Option<TextureId> {
+        let Row::Process { index, .. } = row else { return None };
+        self.procs.get(*index).and_then(|p| (self.icon)(p.key))
+    }
 }
 
 impl TableSource for ProcRows<'_> {
@@ -132,10 +179,12 @@ impl TableSource for ProcRows<'_> {
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {
         let r = self.rows.get(row)?;
         let is_header = matches!(r, Row::Header { .. });
-        let color = if is_header { p.text2 } else { p.text };
+        let heat = self.heat_of(r, key);
+        let color = if is_header { p.text2 } else { heat_color(p.text, p.warn, heat) };
         let font = if is_header && key == "name" { theme::semibold(TEXT_SIZE) } else { FontId::proportional(TEXT_SIZE) };
         let right = COLS.iter().find(|c| c.key == key).is_some_and(|c| c.numeric);
-        Some(Cell { job: simple_job(&text(r, self.procs, key), font, color), right, lead: lead_for(key, r, p) })
+        let text = text(r, self.procs, self.labels, key);
+        Some(Cell { job: simple_job(&text, font, color), right, lead: lead_for(key, r, p, self.icon_of(r)) })
     }
 }
 
@@ -159,7 +208,16 @@ mod tests {
             working_set_bytes: 1536,
             threads: 4,
             handles: 90,
+            disk_total_bytes: 0,
+            disk_bytes_per_sec: 0,
+            net_bytes_per_sec: None,
+            gpu_percent: None,
+            gpu_memory_bytes: None,
         }
+    }
+
+    fn no_labels() -> HashMap<ProcessKey, String> {
+        HashMap::new()
     }
 
     #[test]
@@ -181,18 +239,34 @@ mod tests {
     fn process_row_text_indents_by_depth_and_formats_values() {
         let procs = [proc(7, "svchost.exe", 1.5)];
         let row = Row::Process { index: 0, depth: 2, has_children: false, expanded: false };
-        assert_eq!(text(&row, &procs, "name"), format!("{}svchost.exe", NAME_INDENT.repeat(2)));
-        assert_eq!(text(&row, &procs, "user"), "PC\\alex");
-        assert_eq!(text(&row, &procs, "memory"), "1,5 KB");
-        assert_eq!(text(&row, &procs, "cpu"), "1,5%");
+        assert_eq!(text(&row, &procs, &no_labels(), "name"), format!("{}svchost.exe", NAME_INDENT.repeat(2)));
+        assert_eq!(text(&row, &procs, &no_labels(), "user"), "PC\\alex");
+        assert_eq!(text(&row, &procs, &no_labels(), "memory"), "1,5 KB");
+        assert_eq!(text(&row, &procs, &no_labels(), "cpu"), "1,5%");
+    }
+
+    #[test]
+    fn friendly_label_replaces_the_executable_name_when_known() {
+        let procs = [proc(7, "svchost.exe", 0.0)];
+        let labels = HashMap::from([(ProcessKey { pid: 7, birth: 1 }, "Host de Serviço".to_owned())]);
+        let row = Row::Process { index: 0, depth: 0, has_children: false, expanded: false };
+        assert_eq!(text(&row, &procs, &labels, "name"), "Host de Serviço");
     }
 
     #[test]
     fn header_row_shows_count_and_totals() {
         let row = Row::Header { title: "Aplicativos".into(), count: 1200, cpu_percent: 12.0, memory_bytes: 1536 };
-        assert_eq!(text(&row, &[], "name"), "Aplicativos (1.200)");
-        assert_eq!(text(&row, &[], "cpu"), "12%");
-        assert_eq!(text(&row, &[], "pid"), "");
+        assert_eq!(text(&row, &[], &no_labels(), "name"), "Aplicativos (1.200)");
+        assert_eq!(text(&row, &[], &no_labels(), "cpu"), "12%");
+        assert_eq!(text(&row, &[], &no_labels(), "pid"), "");
+    }
+
+    #[test]
+    fn heat_color_moves_from_base_toward_hot_and_keeps_base_at_zero() {
+        let base = Color32::from_rgb(0, 0, 0);
+        let hot = Color32::from_rgb(200, 100, 0);
+        assert_eq!(heat_color(base, hot, 0.0), base);
+        assert_eq!(heat_color(base, hot, 1.0), hot);
     }
 
     #[test]
@@ -208,7 +282,9 @@ mod tests {
             Row::Process { index: 0, depth: 0, has_children: false, expanded: false },
             Row::Process { index: 1, depth: 0, has_children: false, expanded: false },
         ];
-        let src = ProcRows { rows: &rows, procs: &procs, order: &order, selection: &sel };
+        let labels = no_labels();
+        let no_icon = |_: ProcessKey| -> Option<TextureId> { None };
+        let src = ProcRows { rows: &rows, procs: &procs, order: &order, selection: &sel, labels: &labels, icon: &no_icon, peak_memory: 0 };
         assert!(!src.selected(0));
         assert!(!src.selected(1));
         assert!(src.selected(2));

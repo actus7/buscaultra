@@ -45,6 +45,16 @@ pub struct Process {
     pub working_set_bytes: u64,
     pub threads: u32,
     pub handles: u32,
+    /// Leitura + escrita acumuladas em disco (contadores do SO), bytes.
+    pub disk_total_bytes: u64,
+    /// Taxa de disco (leitura + escrita) entre duas amostras, bytes/s. Calculada por `process/io.rs`.
+    pub disk_bytes_per_sec: u64,
+    /// Taxa de rede do processo, bytes/s. `None` = sem dado (exige admin/serviço, ver `process/io.rs`).
+    pub net_bytes_per_sec: Option<u64>,
+    /// Uso da GPU pelo processo, 0.0..=100.0. `None` = sem dado (`process/gpu.rs`).
+    pub gpu_percent: Option<f32>,
+    /// Memória de GPU usada pelo processo, bytes. `None` = sem dado.
+    pub gpu_memory_bytes: Option<u64>,
 }
 
 impl Process {

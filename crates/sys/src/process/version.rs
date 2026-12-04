@@ -58,8 +58,17 @@ fn string_field(data: &[u8], sub_block: &str) -> Option<String> {
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
-    let text = String::from_utf16_lossy(&chars);
-    let text = text.trim_end_matches('\0').trim();
+    clean_text(&chars)
+}
+
+/// Texto UTF-16 sem caracteres de controle (NUL embutido vira tofu na interface) e sem espaços
+/// nas pontas. `None` quando sobra vazio.
+fn clean_text(units: &[u16]) -> Option<String> {
+    let text: String = String::from_utf16_lossy(units)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
@@ -93,6 +102,18 @@ mod tests {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         let info = version_info(&format!("{root}\\System32\\cmd.exe")).expect("cmd.exe tem recurso");
         assert!(info.description.is_some());
+    }
+
+    #[test]
+    fn control_characters_are_dropped_from_string_fields() {
+        let units: Vec<u16> = "App\0\u{1}8 Ok\0".encode_utf16().collect();
+        assert_eq!(clean_text(&units).as_deref(), Some("App8 Ok"));
+    }
+
+    #[test]
+    fn blank_string_fields_are_none() {
+        let units: Vec<u16> = " \0 ".encode_utf16().collect();
+        assert_eq!(clean_text(&units), None);
     }
 
     #[test]

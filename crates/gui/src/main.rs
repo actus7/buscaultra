@@ -11,6 +11,7 @@ mod actions;
 mod app;
 mod autostart;
 mod chrome;
+mod charts;
 mod content;
 mod icons;
 mod instance;
@@ -58,9 +59,15 @@ fn main() -> eframe::Result {
     };
     let hidden = launch.is_none() && args.iter().any(|a| a == "--hidden");
     let tab = arg_after(&args, "--tab").and_then(prefs::Tab::from_arg);
+    // `--perf <dispositivo>`: abre a aba Desempenho direto no dispositivo (lido pela própria aba).
+    let tab = tab.or_else(|| arg_after(&args, "--perf").map(|_| prefs::Tab::Desempenho));
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/128x128.png"))
         .expect("ícone embutido válido");
-    let prefs = prefs::Prefs::load();
+    let mut prefs = prefs::Prefs::load();
+    // `--proc-view <apps|arvore|lista|usuarios>`: visão da aba Processos (fica salva nas preferências).
+    if let Some(view) = arg_after(&args, "--proc-view").filter(|v| buscaultra_view::process_model::Grouping::from_key(v).is_some()) {
+        prefs.proc_view = view.to_owned();
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("BuscaUltra")
         .with_inner_size([1180.0, 740.0])

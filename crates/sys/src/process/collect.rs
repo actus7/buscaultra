@@ -9,6 +9,8 @@ use windows::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_G
 
 use crate::error::SysError;
 use crate::process::cpu::cpu_percent;
+use crate::process::gpu::ProcessGpu;
+use crate::process::io::IoTracker;
 use crate::process::list::{read_list, RawProcess};
 use crate::process::users::{Identity, UserCache};
 use crate::process::visible::visible_window_pids;
@@ -23,6 +25,8 @@ const NS_PER_MS_100: u64 = 10_000;
 pub struct ProcessCollector {
     previous: Option<Sample>,
     users: UserCache,
+    io: IoTracker,
+    gpu: ProcessGpu,
 }
 
 /// Tempo de CPU acumulado de cada processo na amostra anterior, e quando ela foi feita.
@@ -43,7 +47,7 @@ impl ProcessCollector {
             Ok(raws) => Ok(self.build(raws)),
             Err(error) => {
                 report(error);
-                self.previous = None;
+                self.forget_sample();
                 Err(error)
             }
         }
@@ -53,6 +57,7 @@ impl ProcessCollector {
     /// não foi coletado (senão sai a média do período, não o uso atual).
     pub fn forget_sample(&mut self) {
         self.previous = None;
+        self.io.forget();
     }
 
     fn build(&mut self, raws: Vec<RawProcess>) -> Arc<[Process]> {
@@ -74,6 +79,8 @@ impl ProcessCollector {
             cpu_100ns.insert(raw.key, raw.cpu_100ns);
             procs.push(to_process(raw, identity, has_window, cpu));
         }
+        self.io.apply(&mut procs, now);
+        self.gpu.apply(&mut procs);
         self.users.retain(|key| cpu_100ns.contains_key(key));
         self.previous = Some(Sample { at: now, cpu_100ns });
         Arc::from(procs)
@@ -100,6 +107,11 @@ fn to_process(raw: RawProcess, identity: Identity, has_window: bool, cpu_percent
         working_set_bytes: raw.working_set_bytes,
         threads: raw.threads,
         handles: raw.handles,
+        disk_total_bytes: raw.io_bytes,
+        disk_bytes_per_sec: 0,
+        net_bytes_per_sec: None,
+        gpu_percent: None,
+        gpu_memory_bytes: None,
     }
 }
 

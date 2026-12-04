@@ -55,12 +55,22 @@ impl Icons {
     }
 
     pub fn get(&self, row: &Row) -> Option<egui::TextureId> {
-        self.map.get(&key(row))?.as_ref().map(|t| t.id())
+        self.get_key(&key(row))
+    }
+
+    /// Textura de uma chave (`folder`, `.ext` ou caminho de executável), se já chegou.
+    pub fn get_key(&self, key: &str) -> Option<egui::TextureId> {
+        self.map.get(key)?.as_ref().map(|t| t.id())
     }
 
     /// Pede os ícones que faltam para estas linhas.
     pub fn request<'a>(&mut self, rows: impl Iterator<Item = &'a Row>) {
-        let missing: HashSet<String> = rows.map(key).filter(|k| !self.map.contains_key(k)).collect();
+        self.request_keys(rows.map(key));
+    }
+
+    /// Pede os ícones das chaves dadas que ainda não estão no cache (uma vez por chave).
+    pub fn request_keys(&mut self, keys: impl Iterator<Item = String>) {
+        let missing: HashSet<String> = keys.filter(|k| !self.map.contains_key(k)).collect();
         if missing.is_empty() {
             return;
         }

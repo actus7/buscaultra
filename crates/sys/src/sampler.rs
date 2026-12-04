@@ -6,18 +6,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::hardware::HardwareCollector;
 use crate::process::collect::ProcessCollector;
 use crate::rules::{Rule, RuleTracker};
 use crate::snapshot::{take_snapshot, CpuSample, Roster, Snapshot};
 
 const FOREGROUND_MS: u64 = 1000;
+/// Cadência de regras em segundo plano: roster leve, sem repaint.
+const RULES_MS: u64 = 5000;
 
 /// O que a thread coleta. A thread começa pausada até a interface pedir outra coisa.
-/// `Foreground` = CPU e memória (aba Desempenho). `Processes` = também o roster (aba Processos).
+/// `Performance` = CPU, memória e hardware (aba Desempenho). `Processes` = CPU, memória e roster
+/// (aba Processos). `Rules` = só o roster, lento, para as regras (sem aba visível; não avisa a interface).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cadence {
-    Foreground,
+    Performance,
     Processes,
+    Rules,
     Paused,
 }
 
@@ -25,14 +30,25 @@ impl Cadence {
     /// Intervalo entre amostras; `None` quando não coleta.
     pub fn interval(self) -> Option<Duration> {
         match self {
-            Self::Foreground | Self::Processes => Some(Duration::from_millis(FOREGROUND_MS)),
+            Self::Performance | Self::Processes => Some(Duration::from_millis(FOREGROUND_MS)),
+            Self::Rules => Some(Duration::from_millis(RULES_MS)),
             Self::Paused => None,
         }
     }
 
     /// Inclui o roster de processos?
     pub fn collects_processes(self) -> bool {
-        self == Self::Processes
+        matches!(self, Self::Processes | Self::Rules)
+    }
+
+    /// Inclui o hardware (CPU detalhada, discos, rede, GPU, bateria)?
+    pub fn collects_hardware(self) -> bool {
+        self == Self::Performance
+    }
+
+    /// Avisa a interface a cada amostra? Não na cadência de regras, para não redesenhar em segundo plano.
+    pub fn notifies_ui(self) -> bool {
+        self != Self::Rules
     }
 }
 
@@ -79,7 +95,11 @@ pub fn spawn(on_snapshot: impl Fn() + Send + 'static) -> SamplerHandle {
     let (inbox_tx, inbox) = mpsc::channel();
     let shared = Arc::clone(&latest);
     thread::spawn(move || run(&inbox, &shared, &on_snapshot));
-    SamplerHandle { latest, inbox: inbox_tx, sent: Cell::new(Cadence::Paused) }
+    SamplerHandle {
+        latest,
+        inbox: inbox_tx,
+        sent: Cell::new(Cadence::Paused),
+    }
 }
 
 /// Estado que a thread guarda entre amostras.
@@ -87,6 +107,7 @@ pub fn spawn(on_snapshot: impl Fn() + Send + 'static) -> SamplerHandle {
 struct State {
     prev_cpu: Option<CpuSample>,
     processes: ProcessCollector,
+    hardware: HardwareCollector,
     rules: Arc<[Rule]>,
     tracker: RuleTracker,
 }
@@ -103,11 +124,17 @@ fn run(inbox: &Receiver<Command>, latest: &Latest, on_snapshot: &impl Fn()) {
             continue;
         };
         match inbox.recv_timeout(next_due.saturating_duration_since(Instant::now())) {
-            Ok(command) => apply_command(command, &mut cadence, &mut state.rules),
+            // Cadência nova não pode esperar o período antigo (ex.: 5 s de Regras para 1 s).
+            Ok(command) => {
+                apply_command(command, &mut cadence, &mut state.rules);
+                next_due = Instant::now();
+            }
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(snapshot) = collect(&mut state, cadence) {
                     *lock(latest) = Some(Arc::new(snapshot));
-                    on_snapshot();
+                    if cadence.notifies_ui() {
+                        on_snapshot();
+                    }
                 }
                 next_due = Instant::now() + period;
             }
@@ -138,6 +165,9 @@ fn collect(state: &mut State, cadence: Cadence) -> Option<Snapshot> {
     } else {
         state.processes.forget_sample();
     }
+    if cadence.collects_hardware() {
+        snapshot.hardware = Some(Arc::new(state.hardware.sample()));
+    }
     Some(snapshot)
 }
 
@@ -152,23 +182,43 @@ mod tests {
     #[test]
     fn paused_collects_nothing_and_foreground_has_a_period() {
         assert_eq!(Cadence::Paused.interval(), None);
-        assert_eq!(Cadence::Foreground.interval(), Some(Duration::from_millis(FOREGROUND_MS)));
+        assert_eq!(
+            Cadence::Performance.interval(),
+            Some(Duration::from_millis(FOREGROUND_MS))
+        );
+        assert_eq!(
+            Cadence::Rules.interval(),
+            Some(Duration::from_millis(RULES_MS))
+        );
     }
 
     #[test]
     fn only_processes_cadence_collects_the_roster() {
         assert!(Cadence::Processes.collects_processes());
-        assert!(!Cadence::Foreground.collects_processes());
+        assert!(Cadence::Rules.collects_processes());
+        assert!(!Cadence::Performance.collects_processes());
         assert!(!Cadence::Paused.collects_processes());
+    }
+
+    #[test]
+    fn only_performance_collects_hardware_and_rules_stay_silent() {
+        assert!(Cadence::Performance.collects_hardware());
+        assert!(!Cadence::Processes.collects_hardware());
+        assert!(!Cadence::Rules.notifies_ui());
+        assert!(Cadence::Processes.notifies_ui());
     }
 
     #[test]
     fn set_cadence_sends_only_changes() {
         let (tx, rx) = mpsc::channel();
-        let handle = SamplerHandle { latest: Arc::new(Mutex::new(None)), inbox: tx, sent: Cell::new(Cadence::Paused) };
+        let handle = SamplerHandle {
+            latest: Arc::new(Mutex::new(None)),
+            inbox: tx,
+            sent: Cell::new(Cadence::Paused),
+        };
         handle.set_cadence(Cadence::Paused);
-        handle.set_cadence(Cadence::Foreground);
-        handle.set_cadence(Cadence::Foreground);
+        handle.set_cadence(Cadence::Performance);
+        handle.set_cadence(Cadence::Performance);
         handle.set_cadence(Cadence::Paused);
         let sent: Vec<Cadence> = rx
             .try_iter()
@@ -177,18 +227,19 @@ mod tests {
                 Command::Rules(_) => None,
             })
             .collect();
-        assert_eq!(sent, [Cadence::Foreground, Cadence::Paused]);
+        assert_eq!(sent, [Cadence::Performance, Cadence::Paused]);
     }
 
     #[test]
     fn first_sample_is_published_and_notifies_the_callback() {
+        // Folga larga: a primeira amostra enumera dispositivos e pode demorar no primeiro acesso a frio.
         let (notify, notified) = mpsc::channel();
         let handle = spawn(move || {
             let _ = notify.send(());
         });
-        handle.set_cadence(Cadence::Foreground);
+        handle.set_cadence(Cadence::Performance);
         notified
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(20))
             .expect("callback após o primeiro snapshot");
         let snapshot = handle.latest().expect("snapshot publicado");
         assert!(snapshot.memory.total_bytes > 0);
