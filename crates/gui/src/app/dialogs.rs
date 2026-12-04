@@ -207,7 +207,7 @@ fn buttons(ui: &mut egui::Ui, ok: &str, danger: bool, enter: bool, esc: bool) ->
     let mut choice = Choice::None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let fill = if danger { p.danger } else { p.accent };
-        let text = if danger { egui::Color32::WHITE } else { p.on_accent };
+        let text = if danger { p.on_danger } else { p.on_accent };
         let ok_btn = egui::Button::new(RichText::new(ok).color(text)).fill(fill).min_size(BUTTON_SIZE);
         if ui.add(ok_btn).clicked() || enter {
             choice = Choice::Ok;

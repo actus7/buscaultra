@@ -1,6 +1,17 @@
 //! Integração com o shell do Windows: abrir, mostrar na pasta, propriedades,
 //! área de transferência (arquivos), lixeira, renomear, ícones e miniaturas.
 
+mod desk;
+mod monitors;
+mod paint;
+mod pulse;
+mod stats;
+mod taskbar;
+mod tray;
+mod win;
+
+pub use monitors::{needs_samples, Shell};
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;

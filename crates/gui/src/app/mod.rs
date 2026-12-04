@@ -2,9 +2,11 @@
 
 mod act;
 mod dialogs;
+mod dragdrop;
 mod export;
 mod filelock;
 mod filters;
+mod history;
 mod keys;
 mod layout;
 mod menu;
@@ -21,9 +23,11 @@ mod status;
 mod tabs;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use buscaultra_core::protocol::{SearchParams, SearchResponse, StatusResponse};
+use buscaultra_sys::history::open_default as open_history;
 use buscaultra_sys::rules;
 use buscaultra_sys::sampler::{self, SamplerHandle};
 use eframe::egui::{self, Align, RichText};
@@ -122,9 +126,10 @@ pub struct App {
     /// Estado da aba Desempenho: histórico e dispositivo selecionado.
     desempenho: performance::PerfState,
     /// Amostragem de CPU e memória (aba Desempenho).
-    sampler: SamplerHandle,
+    sampler: Rc<SamplerHandle>,
     /// Estado da aba Processos (TIME UI). Só o arquiteto edita este campo.
     processes: processes::ProcessesState,
+    history: history::HistoryState,
     updater: crate::update::Updater,
     /// Última versão anunciada e último erro mostrado (avisos uma vez só).
     update_seen: Option<String>,
@@ -140,9 +145,20 @@ impl App {
         theme::install_fonts(ctx);
         theme::load_accent();
         theme::apply(ctx, prefs.theme);
-        let mut system = System::new(ctx, icon)?;
+        // Gravador do histórico: vive com o app aberto, inclusive na bandeja.
+        let recorder = prefs.history_enabled.then(|| open_history(prefs.history_retention())).flatten();
+        let sampler = Rc::new({
+            let repaint = ctx.clone();
+            let sampler = sampler::spawn_with_recorder(move || repaint.request_repaint(), recorder);
+            sampler.set_rules(rules::load().into());
+            sampler
+        });
+        let mut system = System::new(ctx, icon, Rc::clone(&sampler))?;
         if let Err(e) = system.set_hotkey(&prefs.hotkey) {
             eprintln!("atalho global: {e}");
+        }
+        if let Err(e) = system.set_task_hotkey(&prefs.task_hotkey) {
+            eprintln!("atalho de tarefas: {e}");
         }
         start.listener.spawn(system.sender.clone(), ctx.clone());
         let (outcomes_tx, outcomes) = channel();
@@ -199,13 +215,9 @@ impl App {
             focused: true,
             perf: crate::perf::Perf::new(),
             desempenho: performance::PerfState::new(performance::initial_device()),
-            sampler: {
-                let repaint = ctx.clone();
-                let sampler = sampler::spawn(move || repaint.request_repaint());
-                sampler.set_rules(rules::load().into());
-                sampler
-            },
+            sampler,
             processes: processes::ProcessesState::default(),
+            history: history::HistoryState::new(),
             updater,
             update_seen: None,
             update_error_seen: None,
@@ -565,6 +577,7 @@ impl App {
     fn tools(&mut self, ui: &mut egui::Ui) {
         let more = Self::tool_button(ui, theme::icon::MORE, "Mais");
         let mut pick = None;
+        let mut who_file = false;
         egui::Popup::menu(&more).width(240.0).show(|ui| {
             if widgets::menu_item(ui, "Exportar resultados…", "Ctrl+E") {
                 pick = Some(false);
@@ -572,7 +585,14 @@ impl App {
             if widgets::menu_item(ui, "Configurações", "Ctrl+,") {
                 pick = Some(true);
             }
+            if widgets::menu_item(ui, "Quem está usando um arquivo…", "") {
+                who_file = true;
+            }
         });
+        if who_file {
+            egui::Popup::close_all(ui.ctx());
+            self.pick_file_for_who(ui.ctx());
+        }
         if let Some(settings) = pick {
             egui::Popup::close_all(ui.ctx());
             if settings { self.open_settings() } else { self.export() }
@@ -719,6 +739,14 @@ impl eframe::App for App {
                     // `viewport().focused` fica desatualizado com a janela oculta.
                     if self.visible && shell::is_foreground(self.hwnd) { self.hide(ctx) } else { self.show(ctx) }
                 }
+                SysEvent::ToggleTasks => {
+                    if self.visible && shell::is_foreground(self.hwnd) {
+                        self.hide(ctx)
+                    } else {
+                        self.prefs.tab = Tab::Processos;
+                        self.show(ctx)
+                    }
+                }
                 SysEvent::Show => self.show(ctx),
                 SysEvent::OpenSettings => {
                     self.show(ctx);
@@ -779,6 +807,7 @@ impl eframe::App for App {
         }
         self.filelock.show(ctx);
         self.sync_sampler(ctx);
+        self.system.apply_shell(ctx, &self.prefs);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

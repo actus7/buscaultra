@@ -6,11 +6,13 @@ use std::path::PathBuf;
 
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::SortField;
+use buscaultra_sys::history::Retention;
 use serde::{Deserialize, Serialize};
 
 const MAX_FAVORITES: usize = 50;
 const MAX_HISTORY: usize = 20;
 const MAX_RECENT_SCOPES: usize = 8;
+const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +137,39 @@ pub struct Prefs {
     pub auto_update: bool,
     /// Visão da aba Processos: `apps`, `arvore`, `lista` ou `usuarios` (ver `Grouping::key`).
     pub proc_view: String,
+    /// Grava uma amostra de desempenho a cada 5 s enquanto o app estiver aberto (também na bandeja).
+    #[serde(default = "default_history_enabled")]
+    pub history_enabled: bool,
+    /// Dias de histórico mantidos.
+    #[serde(default = "default_history_days")]
+    pub history_days: u32,
+    /// Limite de tamanho do histórico, em MiB (padrão 2 GiB).
+    #[serde(default = "default_history_max_mib")]
+    pub history_max_mib: u32,
+    /// O ícone da bandeja mostra a CPU ao vivo.
+    pub tray_cpu: bool,
+    /// Atalho que mostra ou oculta a janela (vazio = nenhum).
+    pub task_hotkey: String,
+    /// Monitor flutuante na área de trabalho (janela pequena, sem foco).
+    pub monitor_desktop: bool,
+    /// Monitor da área de trabalho sempre no topo.
+    pub monitor_desktop_on_top: bool,
+    /// Clique passa através do monitor da área de trabalho.
+    pub monitor_desktop_click_through: bool,
+    /// Monitor compacto na barra de tarefas.
+    pub monitor_taskbar: bool,
+}
+
+fn default_history_enabled() -> bool {
+    true
+}
+
+fn default_history_days() -> u32 {
+    30
+}
+
+fn default_history_max_mib() -> u32 {
+    2048
 }
 
 impl Default for Prefs {
@@ -164,6 +199,15 @@ impl Default for Prefs {
             pinned_folders: Vec::new(),
             recent_scopes: Vec::new(),
             auto_update: true,
+            history_enabled: true,
+            history_days: 30,
+            history_max_mib: 2048,
+            tray_cpu: true,
+            task_hotkey: "Ctrl+Alt+Escape".into(),
+            monitor_desktop: false,
+            monitor_desktop_on_top: false,
+            monitor_desktop_click_through: false,
+            monitor_taskbar: false,
         }
     }
 }
@@ -184,6 +228,11 @@ fn file() -> Option<PathBuf> {
 }
 
 impl Prefs {
+    /// Retenção do histórico (dias e tamanho máximo) a partir das preferências.
+    pub fn history_retention(&self) -> Retention {
+        Retention { days: self.history_days, max_bytes: u64::from(self.history_max_mib) * MIB }
+    }
+
     /// Lê do disco; arquivo ausente ou inválido → padrões.
     pub fn load() -> Self {
         file().and_then(|f| std::fs::read(f).ok()).and_then(|raw| Self::parse(&raw)).unwrap_or_default()

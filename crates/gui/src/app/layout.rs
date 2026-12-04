@@ -38,6 +38,7 @@ impl App {
         self.remember_geometry(&ctx);
         self.handle_keys(&ctx);
         self.handle_dropped(&ctx);
+        self.handle_dropped_file(&ctx);
         let p = theme::palette(&ctx);
         let dark = ctx.global_style().visuals.dark_mode;
         if self.chrome_dark != Some(dark) {

@@ -109,6 +109,7 @@ impl App {
         match tab {
             Tab::Desempenho => self.performance_view(ui),
             Tab::Processos => self.process_view(ui),
+            Tab::Historico => self.history_view(ui),
             Tab::Conexoes => self.connections_view(ui),
             Tab::Servicos => self.services_view(ui),
             Tab::Inicializacao => self.startup_view(ui),

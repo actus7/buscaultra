@@ -21,17 +21,20 @@ const DEVICE_ARG: &str = "--perf";
 
 impl App {
     /// Coleta só com a aba visível. Fora dela, a thread fica pausada, a não ser que haja regras de
-    /// processo: aí só o roster roda, devagar e sem avisar a interface.
+    /// processo (roster lento) ou bandeja/monitores ligados (CPU e hardware a cada segundo, sem avisar a interface).
     /// Chamada a cada quadro (o envio só acontece quando a cadência ou as regras mudam).
     pub(super) fn sync_sampler(&mut self, ctx: &egui::Context) {
         if let Some(rules) = self.processes.take_rules_update() {
             self.sampler.set_rules(rules);
         }
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let rules = self.processes.has_rules();
+        let monitors = crate::shell::needs_samples(&self.prefs);
         let cadence = match (self.visible && !minimized, self.prefs.tab) {
-            (true, Tab::Desempenho) => Cadence::Performance,
-            (true, Tab::Processos) => Cadence::Processes,
-            _ if self.processes.has_rules() => Cadence::Rules,
+            (true, Tab::Desempenho) => Cadence::Performance { roster: rules },
+            (true, Tab::Processos) => Cadence::Processes { hardware: monitors },
+            _ if monitors => Cadence::Monitors { roster: rules },
+            _ if rules => Cadence::Rules,
             _ => Cadence::Paused,
         };
         self.sampler.set_cadence(cadence);

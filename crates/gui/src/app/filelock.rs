@@ -331,7 +331,7 @@ impl FileLock {
             .selected
             .and_then(|i| self.report.as_ref()?.holders.get(i).cloned());
         ui.horizontal(|ui| {
-            let end = Button::new(RichText::new("Encerrar processo").color(p.on_accent))
+            let end = Button::new(RichText::new("Encerrar processo").color(p.on_danger))
                 .fill(p.danger)
                 .min_size(egui::vec2(150.0, BUTTON_H));
             if ui.add_enabled(holder.is_some(), end).clicked() {

@@ -74,6 +74,8 @@ pub struct Palette {
     pub accent_line: Color32,
     /// Texto sobre fundo `accent` (botão principal).
     pub on_accent: Color32,
+    /// Texto sobre fundo `danger` (botão perigo): tem contraste AA em qualquer tema.
+    pub on_danger: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -110,6 +112,7 @@ const DARK: Palette = Palette {
     accent_soft: DERIVED,
     accent_line: DERIVED,
     on_accent: DERIVED,
+    on_danger: rgb(0x111114),
 };
 
 const LIGHT: Palette = Palette {
@@ -128,13 +131,14 @@ const LIGHT: Palette = Palette {
     sel_line: DERIVED,
     mark_bg: rgba(255, 204, 0, 0.35),
     mark_fg: rgb(0x6b4f00),
-    danger: rgb(0xd70015),
+    danger: rgb(0xb00010),
     ok: rgb(0x248a3d),
     warn: rgb(0xb25000),
     accent: rgb(0x5b49f0),
     accent_soft: DERIVED,
     accent_line: DERIVED,
     on_accent: DERIVED,
+    on_danger: Color32::WHITE,
 };
 
 // ------------------------------------------------------------ destaque do Windows
@@ -329,6 +333,23 @@ mod tests {
         bytes[16..19].copy_from_slice(&[4, 5, 6]);
         assert_eq!(decode_accent(&bytes), Some([Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)]));
         assert_eq!(decode_accent(&bytes[..12]), None);
+    }
+
+    /// Razão de contraste WCAG entre duas cores.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        fn linear(v: u8) -> f32 {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        }
+        let lum = |c: Color32| 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn danger_button_text_meets_wcag_aa_in_both_themes() {
+        assert!(contrast(DARK.on_danger, DARK.danger) >= 4.5);
+        assert!(contrast(LIGHT.on_danger, LIGHT.danger) >= 4.5);
     }
 
     #[test]

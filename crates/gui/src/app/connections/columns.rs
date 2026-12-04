@@ -4,10 +4,11 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use buscaultra_sys::connections::{Connection, Protocol};
-use eframe::egui::FontId;
+use eframe::egui::{Color32, FontId, TextureId};
 
 use super::Owner;
-use crate::table::{Cell, Column, TableSource, simple_job};
+use crate::icons::Icons;
+use crate::table::{Cell, Column, Lead, TableSource, simple_job};
 use crate::theme::Palette;
 
 const TEXT_SIZE: f32 = 12.5;
@@ -128,12 +129,19 @@ pub struct ConnRows<'a> {
     pub conns: &'a [Connection],
     pub rows: &'a [usize],
     pub owners: &'a HashMap<u32, Owner>,
+    pub icons: &'a Icons,
     pub selected: Option<&'a Connection>,
 }
 
 impl ConnRows<'_> {
     fn row(&self, row: usize) -> Option<&Connection> {
         self.conns.get(*self.rows.get(row)?)
+    }
+
+    /// Ícone do executável do dono da conexão, se já carregado.
+    fn icon(&self, conn: &Connection) -> Option<TextureId> {
+        let image = self.owners.get(&conn.pid)?.image.as_deref()?;
+        self.icons.get_key(image)
     }
 }
 
@@ -161,10 +169,14 @@ impl TableSource for ConnRows<'_> {
         let conn = self.row(row)?;
         let right = COLS.iter().any(|col| col.0 == key && col.3);
         let text = text(conn, self.owners, key);
+        let lead = (key == "process")
+            .then(|| self.icon(conn))
+            .flatten()
+            .map(|id| Lead::Image(id, Color32::WHITE));
         Some(Cell {
             job: simple_job(&text, FontId::proportional(TEXT_SIZE), p.text),
             right,
-            lead: None,
+            lead,
         })
     }
 }
@@ -199,6 +211,7 @@ mod tests {
             Owner {
                 key: ProcessKey { pid: 10, birth: 1 },
                 name: Arc::from("navegador.exe"),
+                image: None,
             },
         )])
     }

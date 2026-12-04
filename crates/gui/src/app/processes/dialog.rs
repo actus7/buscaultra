@@ -25,7 +25,7 @@ pub(crate) fn confirm(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
         ui.add_space(18.0);
         ui.horizontal(|ui| {
             let cancel = ui.add(Button::new("Cancelar").min_size(BUTTON_SIZE)).clicked();
-            let go = ui.add(Button::new(RichText::new(ok).color(p.on_accent)).fill(p.danger).min_size(BUTTON_SIZE)).clicked();
+            let go = ui.add(Button::new(RichText::new(ok).color(p.on_danger)).fill(p.danger).min_size(BUTTON_SIZE)).clicked();
             answer = if go || enter {
                 Some(true)
             } else if cancel || esc {

@@ -6,6 +6,7 @@ pub mod elevation;
 pub mod error;
 pub mod filelock;
 pub mod hardware;
+pub mod history;
 pub mod process;
 pub mod rules;
 pub mod sampler;

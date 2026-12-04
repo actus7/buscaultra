@@ -444,6 +444,7 @@ impl App {
             changed |= switch(ui, &mut self.prefs.esc_hides);
         });
         });
+        changed |= self.monitors_group(ui);
         changed |= theme_changed;
         if theme_changed {
             theme::apply(ui.ctx(), self.prefs.theme);
@@ -451,6 +452,28 @@ impl App {
         if changed {
             self.save_prefs();
         }
+    }
+
+    fn monitors_group(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        group(ui, "Monitores", |ui| {
+            field(ui, "CPU no ícone da bandeja", "Atualiza a cada segundo, mesmo com a janela escondida", |ui| {
+                changed |= switch(ui, &mut self.prefs.tray_cpu);
+            });
+            field(ui, "Monitor de área de trabalho", "Janela pequena com CPU, memória, GPU e rede", |ui| {
+                changed |= switch(ui, &mut self.prefs.monitor_desktop);
+            });
+            field(ui, "Monitor sempre no topo", "Mantém o monitor de área de trabalho acima das outras janelas", |ui| {
+                changed |= switch(ui, &mut self.prefs.monitor_desktop_on_top);
+            });
+            field(ui, "Monitor com clique através", "Os cliques passam para a janela de baixo", |ui| {
+                changed |= switch(ui, &mut self.prefs.monitor_desktop_click_through);
+            });
+            field(ui, "Monitor na barra de tarefas", "Texto compacto à esquerda da bandeja", |ui| {
+                changed |= switch(ui, &mut self.prefs.monitor_taskbar);
+            });
+        });
+        changed
     }
 
     fn toasts_error_later(&mut self, e: String) {

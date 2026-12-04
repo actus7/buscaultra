@@ -4,13 +4,14 @@
 mod actions;
 mod columns;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use buscaultra_sys::connections::{Connection, ConnectionsCollector};
 use buscaultra_sys::process::collect::ProcessCollector;
+use buscaultra_sys::process::facts::facts;
 use buscaultra_sys::process::{Process, ProcessKey};
 use buscaultra_view::action_text::action_error;
 use buscaultra_view::format;
@@ -31,14 +32,17 @@ const SAMPLE_EVERY: Duration = Duration::from_millis(1000);
 /// Sem a aba desenhada por este tempo, a thread de amostragem encerra.
 const IDLE_AFTER: Duration = Duration::from_secs(2);
 
-/// Dono de uma conexão: chave do processo (para encerrar) e nome (para mostrar).
+/// Dono de uma conexão: chave do processo (para encerrar), nome e executável (para o ícone).
 #[derive(Debug, Clone)]
 pub(super) struct Owner {
     pub key: ProcessKey,
     pub name: Arc<str>,
+    pub image: Option<String>,
 }
 
 type Owners = Arc<HashMap<u32, Owner>>;
+/// Caminho do executável por processo, consultado uma vez por processo dono de conexão.
+type Images = HashMap<ProcessKey, Option<String>>;
 
 /// Última amostra e o que a thread precisa saber para continuar.
 #[derive(Default)]
@@ -110,6 +114,7 @@ impl App {
             return;
         };
         let owners = Arc::clone(&guard.feed.owners);
+        self.icons.request_keys(owners.values().filter_map(|o| o.image.clone()));
         if let Some(error) = &guard.feed.error {
             ui.label(RichText::new(format!("Amostra atual falhou, mostrando a anterior: {error}")).color(theme::palette(&ctx).danger));
         }
@@ -129,6 +134,7 @@ impl App {
             conns: &conns,
             rows: &rows,
             owners: &owners,
+            icons: &self.icons,
             selected: state.selected.as_ref(),
         };
         let mut pick: Option<Pick> = None;
@@ -207,9 +213,14 @@ fn ensure_sampling(ctx: &egui::Context, shared: &Shared, st: &mut State) {
 fn sample_loop(ctx: &egui::Context, shared: &Shared) {
     let mut conns = ConnectionsCollector;
     let mut procs = ProcessCollector::default();
+    let mut images = Images::new();
     loop {
         let sample = conns.sample();
-        let owners = procs.sample().ok().map(|list| owners_of(&list));
+        let busy: HashSet<u32> = sample.iter().flatten().map(|c| c.pid).collect();
+        let owners = procs
+            .sample()
+            .ok()
+            .map(|list| owners_of(&list, &busy, &mut images));
         {
             let mut st = lock(shared);
             if st.feed.seen.is_none_or(|seen| seen.elapsed() > IDLE_AFTER) {
@@ -232,14 +243,28 @@ fn sample_loop(ctx: &egui::Context, shared: &Shared) {
     }
 }
 
-fn owners_of(list: &[Process]) -> HashMap<u32, Owner> {
+/// Dono de cada PID. O executável só é consultado para processos com conexão (`busy`); os
+/// caminhos já vistos ficam em `images` enquanto o processo estiver vivo.
+fn owners_of(list: &[Process], busy: &HashSet<u32>, images: &mut Images) -> HashMap<u32, Owner> {
+    let alive: HashSet<ProcessKey> = list.iter().map(|p| p.key).collect();
+    images.retain(|key, _| alive.contains(key));
     list.iter()
         .map(|p| {
+            let image = busy
+                .contains(&p.key.pid)
+                .then(|| {
+                    images
+                        .entry(p.key)
+                        .or_insert_with(|| facts(p.key).ok().and_then(|f| f.image_path))
+                        .clone()
+                })
+                .flatten();
             (
                 p.key.pid,
                 Owner {
                     key: p.key,
                     name: Arc::clone(&p.name),
+                    image,
                 },
             )
         })
