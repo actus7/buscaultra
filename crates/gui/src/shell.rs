@@ -86,10 +86,20 @@ pub fn run_elevated(file: &str, params: &str) -> Result<(), String> {
     shell_execute(Some("runas"), file, Some(params), None)
 }
 
-/// Reabre este próprio executável como administrador com `args` (o UAC é confirmado pelo usuário).
+/// Reabre este próprio executável como administrador com `args` (o UAC é
+/// confirmado pelo usuário). Sempre com `--takeover`: sem ele a instância nova
+/// só repassaria o pedido para esta (que segue sem privilégio) e sairia.
 pub fn relaunch_elevated(args: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    run_elevated(&exe.to_string_lossy(), args)
+    run_elevated(&exe.to_string_lossy(), &elevated_args(args))
+}
+
+fn elevated_args(args: &str) -> String {
+    if args.split_whitespace().any(|a| a == "--takeover") {
+        args.to_owned()
+    } else {
+        format!("--takeover {args}").trim_end().to_owned()
+    }
 }
 
 /// Abre `file` sem privilégio de administrador, com o token do Explorador
@@ -458,6 +468,13 @@ pub(crate) fn is_foreground(hwnd: isize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn elevated_relaunch_always_takes_over_the_running_instance() {
+        assert_eq!(super::elevated_args(""), "--takeover");
+        assert_eq!(super::elevated_args("--tab servicos"), "--takeover --tab servicos");
+        assert_eq!(super::elevated_args("--takeover --tab conexoes"), "--takeover --tab conexoes");
+    }
+
     #[test]
     fn rename_does_not_replace_an_existing_file() {
         let folder = tempfile::tempdir().unwrap();

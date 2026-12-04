@@ -92,7 +92,7 @@ impl App {
 
     /// Reabre o BuscaUltra como administrador (HKLM e pasta de todos os usuários exigem).
     fn reopen_startup_elevated(&mut self) {
-        if crate::shell::relaunch_elevated("").is_err() {
+        if crate::shell::relaunch_elevated("--tab inicializacao").is_err() {
             self.toast_error("Permissão de administrador não concedida");
         }
     }

@@ -81,7 +81,7 @@ impl App {
     fn service_action(&mut self, ctx: &egui::Context, name: String, display: String, action: ServiceAction) {
         let elevated = worker::with(|link| link.elevated);
         if !elevated {
-            self.dialog = Some(Dialog::Admin { text: NEEDS_ADMIN.to_owned(), args: "" });
+            self.dialog = Some(Dialog::Admin { text: NEEDS_ADMIN.to_owned(), args: "--tab servicos" });
             return;
         }
         let done = format!("{display}: {}", done_verb(action));
@@ -97,7 +97,7 @@ impl App {
     }
 
     fn reopen_services_elevated(&mut self) {
-        if shell::relaunch_elevated("").is_err() {
+        if shell::relaunch_elevated("--tab servicos").is_err() {
             self.toast_error("Permissão de administrador não concedida");
         }
     }
