@@ -23,7 +23,7 @@ use crate::prefs::Tab;
 use crate::table::{self, csv, TableConfig, TableEvent, TableState};
 use crate::theme;
 use actions::{Dialog, MenuCtx, Pick};
-use columns::ConnRows;
+use columns::{ConnRows, Entry};
 
 const TABLE_ID: &str = "conexoes";
 const GLYPH: &str = "\u{E774}";
@@ -62,7 +62,8 @@ struct View {
     owners: Owners,
     filter: String,
     sort: Option<(&'static str, bool)>,
-    rows: Arc<[usize]>,
+    grouped: bool,
+    entries: Arc<[Entry]>,
 }
 
 /// Estado da aba: amostra, tabela, seleção e diálogo aberto. Compartilhado com a thread.
@@ -72,27 +73,35 @@ struct State {
     view: Option<View>,
     table: TableState,
     sort: Option<(&'static str, bool)>,
+    /// Cabeçalhos por app (botão "Agrupar por app").
+    grouped: bool,
     selected: Option<Connection>,
     dialog: Option<Dialog>,
 }
 
 /// Linhas visíveis, reaproveitadas enquanto amostra, dono, filtro e ordem não mudam.
-fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, filter: &str) -> Arc<[usize]> {
-    let sort = state.sort;
+fn visible_rows(state: &mut State, conns: &Arc<[Connection]>, owners: &Owners, filter: &str) -> Arc<[Entry]> {
+    let (sort, grouped) = (state.sort, state.grouped);
     if let Some(v) = &state.view {
-        if Arc::ptr_eq(&v.conns, conns) && Arc::ptr_eq(&v.owners, owners) && v.filter == filter && v.sort == sort {
-            return Arc::clone(&v.rows);
+        if Arc::ptr_eq(&v.conns, conns) && Arc::ptr_eq(&v.owners, owners) && v.filter == filter && v.sort == sort && v.grouped == grouped {
+            return Arc::clone(&v.entries);
         }
     }
-    let rows: Arc<[usize]> = columns::visible(conns, owners, filter, sort).into();
+    let rows = columns::visible(conns, owners, filter, sort);
+    let entries: Arc<[Entry]> = if grouped {
+        columns::grouped(conns, owners, &rows).into()
+    } else {
+        rows.into_iter().map(Entry::Conn).collect()
+    };
     state.view = Some(View {
         conns: Arc::clone(conns),
         owners: Arc::clone(owners),
         filter: filter.to_owned(),
         sort,
-        rows: Arc::clone(&rows),
+        grouped,
+        entries: Arc::clone(&entries),
     });
-    rows
+    entries
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -118,10 +127,11 @@ impl App {
         if let Some(error) = &guard.feed.error {
             ui.label(RichText::new(format!("Amostra atual falhou, mostrando a anterior: {error}")).color(theme::palette(&ctx).danger));
         }
-        let rows = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes));
+        let entries = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes));
         let state = &mut *guard;
         let menu = MenuCtx::new(state.selected.clone(), &owners);
-        let export = toolbar(ui, rows.len());
+        let shown = entries.iter().filter(|e| matches!(e, Entry::Conn(_))).count();
+        let export = toolbar(ui, shown, &mut state.grouped);
         ui.add_space(6.0);
         let cols = columns::columns();
         let cfg = TableConfig {
@@ -132,7 +142,7 @@ impl App {
         };
         let src = ConnRows {
             conns: &conns,
-            rows: &rows,
+            entries: &entries,
             owners: &owners,
             icons: &self.icons,
             selected: state.selected.as_ref(),
@@ -147,11 +157,13 @@ impl App {
             |ui| pick = actions::menu(ui, &menu),
         );
         if export {
-            let result = csv::save_dialog("conexoes.csv", &cols, &src, &theme::palette(&ctx));
+            let flat: Vec<Entry> = entries.iter().filter(|e| matches!(e, Entry::Conn(_))).cloned().collect();
+            let flat_src = ConnRows { entries: &flat, ..src };
+            let result = csv::save_dialog("conexoes.csv", &cols, &flat_src, &theme::palette(&ctx));
             self.after_export(result);
         }
         drop(guard);
-        apply_events(&shared, &conns, &rows, events);
+        apply_events(&shared, &conns, &entries, events);
         if let Some(pick) = pick {
             self.connection_pick(&ctx, &shared, pick);
         }
@@ -160,24 +172,32 @@ impl App {
 }
 
 /// Contagem de conexões na linha de cima da aba.
-fn toolbar(ui: &mut egui::Ui, shown: usize) -> bool {
+fn toolbar(ui: &mut egui::Ui, shown: usize, grouped: &mut bool) -> bool {
     let p = theme::palette(ui.ctx());
     let text = format!("{} conexões", format::count(shown));
     ui.horizontal(|ui| {
         ui.label(RichText::new(text).color(p.text2).font(theme::data_font(11.5)));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Exportar lista…").clicked()).inner
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let export = ui.button("Exportar lista…").clicked();
+            ui.checkbox(grouped, "Agrupar por app");
+            export
+        })
+        .inner
     })
     .inner
 }
 
 /// Traduz eventos da tabela em ordenação e seleção.
-fn apply_events(shared: &Shared, conns: &[Connection], rows: &[usize], events: Vec<TableEvent>) {
+fn apply_events(shared: &Shared, conns: &[Connection], entries: &[Entry], events: Vec<TableEvent>) {
     let mut st = lock(shared);
     for event in events {
         match event {
             TableEvent::Sort(key) => st.sort = columns::next_sort(st.sort, key),
             TableEvent::Pressed { row, .. } | TableEvent::SecondaryClicked(row) => {
-                st.selected = rows.get(row).and_then(|&i| conns.get(i)).cloned();
+                st.selected = match entries.get(row) {
+                    Some(Entry::Conn(i)) => conns.get(*i).cloned(),
+                    _ => None,
+                };
             }
             TableEvent::Released { .. }
             | TableEvent::Visible(_)

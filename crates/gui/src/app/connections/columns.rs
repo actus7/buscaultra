@@ -66,6 +66,35 @@ pub fn visible(
     rows
 }
 
+/// Linha da tabela: cabeçalho de um app (agrupamento) ou uma conexão (índice em `conns`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    Group { name: String, count: usize },
+    Conn(usize),
+}
+
+/// Intercala um cabeçalho antes das conexões de cada app. Os apps seguem a ordem em que
+/// aparecem em `rows`, então a ordenação escolhida vale também para os grupos.
+pub fn grouped(conns: &[Connection], owners: &HashMap<u32, Owner>, rows: &[usize]) -> Vec<Entry> {
+    let mut order: Vec<String> = Vec::new();
+    let mut members: HashMap<String, Vec<usize>> = HashMap::new();
+    for &i in rows {
+        let name = text(&conns[i], owners, "process");
+        let list = members.entry(name.clone()).or_insert_with(|| {
+            order.push(name);
+            Vec::new()
+        });
+        list.push(i);
+    }
+    let mut out = Vec::with_capacity(rows.len() + order.len());
+    for name in order {
+        let items = members.remove(&name).unwrap_or_default();
+        out.push(Entry::Group { name, count: items.len() });
+        out.extend(items.into_iter().map(Entry::Conn));
+    }
+    out
+}
+
 /// Filtro por qualquer texto visível: processo, porta, endereço, estado ou PID.
 fn matches(conn: &Connection, owners: &HashMap<u32, Owner>, needle: &str) -> bool {
     COLS.iter()
@@ -127,7 +156,7 @@ fn state_text(state: &str) -> &str {
 /// Adaptador: as linhas visíveis (índices em `conns`) para o `TableSource` genérico.
 pub struct ConnRows<'a> {
     pub conns: &'a [Connection],
-    pub rows: &'a [usize],
+    pub entries: &'a [Entry],
     pub owners: &'a HashMap<u32, Owner>,
     pub icons: &'a Icons,
     pub selected: Option<&'a Connection>,
@@ -135,7 +164,10 @@ pub struct ConnRows<'a> {
 
 impl ConnRows<'_> {
     fn row(&self, row: usize) -> Option<&Connection> {
-        self.conns.get(*self.rows.get(row)?)
+        match self.entries.get(row)? {
+            Entry::Conn(i) => self.conns.get(*i),
+            Entry::Group { .. } => None,
+        }
     }
 
     /// Ícone do executável do dono da conexão, se já carregado.
@@ -147,7 +179,7 @@ impl ConnRows<'_> {
 
 impl TableSource for ConnRows<'_> {
     fn total(&self) -> usize {
-        self.rows.len()
+        self.entries.len()
     }
 
     fn loaded(&self, _row: usize) -> bool {
@@ -160,12 +192,15 @@ impl TableSource for ConnRows<'_> {
 
     fn cursor(&self) -> Option<usize> {
         let selected = self.selected?;
-        self.rows
+        self.entries
             .iter()
-            .position(|&i| self.conns.get(i) == Some(selected))
+            .position(|e| matches!(e, Entry::Conn(i) if self.conns.get(*i) == Some(selected)))
     }
 
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {
+        if let Some(Entry::Group { name, count }) = self.entries.get(row) {
+            return group_cell(name, *count, key, p);
+        }
         let conn = self.row(row)?;
         let right = COLS.iter().any(|col| col.0 == key && col.3);
         let text = text(conn, self.owners, key);
@@ -179,6 +214,16 @@ impl TableSource for ConnRows<'_> {
             lead,
         })
     }
+}
+
+/// Cabeçalho de grupo: nome do app e contagem na primeira coluna; as outras ficam vazias.
+fn group_cell(name: &str, count: usize, key: &str, p: &Palette) -> Option<Cell> {
+    if key != "process" {
+        return Some(Cell { job: simple_job("", FontId::proportional(TEXT_SIZE), p.text2), right: false, lead: None });
+    }
+    let noun = if count == 1 { "conexão" } else { "conexões" };
+    let text = format!("{name} · {count} {noun}");
+    Some(Cell { job: simple_job(&text, FontId::proportional(TEXT_SIZE), p.text), right: false, lead: None })
 }
 
 #[cfg(test)]
@@ -240,6 +285,26 @@ mod tests {
         assert_eq!(text(&listener, &owners(), "process"), DASH);
         assert_eq!(text(&listener, &owners(), "remote"), DASH);
         assert_eq!(text(&listener, &owners(), "state"), "Escutando");
+    }
+
+    #[test]
+    fn group_header_comes_before_its_connections() {
+        let conns = [
+            conn(Protocol::Udp4, 99, "0.0.0.0:5353", None, ""),
+            conn(Protocol::Tcp4, 10, "127.0.0.1:1", None, "LISTEN"),
+            conn(Protocol::Tcp4, 10, "127.0.0.1:2", None, "LISTEN"),
+        ];
+        let rows = visible(&conns, &owners(), "", None);
+        assert_eq!(
+            grouped(&conns, &owners(), &rows),
+            vec![
+                Entry::Group { name: "—".into(), count: 1 },
+                Entry::Conn(0),
+                Entry::Group { name: "navegador.exe".into(), count: 2 },
+                Entry::Conn(1),
+                Entry::Conn(2),
+            ]
+        );
     }
 
     #[test]

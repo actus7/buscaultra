@@ -23,7 +23,6 @@ mod manager;
 mod network;
 mod ops;
 mod owner;
-mod pipe;
 mod poller;
 mod security;
 mod sensors;

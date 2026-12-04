@@ -6,23 +6,24 @@ use std::path::Path;
 use super::{Column, TableSource};
 use crate::theme::Palette;
 
-const SEPARATOR: char = ';';
-const BOM: char = '\u{FEFF}';
+/// Separador de campos (o Excel em português espera `;`).
+pub const SEPARATOR: char = ';';
+/// Marca UTF-8 no início do arquivo, para Excel e Bloco de Notas.
+pub const BOM: char = '\u{FEFF}';
 
-/// Início que o Excel leria como fórmula (ou DDE): recebe um `'` na frente.
-const FORMULA_STARTS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+/// Início que o Excel leria como fórmula (ou DDE). Espaços antes do sinal também contam.
+fn is_formula(text: &str) -> bool {
+    text.trim_start().starts_with(['=', '+', '-', '@']) || text.starts_with(['\t', '\r', '\n'])
+}
 
-/// Campo com aspas quando tem separador, aspas ou quebra de linha (aspas dobradas dentro).
-/// Campo que começa com fórmula ganha `'` antes, para não ser executado.
-fn push_field(out: &mut String, text: &str) {
-    let guarded = text.starts_with(FORMULA_STARTS).then(|| format!("'{text}"));
-    let text = guarded.as_deref().unwrap_or(text);
-    if text.contains([SEPARATOR, '"', '\n', '\r']) {
-        out.push('"');
-        out.push_str(&text.replace('"', "\"\""));
-        out.push('"');
+/// Campo pronto para o CSV: `'` na frente de fórmula e aspas (dobradas por dentro)
+/// quando há separador, aspas ou quebra de linha.
+pub fn escape(text: &str) -> String {
+    let guarded = if is_formula(text) { format!("'{text}") } else { text.to_string() };
+    if guarded.contains([SEPARATOR, '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
-        out.push_str(text);
+        guarded
     }
 }
 
@@ -34,7 +35,7 @@ pub fn to_csv(cols: &[Column], total: usize, row_text: impl Fn(usize, &str) -> S
         if k > 0 {
             out.push(SEPARATOR);
         }
-        push_field(&mut out, col.title);
+        out.push_str(&escape(col.title));
     }
     out.push_str("\r\n");
     for i in 0..total {
@@ -42,7 +43,7 @@ pub fn to_csv(cols: &[Column], total: usize, row_text: impl Fn(usize, &str) -> S
             if k > 0 {
                 out.push(SEPARATOR);
             }
-            push_field(&mut out, &row_text(i, col.key));
+            out.push_str(&escape(&row_text(i, col.key)));
         }
         out.push_str("\r\n");
     }
@@ -93,6 +94,13 @@ mod tests {
     fn formula_like_fields_get_a_leading_apostrophe() {
         let csv = to_csv(&cols(), 1, |_, key| if key == "name" { "=HYPERLINK(\"x\")".into() } else { "-5".into() });
         assert_eq!(csv, "\u{FEFF}Nome;PID\r\n\"'=HYPERLINK(\"\"x\"\")\";'-5\r\n");
+    }
+
+    #[test]
+    fn escape_guards_formulas_after_leading_spaces_and_tabs() {
+        assert_eq!(escape(" @arquivo"), "' @arquivo");
+        assert_eq!(escape("\t=x"), "'\t=x");
+        assert_eq!(escape("a;b"), "\"a;b\"");
     }
 
     #[test]

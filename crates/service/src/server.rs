@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Pipes::{
 
 use crate::log;
 use crate::manager::Manager;
-use crate::pipe::Pipe;
+use buscaultra_core::pipe::Pipe;
 use crate::security::{Caller, ClientIdentity};
 
 #[cfg(all(feature = "test-pipe", not(debug_assertions)))]

@@ -76,6 +76,12 @@ pub struct Palette {
     pub on_accent: Color32,
     /// Texto sobre fundo `danger` (botão perigo): tem contraste AA em qualquer tema.
     pub on_danger: Color32,
+    /// Trilho do interruptor desligado.
+    pub switch_off: Color32,
+    /// Bolinha do interruptor.
+    pub knob: Color32,
+    /// Opção escolhida do controle segmentado.
+    pub segment_knob: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -113,6 +119,9 @@ const DARK: Palette = Palette {
     accent_line: DERIVED,
     on_accent: DERIVED,
     on_danger: rgb(0x111114),
+    switch_off: rgb(0x313136),
+    knob: Color32::WHITE,
+    segment_knob: rgb(0x48484f),
 };
 
 const LIGHT: Palette = Palette {
@@ -139,6 +148,9 @@ const LIGHT: Palette = Palette {
     accent_line: DERIVED,
     on_accent: DERIVED,
     on_danger: Color32::WHITE,
+    switch_off: rgb(0xe3e3e8),
+    knob: Color32::WHITE,
+    segment_knob: Color32::WHITE,
 };
 
 // ------------------------------------------------------------ destaque do Windows

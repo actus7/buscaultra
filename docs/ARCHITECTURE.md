@@ -4,9 +4,9 @@
 
 ## Overview
 
-Three executables:
+Main executables:
 
-1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory and answers searches.
+1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory, answers searches and runs the privileged task manager operations.
 2. **`BuscaUltra.exe`**: unprivileged egui/eframe app, 100% Rust (no WebView). Interface, tray icon, global hotkey and file actions.
 3. **`bu.exe`**: command-line client. `bu mcp` runs an MCP server for AI agents, with file search and code navigation.
 
@@ -72,9 +72,31 @@ Languages: Rust, TypeScript, TSX, JavaScript, Python, C#, Go and Java. Other tex
 3. **Treemap.** The GUI lays the tree out with the *squarified* algorithm (Bruls, Huizing and van Wijk) and shades it as a *cushion treemap* (van Wijk and van de Wetering): each level adds a parabola in x and y, and each pixel is lit by an oblique light. The image is computed on the CPU only when the data or the size changes and shown as a texture; labels, hover and selection are drawn on top.
 4. **Live.** In Space mode, when the status poll brings a new `generation`, the GUI asks again (at most every 2 s), keeping the folder, the selection and the expanded tree.
 
+## Task manager (`crates/sys`, `crates/view`)
+
+- **`sys`** reads the system and runs the actions, with no UI. A sampler thread takes snapshots of CPU, memory, disks, network, GPUs, NPU, battery and processes. Its cadence follows the visible tab; rules keep running while the tab is hidden. Modules: `process` (model, identity, collection, I/O rates, network per process), `hardware` (CPU topology, memory, disk, GPU, NVML loaded at runtime from `System32`, battery), `connections`, `services`, `startup`, `filelock`, `history` and `actions`.
+- **`view`** has pure logic with no Windows calls: formatting, the process model (groups by apps, background and Windows; tree by PPID with cycle protection; per-user views; natural-order sort; selection by `ProcessKey`, not by row index) and the connection grouping. It is tested without a real system.
+- **Process identity.** Every action carries `ProcessRef { pid, birth }`. The action opens the process and checks the start time; a reused PID returns `Changed` instead of acting on the wrong process. Critical processes, the PID 0 and 4 and the app itself are refused (`Refused`).
+- **Rules** (`rules.json`) apply priority and efficiency mode to processes by name. The sampler applies them on each cycle.
+- **History.** One file per day under the data folder, with corrupt-tail recovery. Every 5 s the record holds the CPU, memory, disk, network, GPU and the heaviest processes. Minute summaries replace the detailed samples after 7 days; the 30-day and 2 GiB limits are enforced.
+
+## Privileged service (`crates/service`, `crates/core/src/privileged.rs`)
+
+The same service now also runs the task manager operations (protocol version 2).
+
+- **Authorization.** The pipe checks the caller by impersonation: an elevated administrator or the account that installed the service. The client verifies the server PID before it sends requests.
+- **Calls.** Task manager switches are sent to the service through `call_action` (`gui/src/service/action.rs`), only over a connection whose server PID the SCM confirmed. Calls run off the UI thread.
+- **Operations** (`service/src/ops.rs`): end process or tree, priority, efficiency mode, suspend, rules, service control and start type, close TCP connection, SMART details, handle search for "who is using" and sensor status. Per-process network (ETW, with leases) is still pending.
+- **Hardware drivers.** PawnIO modules are vendored under `crates/service/vendor/pawnio/` with SHA-256 hashes in `manifest.json`. The installer copies them, but the driver itself is only installed after explicit approval. Sensor readings depend on that driver and are not shown until it is loaded.
+- **Task manager replacement.** Optional replacement of `taskmgr.exe` through IFEO, with a journaled restore (`buscaultra-taskmgr-recover.exe`). Administrator start uses a per-account scheduled task. Both are opt-in in the settings.
+
 ## Interface (`crates/gui`)
 
 egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly, with no IPC bridge.
+
+Tabs: Search, Space, Processes, Performance, History, Connections, Services and Startup. Each tab is a module under `crates/gui/src/app/` (for example `processes`, `performance`, `history`, `connections`, `services`, `startup`). `--tab <nome>` opens a tab directly. Ctrl+1..8 switch tabs. The top search box filters every tab. Search, Processes, Connections, Services and Startup export to CSV.
+
+- **Shell.** `shell/` holds the tray icon (live CPU), the desktop and taskbar monitors (never take focus) and the Ctrl+Alt+Esc hotkey, which shows or hides the window.
 
 - **List:** custom and virtualized. The scroll position is kept in `f64` rows, because `f32` loses precision with millions of rows. Pages of 200 rows are requested on demand from a worker thread, which discards stale responses and coalesces searches (`service.rs`, `results.rs`, `list.rs`).
 - **Icons and thumbnails:** shell icons in batches (`SHGetFileInfo`); thumbnails through `IShellItemImageFactory`, the same ones Explorer uses. Both load on threads and arrive as RGBA textures.
@@ -96,3 +118,5 @@ egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly
 - Queries that return the whole index sort millions of items. Searches reuse the name order while it matches the index generation.
 - Folder sizes are not computed.
 - The name index is rebuilt when the service starts (reading the MFT takes a few seconds). It is not stored on disk. Only the content index is persisted.
+- Hardware sensors (CPU temperature, power, clock, fan speed) wait for the PawnIO driver. The System tab does not show sensor readings yet.
+- CPU P/E classification depends on topology data that not every machine provides; without it, all cores are one type.

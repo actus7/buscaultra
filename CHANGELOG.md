@@ -5,6 +5,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-04
+
+BuscaUltra becomes a task manager as well as a search tool. The Argus task manager (AGPL-3.0) was used as a reference for the process, performance, history and service features; see `NOTICE`.
+
+### Added
+- **Tabs**: Search, Space, Processes, Performance, History, Connections, Services and Startup replace the old Name/Content/Space switch. `--tab <nome>` opens a tab directly; Ctrl+1..8 switch between them. Old preferences migrate automatically.
+- **Processes**: live list grouped by apps, background and Windows processes, with tree, flat and per-user views, filter, sort, details panel and process icons with friendly names. Actions: end process or tree, priority, efficiency mode, suspend and resume, dump, and persistent rules. Each action checks PID and start time and refuses critical processes. Search results can jump to the running process.
+- **Performance**: CPU (per-core grid with P and E cores, speeds), memory, disks, network adapters, GPUs, NPU and battery, with live charts and a device sidebar. Spun-down disks and sleeping GPUs are not queried.
+- **History**: CPU, memory, disk, network, GPU and the heaviest processes are recorded every 5 seconds, one file per day. The tab charts any range. Retention is 30 days and 2 GiB, with minute summaries after 7 days.
+- **Connections**: TCP and UDP endpoints per process, with the ability to close a TCP connection.
+- **Services**: start, stop, restart and change the start type. Without administrator rights, the tab asks to reopen as administrator.
+- **Startup**: Run keys, Startup folders and scheduled logon tasks, toggled the way Windows does.
+- **Who is using**: finds the processes that hold a file or folder, from Search and Space.
+- **Tray and monitors**: the tray icon shows live CPU. Ctrl+Alt+Esc shows or hides the window. Optional desktop and taskbar monitors never take focus.
+- **Export**: CSV export in Search, Processes, Connections, Services and Startup.
+- **Privileged service**: one service runs the search index and the task manager operations. Administrators and the account that installed the service are authorized by impersonation; the client verifies the server PID.
+- **CLI**: `bu ps [filtro]`, `bu kill <pid|nome> [--tree]` and `bu who`.
+- Drag a file onto the window to search for it.
+
+### Changed
+- The pipe protocol has a `Hello` handshake and is now at version 2. Older clients and services still work; the GUI falls back to local operations when the service is unavailable or too old.
+- Danger buttons are more readable.
+- Preferences are saved with a BOM.
+
+### Fixed
+- The desktop monitor no longer freezes.
+- History reads for 7 and 30 days use the per-minute summaries.
+
+### Known limits
+- Hardware sensors (CPU temperature, power, clock and fan speed) depend on the PawnIO driver, which is installed only after explicit approval. The System tab does not show sensor readings yet.
+- Per-process network (ETW) is not connected to the service yet, so the column shows a dash.
+- CPU P/E core classification depends on topology data that is not available on every machine; in that case all cores are shown as one type.
+
 ## [1.3.1] - 2026-12-03
 
 ### Fixed
@@ -76,7 +109,8 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.0.0
 [1.3.1]: https://github.com/actus7/buscaultra/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/actus7/buscaultra/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/actus7/buscaultra/compare/v1.1.0...v1.2.0

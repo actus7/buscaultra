@@ -92,6 +92,12 @@ O modo **Espaço** mostra qualquer unidade como um treemap: cada arquivo é um b
 
 Segue o tema e a cor de destaque do sistema. O painel de detalhes mostra a miniatura do Windows, a prévia de texto e as informações do arquivo.
 
+### Gerenciador de tarefas
+
+Oito abas na barra superior: Busca, Espaço, Processos, Desempenho, Histórico, Conexões, Serviços e Inicialização. Os processos são agrupados em aplicativos, segundo plano e Windows, com visão em árvore e por usuário. Cada ação (encerrar, prioridade, modo de eficiência, suspender, regras) confere se é o mesmo processo que você viu e recusa processos críticos. O Desempenho mostra CPU (núcleos P e E), memória, discos, rede, GPUs, NPU e bateria, com gráficos ao vivo. O Histórico guarda 30 dias de uso. Serviços e inicialização podem ser alterados como o Windows faz, e todas as listas exportam para CSV.
+
+Ações que exigem administrador passam pelo serviço do BuscaUltra, que confere quem o chama. Os sensores de hardware (temperatura, potência, rotação das ventoinhas) dependem do driver PawnIO, que só é instalado depois da sua aprovação.
+
 ### Integrado ao Windows
 
 Arrastar para outros apps, copiar e recortar arquivos, lixeira, renomear, propriedades, "Abrir com", terminal na pasta, executar como administrador, atalho global, bandeja e início com o Windows.

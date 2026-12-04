@@ -18,7 +18,6 @@ const DEVICE_PATH: &str = r"\\.\PawnIO";
 
 /// Estado atual do driver. Não instala nem altera nada.
 // ponytail: a versão só sai do registro/arquivo do driver; add quando a tela mostrar versão.
-#[allow(dead_code)] // ponytail: ligado quando ops.rs despachar DriverStatus
 pub fn status() -> DriverStatus {
     DriverStatus {
         state: probe(),
@@ -27,7 +26,6 @@ pub fn status() -> DriverStatus {
 }
 
 /// Instalação do PawnIO. Ainda não liberada: exige aprovação do dono antes de ligar.
-#[allow(dead_code)] // ponytail: ligado quando ops.rs despachar DriverInstall
 pub fn install() -> Result<(), buscaultra_core::privileged::ActionError> {
     Err(buscaultra_core::privileged::ActionError::new(
         buscaultra_core::privileged::ActionErrorKind::Unsupported,

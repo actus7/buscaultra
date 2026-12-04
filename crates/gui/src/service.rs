@@ -20,12 +20,10 @@ use eframe::egui;
 
 use buscaultra_view::format;
 
+use crate::table::csv;
+
 mod action;
 mod verify;
-
-// ponytail: reexporta para os botões (ainda sem uso) chamarem `service::run_action`.
-#[allow(unused_imports)]
-pub use action::run_action;
 
 /// Intervalo de consulta do status com a janela visível.
 const STATUS_EVERY: Duration = Duration::from_millis(1500);
@@ -47,18 +45,12 @@ struct Link {
     verified: bool,
 }
 
-/// Repetir após falha de comunicação só quando não duplica efeito: ações que mudam
-/// algo (matar, instalar, ligar tarefa/cópia) não são reenviadas.
+/// Repetir após falha de comunicação só em leituras: qualquer pedido que mude algo
+/// (matar, instalar, fechar conexão, aplicar regra…) pode já ter surtido efeito.
 fn can_retry(req: &Request) -> bool {
-    !matches!(
+    matches!(
         req,
-        Request::SetConfig { .. }
-            | Request::Rescan
-            | Request::Terminate { .. }
-            | Request::ControlService { .. }
-            | Request::DriverInstall
-            | Request::TaskManagerEnable
-            | Request::AdminStartupEnable
+        Request::Search(_) | Request::Status | Request::Space { .. } | Request::GetConfig | Request::FindHandles { .. } | Request::Cancel { .. }
     )
 }
 
@@ -93,7 +85,8 @@ impl Service {
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     self.0 = None;
-                    if attempt != 0 || !can_retry(&req) {
+                    // Prazo estourado: o serviço pode ainda estar trabalhando; repetir dobraria a espera.
+                    if attempt != 0 || e.kind() == std::io::ErrorKind::TimedOut || !can_retry(&req) {
                         return Err(format!("Falha de comunicação com o serviço: {e}"));
                     }
                 }
@@ -315,11 +308,6 @@ fn run_batch(svc: &mut Service, batch: Vec<Job>, cancel_key: u64, busy: &AtomicB
 
 // ------------------------------------------------------------ exportação
 
-fn csv_text(value: &str) -> String {
-    let formula = value.trim_start().starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r', '\n']);
-    format!("\"{}{}\"", if formula { "'" } else { "" }, value.replace('"', "\"\""))
-}
-
 /// ms Unix → FILETIME (formato do EFU).
 fn filetime(ms: i64) -> u64 {
     if ms == 0 {
@@ -338,14 +326,13 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
     let parent = path.parent().ok_or("Destino da exportação inválido")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut writer = BufWriter::new(file.as_file_mut());
-    // BOM para Excel e Bloco de Notas reconhecerem UTF-8.
-    writer.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+    writer.write_all(csv::BOM.encode_utf8(&mut [0; 4]).as_bytes()).map_err(|e| e.to_string())?;
     let mut out = String::from(if txt {
         ""
     } else if efu {
         "Filename,Size,Date Modified,Date Created,Attributes\r\n"
     } else {
-        "Nome,Pasta,Tamanho,Modificado,Criado\r\n"
+        "Nome;Pasta;Tamanho;Modificado;Criado\r\n"
     });
     let mut offset = 0;
     let mut snapshot = None;
@@ -369,10 +356,11 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
                 let line = format!("{q},{size},{},{},{}\r\n", filetime(row.modified), filetime(row.created), row.attrs);
                 out.push_str(&line);
             } else {
+                let sep = csv::SEPARATOR;
                 let line = format!(
-                    "{},{},{size},{},{}\r\n",
-                    csv_text(&row.name),
-                    csv_text(&row.path),
+                    "{}{sep}{}{sep}{size}{sep}{}{sep}{}\r\n",
+                    csv::escape(&row.name),
+                    csv::escape(&row.path),
                     format::date(row.modified),
                     format::date(row.created)
                 );
@@ -394,13 +382,6 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn csv_quotes_text_and_disables_formulas() {
-        assert_eq!(csv_text("normal,\"arquivo\""), "\"normal,\"\"arquivo\"\"\"");
-        assert_eq!(csv_text("=1+2.txt"), "\"'=1+2.txt\"");
-        assert_eq!(csv_text(" @arquivo"), "\"' @arquivo\"");
-    }
 
     fn params() -> SearchParams {
         serde_json::from_str(r#"{"query":"x"}"#).unwrap()

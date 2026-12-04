@@ -1,5 +1,5 @@
 ﻿; Instalador do BuscaUltra (NSIS 3, Unicode). Gerado por scripts\build.ps1:
-;   makensis /DVERSION=1.1.0 /DSRC=<pasta dos .exe> /DLICENSES=<THIRD_PARTY_LICENSES.html> /DOUTFILE=<saída> installer\buscaultra.nsi
+;   makensis /DVERSION=2.0.0 /DSRC=<pasta dos .exe> /DLICENSES=<THIRD_PARTY_LICENSES.html> /DOUTFILE=<saída> installer\buscaultra.nsi
 ; Usa a mesma chave de desinstalação e pasta da antiga versão Tauri, então
 ; instalar por cima atualiza sem duplicar a entrada em "Aplicativos".
 
@@ -89,6 +89,16 @@ Section "BuscaUltra" SecMain
   File "${SRC}\buscaultra-taskmgr-recover.exe"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
+  File "/oname=NOTICE.txt" "..\NOTICE"
+  ; PawnIO (LGPL-2.1-or-later): módulos assinados e licença. Só copia arquivos; não instala o driver.
+  SetOutPath "$INSTDIR\PawnIO"
+  File "..\crates\service\vendor\pawnio\*.bin"
+  File "/oname=COPYING.txt" "..\crates\service\vendor\pawnio\COPYING"
+  ; Layouts de sensores de CPU (amd-smu é GPL-3.0-only): licenças e fonte dos dados.
+  SetOutPath "$INSTDIR\licenses"
+  File "..\crates\service\vendor\cpu-layouts\COPYING-*"
+  File "..\crates\service\vendor\cpu-layouts\amd-smu.json"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\BuscaUltra.lnk" "$INSTDIR\BuscaUltra.exe"
 
@@ -195,6 +205,9 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\Privileged"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.html"
+  Delete "$INSTDIR\NOTICE.txt"
+  RMDir /r "$INSTDIR\PawnIO"
+  RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTKEY}"

@@ -95,6 +95,12 @@ In **Content** mode (`Alt+T`), BuscaUltra looks for text inside files. A content
 
 Follows the system theme and accent color. The details panel shows the Windows thumbnail, a text preview and the file information.
 
+### Task manager
+
+Eight tabs in the top bar: Search, Space, Processes, Performance, History, Connections, Services and Startup. Processes are grouped by apps, background and Windows, with a tree view and per-user views. Each action (end, priority, efficiency mode, suspend, rules) checks that the process is the same one you saw and refuses critical processes. Performance shows CPU (P and E cores), memory, disks, network, GPUs, NPU and battery with live charts. History keeps 30 days of usage. Services and startup entries can be changed the way Windows does it, and every list exports to CSV.
+
+Administrator-only actions go through the BuscaUltra service, which checks who is calling it. Hardware sensors (temperature, power, fan speed) depend on the PawnIO driver, which is installed only after you approve it.
+
 ### Built into Windows
 
 Drag to other apps, copy and cut files, Recycle Bin, rename, properties, "Open with", terminal in the folder, run as administrator, global hotkey, tray icon and start with Windows.

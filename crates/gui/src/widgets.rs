@@ -25,15 +25,14 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     let p = theme::palette(ui.ctx());
     let t = ui.ctx().animate_bool_with_time(resp.id, value, ANIM);
-    let off = if ui.visuals().dark_mode { p.surface3 } else { Color32::from_rgb(0xe3, 0xe3, 0xe8) };
-    let fill = off.lerp_to_gamma(p.accent, t);
+    let fill = p.switch_off.lerp_to_gamma(p.accent, t);
     let fill = if ui.is_enabled() { fill } else { fill.gamma_multiply(0.5) };
     let painter = ui.painter();
     painter.rect_filled(rect, rect.height() / 2.0, fill);
     let x = egui::lerp((rect.left() + rect.height() / 2.0)..=(rect.right() - rect.height() / 2.0), t);
     let center = egui::pos2(x, rect.center().y);
     painter.circle_filled(center + egui::vec2(0.0, 0.5), KNOB_R + 0.5, Color32::from_black_alpha(40));
-    painter.circle_filled(center, KNOB_R, Color32::WHITE);
+    painter.circle_filled(center, KNOB_R, p.knob);
     focus_ring(ui, &resp, rect.height() / 2.0);
     resp
 }
@@ -84,7 +83,7 @@ pub fn segmented(ui: &mut egui::Ui, selected: &mut usize, labels: &[&str], heigh
         egui::vec2(seg_w, rect.height() - 2.0 * inset),
     );
     painter.rect_filled(knob.translate(egui::vec2(0.0, 0.5)), radius - 2.0, Color32::from_black_alpha(if dark { 60 } else { 22 }));
-    painter.rect_filled(knob, radius - 2.0, if dark { Color32::from_rgb(0x48, 0x48, 0x4f) } else { Color32::WHITE });
+    painter.rect_filled(knob, radius - 2.0, p.segment_knob);
     for (i, label) in labels.iter().enumerate() {
         let color = if i == current { p.text } else { p.text2 };
         let galley = painter.layout_no_wrap((*label).to_string(), font.clone(), color);

@@ -1,0 +1,34 @@
+BuscaUltra
+Copyright (c) 2026 Alex Schmitt. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+
+Third-party material and acknowledgements
+=========================================
+
+1. Argus (AGPL-3.0)
+   The task manager features of BuscaUltra 2.0.0 (processes, performance,
+   history, connections, services, startup, process rules and the privileged
+   service) were designed with the Argus task manager as the reference
+   project, and parts of its code were read as reference. Argus is licensed
+   under the GNU Affero General Public License v3.0 (AGPL-3.0).
+   Argus is not redistributed in this repository; its license text is at
+   https://www.gnu.org/licenses/agpl-3.0.html.
+
+2. PawnIO.Modules 0.2.11 (LGPL-2.1-or-later)
+   Copyright (C) 2025-2026 namazso; Copyright (C) 2026 Gen Li.
+   Source: https://github.com/namazso/PawnIO.Modules
+   Files: crates/service/vendor/pawnio/ (signed sensor modules *.bin, the
+   complete corresponding source archive, and COPYING). The modules are
+   installed unmodified in the PawnIO folder of the installation.
+   The PawnIO driver is not installed by the BuscaUltra installer.
+
+3. CPU sensor register layouts (amd-smu: GPL-3.0-only; other parts under
+   LGPL-3.0-only, MPL-2.0 and MIT)
+   Source: https://github.com/irusanov/ZenStates-Core and related projects.
+   Files: crates/service/vendor/cpu-layouts/ (COPYING-GPL-3.0,
+   COPYING-LGPL-3.0, COPYING-MPL-2.0, COPYING-MIT, amd-smu.json).
+   The license texts and the layout data are included in the installation
+   folder "licenses".
+
+4. Rust crates
+   The dependencies listed in Cargo.lock are used under the licenses shown in
+   THIRD_PARTY_LICENSES.html, generated with cargo-about.

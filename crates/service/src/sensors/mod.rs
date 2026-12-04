@@ -9,7 +9,6 @@ use buscaultra_core::privileged::SensorSnapshot;
 use crate::driver;
 
 /// Fotografia dos sensores. Só informa o estado do driver até o protocolo PawnIO ser portado.
-#[allow(dead_code)] // ponytail: ligado quando ops.rs despachar SensorSnapshot
 pub fn sensor_snapshot() -> SensorSnapshot {
     // ponytail: leitura via módulos PawnIO (MSR/SMU/LpcIO) pendente; add quando o driver real for testado.
     SensorSnapshot {

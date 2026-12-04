@@ -4,11 +4,13 @@
 //! tamanho (u32 little-endian).
 
 use std::io::{self, Read, Write};
+use std::os::windows::io::OwnedHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::ServiceConfig;
+use crate::pipe::Pipe;
 use crate::privileged::{ActionError, AdminStartupStatus, DiskDetails, DriverStatus, HandleReport, NetworkSnapshot, PriorityLevel, ProcessRef, SensorSnapshot, ServiceOp, ServiceStartKind, TaskManagerStatus};
 use crate::query::SearchOptions;
 use crate::search::{Row, SortField};
@@ -238,14 +240,18 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R, max: usize) 
     serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Cliente síncrono do serviço.
+/// Tempo máximo de uma chamada ao serviço (pedido e resposta). Fica acima do prazo de
+/// varredura do serviço (`SCAN_TIMEOUT`, 60 s em `ops.rs`), para o serviço responder
+/// "demorou demais" antes de o cliente desistir.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Cliente síncrono do serviço. O pipe é aberto com E/S sobreposta para que cada chamada tenha prazo.
 pub struct Client {
-    pipe: std::fs::File,
+    pipe: Pipe,
 }
 
 #[cfg(windows)]
-fn validate_pipe_owner(pipe: &std::fs::File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
+fn validate_pipe_owner(pipe: &Pipe) -> io::Result<()> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -255,7 +261,7 @@ fn validate_pipe_owner(pipe: &std::fs::File) -> io::Result<()> {
     let mut descriptor = null_mut();
     // SAFETY: o pipe permite READ_CONTROL e o descritor retornado mantém o SID vivo.
     let result = unsafe {
-        GetSecurityInfo(pipe.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+        GetSecurityInfo(pipe.raw(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
             &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor)
     };
     if result != 0 { return Err(io::Error::from_raw_os_error(result as i32)); }
@@ -306,14 +312,16 @@ impl Client {
             {
                 use std::os::windows::fs::OpenOptionsExt;
                 use windows_sys::Win32::Storage::FileSystem::{
-                    FILE_APPEND_DATA, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION,
+                    FILE_APPEND_DATA, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION,
                 };
                 // FILE_APPEND_DATA equivale a FILE_CREATE_PIPE_INSTANCE para named pipes.
                 options.access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA)
-                    .security_qos_flags(SECURITY_IMPERSONATION);
+                    .security_qos_flags(SECURITY_IMPERSONATION)
+                    .custom_flags(FILE_FLAG_OVERLAPPED);
             }
             match options.open(pipe_name()) {
-                Ok(pipe) => {
+                Ok(file) => {
+                    let pipe = Pipe::new(OwnedHandle::from(file))?;
                     #[cfg(windows)]
                     validate_pipe_owner(&pipe)?;
                     return Ok(Client { pipe });
@@ -328,6 +336,12 @@ impl Client {
     }
 
     pub fn call(&mut self, req: &Request) -> io::Result<Response> {
+        self.call_with_timeout(req, CALL_TIMEOUT)
+    }
+
+    /// Como `call`, com prazo próprio (usado pelos testes).
+    fn call_with_timeout(&mut self, req: &Request, timeout: Duration) -> io::Result<Response> {
+        self.pipe.set_timeout(timeout);
         write_frame(&mut self.pipe, req)?;
         read_frame(&mut self.pipe, MAX_RESPONSE)
     }
@@ -335,11 +349,10 @@ impl Client {
     /// PID do processo que atende esta conexão (para conferir contra o SCM).
     #[cfg(windows)]
     pub fn server_pid(&self) -> io::Result<u32> {
-        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
         let mut pid = 0;
         // SAFETY: handle do pipe aberto por esta conexão; ponteiro de saída válido.
-        if unsafe { GetNamedPipeServerProcessId(self.pipe.as_raw_handle(), &mut pid) } == 0 {
+        if unsafe { GetNamedPipeServerProcessId(self.pipe.raw(), &mut pid) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(pid)
@@ -381,5 +394,33 @@ mod tests {
     fn protocol_hello_wire_format_is_snake_case() {
         let json = serde_json::to_string(&Request::Hello { proto: 1 }).unwrap();
         assert_eq!(json, r#"{"type":"hello","proto":1}"#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn call_gives_up_when_server_stays_silent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let name = format!(r"\\.\pipe\buscaultra-test-silent-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: nome terminado em zero; sem descritor de segurança (padrão do sistema).
+        let raw = unsafe {
+            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, std::ptr::null())
+        };
+        assert_ne!(raw, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        // O servidor fica calado: nunca lê nem responde.
+        // SAFETY: handle recém-criado, posse transferida ao `Pipe`.
+        let server = Pipe::new(unsafe { OwnedHandle::from_raw_handle(raw) }).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED).open(&name).unwrap();
+        server.connect().unwrap();
+        let mut client = Client { pipe: Pipe::new(OwnedHandle::from(file)).unwrap() };
+        let started = Instant::now();
+        let err = client.call_with_timeout(&Request::Hello { proto: PROTOCOL_VERSION }, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(server);
     }
 }

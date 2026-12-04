@@ -29,7 +29,6 @@ pub fn parse_nvme_health(log: &[u8]) -> Option<(Option<f32>, Option<String>)> {
     Some((temperature, Some(health.to_string())))
 }
 
-#[allow(dead_code)] // ponytail: ligado pelo despacho de ops.rs (SERVICO-SEGURANCA).
 pub fn details(_index: u32) -> Result<DiskDetails, ActionError> {
     Err(ActionError::new(
         ActionErrorKind::Unsupported,
