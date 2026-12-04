@@ -24,13 +24,21 @@ use roaring::RoaringBitmap;
 use crate::log;
 
 /// Pastas nunca indexadas (em qualquer nível).
-const SKIP_ANY: &[&str] = &["node_modules", ".git", "$recycle.bin", "system volume information", "appdata"];
+/// Saídas de build e ambientes de dependências: regravados a cada compilação, sem texto útil.
+/// `bin` e `out` ficam de fora de propósito (nomes genéricos, podem ser pastas do usuário).
+const SKIP_ANY: &[&str] = &[
+    "node_modules", ".git", "$recycle.bin", "system volume information", "appdata",
+    "target", "build", "dist", "obj", ".next", ".nuxt", "__pycache__", ".venv", "venv",
+    ".gradle", ".idea", ".vs", ".cache", "coverage", ".cargo", ".rustup",
+];
 /// Pastas na raiz do volume nunca indexadas.
 const SKIP_TOP: &[&str] = &["windows", "program files", "program files (x86)", "programdata"];
 const BATCH: usize = 512;
 /// Delta em memória gravado como segmento a partir deste tamanho (~40 MB).
 const FLUSH_DOCS: usize = 20_000;
-const FLUSH_EVERY: Duration = Duration::from_secs(60);
+/// Cada gravação dispara uma junção que reescreve um segmento grande: gravar a cada
+/// minuto multiplicava a escrita em disco. Perda máxima numa queda: este intervalo de delta.
+const FLUSH_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Agrupa salvamentos seguidos do mesmo arquivo.
 const DEBOUNCE: Duration = Duration::from_secs(2);
 
@@ -167,6 +175,19 @@ fn excluded(vol: &Volume, memo: &mut HashMap<u32, bool>, dir: u32) -> bool {
     ex
 }
 
+/// Quais das pastas `dirs` estão excluídas agora.
+pub fn excluded_dirs(vol: &Volume, dirs: &HashSet<u32>) -> HashSet<u32> {
+    let mut memo = HashMap::new();
+    dirs.iter().copied().filter(|&d| excluded(vol, &mut memo, d)).collect()
+}
+
+/// Pastas movidas cuja exclusão mudou: só elas trazem arquivos para dentro ou para fora
+/// do índice. Renomear dentro de uma pasta excluída (ex.: `target/`) não muda nada.
+fn flipped_dirs(vol: &Volume, dirs: &HashSet<u32>, was_excluded: &HashSet<u32>) -> HashSet<u32> {
+    let now = excluded_dirs(vol, dirs);
+    dirs.iter().copied().filter(|d| now.contains(d) != was_excluded.contains(d)).collect()
+}
+
 /// `dir` está dentro de (ou é) alguma pasta marcada `true` no `memo`?
 fn under(vol: &Volume, memo: &mut HashMap<u32, bool>, dir: u32) -> bool {
     let mut chain = Vec::new();
@@ -206,7 +227,10 @@ impl ContentIndex {
             st.touched.insert(letter, HashSet::new());
         }
         let (me, arc) = (self.clone(), arc.clone());
-        let _ = std::thread::Builder::new().name("conteudo-reconc".into()).spawn(move || me.reconcile(letter, &arc));
+        let _ = std::thread::Builder::new().name("conteudo-reconc".into()).spawn(move || {
+            background();
+            me.reconcile(letter, &arc)
+        });
     }
 
     /// Arquivos alterados segundo o USN Journal.
@@ -227,12 +251,15 @@ impl ContentIndex {
 
     /// Pastas renomeadas/movidas: o USN não lista os arquivos de dentro, que
     /// podem ter entrado ou saído de uma pasta excluída (ex.: restaurados da Lixeira).
-    pub fn dirs_moved(&self, letter: char, vol: &Volume, dirs: &HashSet<u32>) {
-        if dirs.is_empty() {
+    /// `was_excluded`: pastas movidas que estavam excluídas *antes* da mudança (ver `excluded_dirs`).
+    pub fn dirs_moved(&self, letter: char, vol: &Volume, dirs: &HashSet<u32>, was_excluded: &HashSet<u32>) {
+        let flipped = flipped_dirs(vol, dirs, was_excluded);
+        if flipped.is_empty() {
             return;
         }
-        // ponytail: varre o volume inteiro (~100 ms em milhões de itens); só em renomeação de pasta.
-        let mut memo: HashMap<u32, bool> = dirs.iter().map(|&d| (d, true)).collect();
+        // ponytail: varre o volume inteiro (~1 s em milhões de itens, sob a trava de escrita); só
+        // quando a pasta entra ou sai da exclusão. Teto: índice de filhos por pasta, se doer.
+        let mut memo: HashMap<u32, bool> = flipped.iter().map(|&d| (d, true)).collect();
         let inside: Vec<u32> = (0..vol.entries.len() as u32)
             .filter(|&i| vol.get(i).is_some_and(|e| !e.is_dir() && under(vol, &mut memo, e.parent)))
             .collect();
@@ -288,7 +315,8 @@ impl ContentIndex {
     }
 
     fn run(self: Arc<Self>) {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
+        // Trabalho de fundo: um oitavo dos lógicos (mínimo 2), não metade.
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 8).max(2);
         let pool = match rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| background()).build() {
             Ok(p) => p,
             Err(e) => return log(&format!("conteúdo: sem threads ({e})")),
@@ -521,6 +549,39 @@ mod tests {
         assert!(wanted(&v, 5, &l, &mut memo).is_none());
         assert_eq!(wanted(&v, 7, &l, &mut memo), Some((10, 1)));
         assert_eq!(letter_of(&v), Some('C'));
+    }
+
+    #[test]
+    fn build_output_folders_are_not_indexed() {
+        let mut v = Volume::new("C:", Method::Mft, 0);
+        v.set(1, 0, "proj", ATTR_DIRECTORY);
+        v.set(2, 1, "target", ATTR_DIRECTORY);
+        v.set(3, 2, "debug.txt", 0);
+        v.set(4, 1, "notas.txt", 0);
+        for i in [3, 4] {
+            v.set_meta(i, 10, 1, 0);
+        }
+        let (l, mut memo) = (Limits::default(), HashMap::new());
+        assert!(wanted(&v, 3, &l, &mut memo).is_none());
+        assert_eq!(wanted(&v, 4, &l, &mut memo), Some((10, 1)));
+    }
+
+    #[test]
+    fn renames_only_scan_when_exclusion_flips() {
+        let mut v = Volume::new("C:", Method::Mft, 0);
+        v.set(1, 0, "proj", ATTR_DIRECTORY);
+        v.set(2, 1, "target", ATTR_DIRECTORY);
+        v.set(3, 2, "incremental", ATTR_DIRECTORY);
+        v.set(4, 3, "s-1-working", ATTR_DIRECTORY);
+        let moved: HashSet<u32> = HashSet::from([4]);
+        // Renomeação dentro de target: continua excluída, nada a varrer.
+        let was = excluded_dirs(&v, &moved);
+        v.set(4, 3, "s-1", ATTR_DIRECTORY);
+        assert!(flipped_dirs(&v, &moved, &was).is_empty());
+        // Saiu de target para a pasta do projeto: entra no índice.
+        let was = excluded_dirs(&v, &moved);
+        v.set(4, 1, "s-1", ATTR_DIRECTORY);
+        assert_eq!(flipped_dirs(&v, &moved, &was), HashSet::from([4]));
     }
 
     #[test]

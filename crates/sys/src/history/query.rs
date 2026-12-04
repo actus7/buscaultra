@@ -265,4 +265,32 @@ mod tests {
         assert_eq!(read.series[0][1], None);
         assert!(read.series[4].iter().all(Option::is_none), "GPU ausente vira lacuna");
     }
+
+    /// Custo da leitura: 24 h (dia aberto, bruto, 5 s, 30 processos) e 7 dias (6 resumos + dia aberto).
+    /// Rodar: cargo test -p buscaultra-sys report_cost_24h_and_7d -- --ignored --nocapture
+    #[test]
+    #[ignore = "mede a leitura do histórico; rodar manualmente"]
+    fn report_cost_24h_and_7d() {
+        let dir = TempDir::new();
+        let today = super::super::calendar::day_of(START);
+        for back in 1..=6 {
+            write_summary(dir.path(), today - back, 12.0);
+        }
+        let mut writer = file::DayWriter::open(dir.path(), today).expect("abre o dia");
+        let mut sample = sample_at(today * 86_400, 12.0);
+        sample.top = (0..30).map(|key| crate::history::testing::process(key, "processo-de-nome-longo.exe", 1.5)).collect();
+        for step in 0..17_280_i64 {
+            sample.unix_secs = today * 86_400 + step * 5;
+            writer.append(&sample).expect("grava");
+        }
+        drop(writer);
+        let raw_bytes = std::fs::metadata(file::day_path(dir.path(), today)).expect("tamanho").len();
+        println!("dia aberto bruto: {} KB", raw_bytes / 1024);
+        for (name, first_day) in [("24 h", today), ("7 dias", today - 6)] {
+            let range = Range { from_unix: first_day * 86_400, to_unix: (today + 1) * 86_400 };
+            let start = Instant::now();
+            let read = report(dir.path(), range, 300, 10).expect("lê o intervalo");
+            println!("{name}: {:?} para {} processos no topo", start.elapsed(), read.top.len());
+        }
+    }
 }

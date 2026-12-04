@@ -143,4 +143,47 @@ mod tests {
         assert!(contains_all("A Função main", &["Função"], true));
         assert!(!contains_all("abc", &["abd"], false));
     }
+
+    /// Lê os elegíveis de uma árvore real e mede o custo por arquivo e o desperdício em binários.
+    /// Rodar: BUSCAULTRA_BENCH_DIR=<pasta> cargo test -p buscaultra-content grams_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "lê arquivos reais; rodar manualmente"]
+    fn grams_cost_on_real_tree() {
+        use std::os::windows::fs::MetadataExt;
+        const MAX_FILES: usize = 5000;
+        let root = std::env::var("BUSCAULTRA_BENCH_DIR").expect("defina BUSCAULTRA_BENCH_DIR");
+        let mut found = Vec::new();
+        let mut pending = vec![std::path::PathBuf::from(root)];
+        let l = Limits::default();
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    pending.push(entry.path());
+                } else if found.len() < MAX_FILES && eligible(&entry.file_name().to_string_lossy(), meta.file_attributes(), meta.len(), &l) {
+                    found.push((entry.path(), meta.len()));
+                }
+            }
+        }
+        let (mut s, mut ok, mut binary, mut other, mut bytes_binary) = (Scratch::default(), 0u32, 0u32, 0u32, 0u64);
+        let start = std::time::Instant::now();
+        for (path, size) in &found {
+            match grams_of_file(path, &l, &mut s) {
+                Ok(Ok(_)) => ok += 1,
+                Ok(Err(Skip::Binary)) => {
+                    binary += 1;
+                    bytes_binary += size;
+                }
+                _ => other += 1,
+            }
+        }
+        let elapsed = start.elapsed();
+        println!(
+            "{} arquivos em {elapsed:?} ({:?} por arquivo): {ok} texto, {binary} binarios ({} KB lidos sem uso), {other} outros",
+            found.len(),
+            elapsed / found.len().max(1) as u32,
+            bytes_binary / 1024,
+        );
+    }
 }

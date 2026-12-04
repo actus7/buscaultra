@@ -337,4 +337,69 @@ mod tests {
         let snapshot = handle.latest().expect("snapshot publicado");
         assert!(snapshot.memory.total_bytes > 0);
     }
+
+    struct Discard;
+
+    impl Recorder for Discard {
+        fn record(&mut self, _snapshot: &Snapshot) {}
+    }
+
+    /// CPU de usuário + kernel do processo, em tempo de CPU.
+    fn process_cpu() -> Duration {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: pseudo-handle do próprio processo; ponteiros para variáveis locais.
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) }.expect("GetProcessTimes");
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+    }
+
+    /// Mede o custo real de cada cadência: CPU do processo dividida pelo tempo de parede (inclui as esperas).
+    /// Rodar: cargo test -p buscaultra-sys sampler_cost_per_cadence -- --ignored --nocapture
+    #[test]
+    #[ignore = "mede a coleta real; rodar manualmente"]
+    fn sampler_cost_per_cadence() {
+        const CALLS: u32 = 10;
+        let cadences = [
+            ("Performance", Cadence::Performance { roster: false }),
+            ("Performance+roster", Cadence::Performance { roster: true }),
+            ("Processes", Cadence::Processes { hardware: false }),
+            ("Processes+hardware", Cadence::Processes { hardware: true }),
+            ("Monitors", Cadence::Monitors { roster: false }),
+            ("Rules", Cadence::Rules),
+        ];
+        for (name, cadence) in cadences {
+            let mut state = State::default();
+            let _ = collect(&mut state, cadence);
+            let period = cadence.interval().expect("cadência com coleta");
+            let (cpu0, wall0) = (process_cpu(), Instant::now());
+            let mut worst = Duration::ZERO;
+            for _ in 0..CALLS {
+                let t = Instant::now();
+                let _ = collect(&mut state, cadence);
+                worst = worst.max(t.elapsed());
+                thread::sleep(period);
+            }
+            let (cpu, wall) = (process_cpu() - cpu0, wall0.elapsed());
+            println!(
+                "{name}: {:.2}% CPU de processo, {:?} de CPU por amostra, pior amostra {worst:?}",
+                cpu.as_secs_f64() * 100.0 / wall.as_secs_f64(),
+                cpu / CALLS,
+            );
+        }
+        let mut state = State::default();
+        record_history(&mut state, &mut Discard);
+        let (cpu0, wall0) = (process_cpu(), Instant::now());
+        for _ in 0..CALLS {
+            record_history(&mut state, &mut Discard);
+            thread::sleep(HISTORY_INTERVAL);
+        }
+        let (cpu, wall) = (process_cpu() - cpu0, wall0.elapsed());
+        println!(
+            "Historico (coleta sem gravar): {:.2}% CPU de processo, {:?} por amostra",
+            cpu.as_secs_f64() * 100.0 / wall.as_secs_f64(),
+            cpu / CALLS,
+        );
+    }
 }

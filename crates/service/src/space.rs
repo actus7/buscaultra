@@ -14,8 +14,9 @@ use buscaultra_core::protocol::{SpaceResponse, MAX_SPACE_BUDGET};
 use buscaultra_core::search;
 use buscaultra_core::space::Sizes;
 
-const REBUILD_EVERY: Duration = Duration::from_secs(2);
-const IDLE: Duration = Duration::from_secs(300);
+/// Cada reconstrução custa ~0,6 a 1 s em 7 milhões de itens: com churn de build, 2 s era ~50% de um núcleo.
+const REBUILD_EVERY: Duration = Duration::from_secs(15);
+const IDLE: Duration = Duration::from_secs(30);
 
 struct Cached {
     sizes: Arc<Sizes>,
@@ -56,7 +57,7 @@ pub fn space(index: &Index, path: &str, budget: usize) -> Result<SpaceResponse, 
     let sizes = {
         let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
         let map = cache.get_or_insert_with(HashMap::new);
-        let fresh = map.get(&vol.id).is_some_and(|c| c.generation == generation || c.built.elapsed() < REBUILD_EVERY);
+        let fresh = map.get(&vol.id).is_some_and(|c| is_fresh(c.built, c.generation, generation));
         if !fresh {
             map.insert(vol.id, Cached { sizes: Arc::new(Sizes::build(&vol)), generation, built: Instant::now(), used: Instant::now() });
         }
@@ -81,6 +82,11 @@ pub fn space(index: &Index, path: &str, budget: usize) -> Result<SpaceResponse, 
     Ok(SpaceResponse { path: full, root, categories, capacity, free, generation, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
+/// Cache vale se o índice não mudou ou se foi montado há menos de [`REBUILD_EVERY`].
+fn is_fresh(built: Instant, cached: u64, generation: u64) -> bool {
+    cached == generation || built.elapsed() < REBUILD_EVERY
+}
+
 /// Descarta os totais sem uso recente (chamado pelo laço do gerenciador).
 pub fn evict_idle() {
     let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
@@ -103,6 +109,14 @@ fn disk_space(drive: &str) -> (u64, u64) {
 mod tests {
     use super::*;
     use buscaultra_core::index::{Method, Volume, ATTR_DIRECTORY};
+
+    #[test]
+    fn cache_survives_index_changes_inside_the_rebuild_window() {
+        let now = Instant::now();
+        assert!(is_fresh(now, 1, 2), "mudança recente no índice não reconstrói");
+        assert!(!is_fresh(now - REBUILD_EVERY - Duration::from_secs(1), 1, 2));
+        assert!(is_fresh(now - REBUILD_EVERY - Duration::from_secs(1), 2, 2), "índice igual sempre vale");
+    }
 
     #[test]
     fn answers_for_a_drive_and_a_folder() {
