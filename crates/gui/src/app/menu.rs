@@ -53,6 +53,7 @@ pub(super) enum ResultAct {
     WhoUses,
     Rename,
     Delete,
+    DeletePermanent,
     Properties,
 }
 
@@ -114,6 +115,14 @@ pub(super) fn result_entries(single: Option<&Row>) -> Vec<MenuEntry<ResultAct>> 
         v.extend(single_entries(r));
     }
     v.push(MenuEntry::Item { id: ResultAct::Delete, label: "Excluir", icon: icon::DELETE, shortcut: Some("Del"), danger: true, enabled: true });
+    v.push(MenuEntry::Item {
+        id: ResultAct::DeletePermanent,
+        label: "Excluir permanentemente",
+        icon: icon::DELETE,
+        shortcut: Some("Shift+Del"),
+        danger: true,
+        enabled: true,
+    });
     if single.is_some() {
         v.push(MenuEntry::Separator);
         v.push(entry(ResultAct::Properties, "Propriedades", ICON_PROPERTIES, Some("Alt+Enter")));
@@ -141,6 +150,7 @@ fn to_choice(act: ResultAct, single: Option<&Row>) -> Option<MenuChoice> {
         ResultAct::WhoUses => MenuChoice::WhoUses(single?.full_path()),
         ResultAct::Rename => MenuChoice::Act(Action::Rename(String::new())),
         ResultAct::Delete => MenuChoice::Act(Action::Delete { permanent: false }),
+        ResultAct::DeletePermanent => MenuChoice::Act(Action::Delete { permanent: true }),
         ResultAct::Properties => MenuChoice::Act(Action::Properties),
     })
 }
@@ -280,6 +290,18 @@ mod tests {
         let r = row("docs", r"C:\", true);
         let choice = to_choice(ResultAct::SearchIn, Some(&r));
         assert!(matches!(choice, Some(MenuChoice::SearchIn(ref f)) if f == &r.full_path()));
+    }
+
+    #[test]
+    fn delete_and_permanent_delete_are_both_offered_and_dangerous() {
+        let got = result_entries(None);
+        for (id, permanent) in [(ResultAct::Delete, false), (ResultAct::DeletePermanent, true)] {
+            assert!(matches!(
+                got.iter().find(|e| matches!(e, MenuEntry::Item { id: i, .. } if *i == id)),
+                Some(MenuEntry::Item { danger: true, .. })
+            ));
+            assert!(matches!(to_choice(id, None), Some(MenuChoice::Act(Action::Delete { permanent: p })) if p == permanent));
+        }
     }
 
     #[test]

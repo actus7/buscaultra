@@ -20,6 +20,7 @@ pub enum SpaceAct {
     WhoUses,
     Properties,
     Delete,
+    DeletePermanent,
     Expand,
     Collapse,
 }
@@ -129,6 +130,13 @@ pub fn space_menu(is_dir: bool, expanded: Option<bool>) -> Vec<MenuEntry<SpaceAc
             false,
         ),
         entry(SpaceAct::Delete, "Excluir", icon::DELETE, Some("Del"), true),
+        entry(
+            SpaceAct::DeletePermanent,
+            "Excluir permanentemente",
+            icon::DELETE,
+            Some("Shift+Del"),
+            true,
+        ),
     ]);
     entries
 }
@@ -147,6 +155,7 @@ pub fn choice_for(act: SpaceAct, row: &Row) -> Option<MenuChoice> {
         SpaceAct::CopyPath => MenuChoice::Act(Action::CopyText(TextKind::FullPath)),
         SpaceAct::Properties => MenuChoice::Act(Action::Properties),
         SpaceAct::Delete => MenuChoice::Act(Action::Delete { permanent: false }),
+        SpaceAct::DeletePermanent => MenuChoice::Act(Action::Delete { permanent: true }),
         SpaceAct::Search => MenuChoice::SearchIn(folder),
         SpaceAct::SpaceOf => MenuChoice::SpaceOf(folder),
         SpaceAct::WhoUses => MenuChoice::WhoUses(row.full_path()),
@@ -195,16 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn delete_is_last_and_dangerous() {
+    fn both_deletes_are_last_and_dangerous() {
         let entries = space_menu(true, Some(true));
+        let n = entries.len();
         assert!(matches!(
-            entries.last(),
-            Some(MenuEntry::Item {
-                id: SpaceAct::Delete,
-                danger: true,
-                ..
-            })
+            &entries[n - 2..],
+            [
+                MenuEntry::Item { id: SpaceAct::Delete, danger: true, .. },
+                MenuEntry::Item { id: SpaceAct::DeletePermanent, danger: true, .. },
+            ]
         ));
+        assert!(matches!(choice_for(SpaceAct::DeletePermanent, &row(false)), Some(MenuChoice::Act(Action::Delete { permanent: true }))));
     }
 
     #[test]

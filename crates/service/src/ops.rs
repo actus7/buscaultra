@@ -16,7 +16,7 @@ use buscaultra_core::privileged::{
     ActionError, ActionErrorKind, HandleHolder, HandleReport, PriorityLevel, ProcessRef, ServiceOp,
     ServiceStartKind,
 };
-use buscaultra_core::protocol::{Request, Response, SERVICE_NAME};
+use buscaultra_core::protocol::{ForceOutcome, Request, Response, SERVICE_NAME};
 use buscaultra_sys::actions;
 use buscaultra_sys::connections::{close_tcp, ConnectionsCollector};
 use buscaultra_sys::error::Refusal;
@@ -28,6 +28,7 @@ use buscaultra_sys::services::{ServiceAction, ServicesCollector, StartType};
 use crate::admin;
 use crate::disk;
 use crate::driver;
+use crate::force_delete::{self, Guard, WinSteps};
 use crate::security::Caller;
 use crate::sensors;
 use crate::taskmgr;
@@ -41,6 +42,9 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Caminhos por pedido de handles; mais que isso é recusado.
 const MAX_PATHS: usize = 4;
+/// Prazo da exclusão forçada: pastas grandes levam tempo. Abaixo do prazo do cliente (90 s),
+/// para a resposta "demorou demais" chegar antes de ele desistir.
+const FORCE_TIMEOUT: Duration = Duration::from_secs(80);
 /// Tamanho máximo de um caminho (limite do Windows para caminhos longos).
 const MAX_PATH_CHARS: usize = 32_767;
 /// Tamanho máximo do nome de um serviço do Windows.
@@ -86,6 +90,7 @@ pub fn handle(caller: &Caller, req: Request) -> Response {
 fn timeout_of(req: &Request) -> Duration {
     match req {
         Request::FindHandles { .. } => SCAN_TIMEOUT,
+        Request::ForceDelete { .. } => FORCE_TIMEOUT,
         Request::DriverInstall => INSTALL_TIMEOUT,
         _ => ACTION_TIMEOUT,
     }
@@ -167,6 +172,9 @@ fn act(req: Request, sid: Option<String>) -> Response {
         } => close_connection(&local_address, local_port, &remote_address, remote_port)
             .map(|()| Response::Ok),
         Request::FindHandles { paths } => find_handles(&paths).map(Response::Handles),
+        Request::ForceDelete { paths, kill } => {
+            delete_forced(&paths, kill, sid.as_deref()).map(|results| Response::ForceDeleted { results })
+        }
         Request::SensorSnapshot => Ok(Response::Sensors(sensors::sensor_snapshot())),
         Request::NetworkSnapshot => crate::network::snapshot().map(Response::Network),
         Request::DriverInstall => driver::install().map(|()| Response::Driver(driver::status())),
@@ -383,6 +391,22 @@ fn find_handles(paths: &[String]) -> Result<HandleReport, ActionError> {
     holders.sort_by_key(|h| h.pid);
     holders.dedup_by_key(|h| h.pid);
     Ok(HandleReport { holders })
+}
+
+/// Exclusão permanente à força. Autorização já conferida em `handle`. Pastas da instalação e do
+/// sistema são recusadas dentro de `force_delete::run`, não só na interface.
+fn delete_forced(paths: &[String], kill: bool, sid: Option<&str>) -> Result<Vec<ForceOutcome>, ActionError> {
+    if paths.is_empty() || paths.len() > force_delete::MAX_PATHS {
+        return Err(ActionError::new(
+            ActionErrorKind::Invalid,
+            "Quantidade de caminhos inválida para a exclusão forçada.",
+        ));
+    }
+    let install = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let guard = Guard::new(install.as_deref(), sid.map(str::to_owned));
+    Ok(force_delete::run(paths, kill, &guard, &WinSteps::new()))
 }
 
 /// Início como administrador para quem fez o pedido (o SID do cliente, não o do dono).

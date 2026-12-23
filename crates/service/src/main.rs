@@ -19,6 +19,7 @@ mod admin;
 mod data_dir;
 mod disk;
 mod driver;
+mod force_delete;
 mod manager;
 mod network;
 mod ops;

@@ -262,10 +262,37 @@ pub fn copy_files(hwnd: isize, paths: &[String], cut: bool) -> Result<(), String
     }
 }
 
+/// Falha de `delete`. `locked`: arquivo em uso ou sem permissão, então cabe a exclusão forçada.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeleteFailure {
+    pub locked: bool,
+    pub message: String,
+}
+
+/// Traduz o código de retorno de `SHFileOperationW` (`DE_*` do shellapi.h, ou um código do
+/// Win32 quando o shell repassa um). Só o "acesso negado da origem" vira "em uso".
+fn delete_failure(code: i32) -> DeleteFailure {
+    const DE_ACCESSDENIEDSRC: i32 = 0x78;
+    const DE_FILENAMETOOLONG: i32 = 0x81;
+    const DE_INVALIDFILES: i32 = 0x7C;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let (locked, message) = match code {
+        DE_ACCESSDENIEDSRC | ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
+            (true, "Arquivo em uso ou sem permissão para excluir.".to_string())
+        }
+        DE_FILENAMETOOLONG => (false, "Nome do caminho longo demais.".into()),
+        DE_INVALIDFILES => (false, "Caminho inválido para excluir.".into()),
+        other => (false, format!("O Windows não conseguiu excluir (código {other:#x}).")),
+    };
+    DeleteFailure { locked, message }
+}
+
 /// Exclui (para a Lixeira, salvo `permanent`). A confirmação é feita pela interface.
-pub fn delete(paths: &[String], permanent: bool) -> Result<bool, String> {
+pub fn delete(paths: &[String], permanent: bool) -> Result<bool, DeleteFailure> {
     if paths.is_empty() || paths.iter().any(|path| !literal_file_path(path) || Path::new(path).file_name().is_none()) {
-        return Err("Lista de caminhos inválida".into());
+        return Err(DeleteFailure { locked: false, message: "Lista de caminhos inválida".into() });
     }
     let from = multi_sz(paths);
     let mut op = SHFILEOPSTRUCTW {
@@ -281,7 +308,7 @@ pub fn delete(paths: &[String], permanent: bool) -> Result<bool, String> {
     // SAFETY: estrutura preenchida corretamente; `from` vive durante a chamada.
     let r = unsafe { SHFileOperationW(&mut op) };
     if r != 0 {
-        return Err(format!("Não foi possível excluir (código {r})"));
+        return Err(delete_failure(r));
     }
     Ok(op.fAnyOperationsAborted == 0)
 }
@@ -468,6 +495,15 @@ pub(crate) fn is_foreground(hwnd: isize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_codes_for_locked_files_offer_force_and_others_do_not() {
+        assert!(super::delete_failure(0x78).locked);
+        assert!(super::delete_failure(32).locked);
+        assert!(super::delete_failure(5).locked);
+        assert!(!super::delete_failure(0x81).locked);
+        assert!(super::delete_failure(0x9999).message.contains("0x9999"));
+    }
+
     #[test]
     fn elevated_relaunch_always_takes_over_the_running_instance() {
         assert_eq!(super::elevated_args(""), "--takeover");

@@ -6,6 +6,7 @@ mod dragdrop;
 mod export;
 mod filelock;
 mod filters;
+mod force_delete;
 mod history;
 mod keys;
 pub(crate) mod layout;
@@ -92,6 +93,7 @@ pub struct App {
     startup_filter: String,
     /// Diálogo "Quem está usando" (aberto pela Busca, pela linha de comando ou pelo ⋯).
     filelock: filelock::FileLock,
+    force: force_delete::ForceDelete,
     icons: Icons,
     outcomes_tx: Sender<Outcome>,
     outcomes: Receiver<Outcome>,
@@ -190,6 +192,7 @@ impl App {
             services_filter: String::new(),
             startup_filter: String::new(),
             filelock: filelock::FileLock::default(),
+            force: force_delete::ForceDelete::default(),
             icons: Icons::new(ctx),
             outcomes_tx,
             outcomes,
@@ -411,6 +414,7 @@ impl eframe::App for App {
             self.processes.focus_name = Some(name);
             self.set_tab(Tab::Processos);
         }
+        self.show_force(ctx);
         self.sync_sampler(ctx);
         self.sync_sensors();
         self.system.apply_shell(ctx, &self.prefs);

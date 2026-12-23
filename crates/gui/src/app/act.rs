@@ -89,6 +89,10 @@ impl App {
                 self.toast(info);
                 self.refresh_at = Some(Instant::now() + REFRESH_DELAY);
             }
+            Outcome::Locked { paths, message } => {
+                self.refresh_at = Some(Instant::now() + REFRESH_DELAY);
+                self.offer_force(paths, message);
+            }
         }
     }
 

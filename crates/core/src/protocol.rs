@@ -139,6 +139,33 @@ pub enum Request {
     AdminStartupStatus,
     AdminStartupEnable,
     AdminStartupDisable,
+    /// Exclusão forçada (permanente) de arquivos/pastas em uso ou bloqueados. `kill` encerra
+    /// antes os processos donos não críticos. Serviços antigos não conhecem este pedido.
+    ForceDelete {
+        paths: Vec<String>,
+        #[serde(default)]
+        kill: bool,
+    },
+}
+
+/// Resultado da exclusão forçada de um caminho.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ForceResult {
+    /// Removido agora.
+    Removed,
+    /// Bloqueado: será removido na próxima inicialização do Windows.
+    AtReboot,
+    /// Recusado antes de agir (caminho protegido, processo crítico...).
+    Refused { reason: String },
+    /// Falhou em todas as etapas.
+    Failed { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForceOutcome {
+    pub path: String,
+    pub result: ForceResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -216,6 +243,8 @@ pub enum Response {
     Driver(DriverStatus),
     TaskManager(TaskManagerStatus),
     AdminStartup(AdminStartupStatus),
+    /// Um resultado por caminho pedido, na mesma ordem.
+    ForceDeleted { results: Vec<ForceOutcome> },
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
@@ -408,6 +437,27 @@ mod tests {
         assert_eq!(old.sort_keys(), vec![(SortField::Size, true)]);
         let json = serde_json::to_string(&old).unwrap();
         assert!(!json.contains("then_by"), "campo vazio não vai ao fio");
+    }
+
+    #[test]
+    fn force_delete_round_trips_and_defaults_kill_to_false() {
+        let back = round_trip(&Request::ForceDelete { paths: vec![r"C:\x.bin".into()], kill: true });
+        assert!(matches!(back, Request::ForceDelete { kill: true, ref paths } if paths.len() == 1));
+        let old: Request = serde_json::from_str(r#"{"type":"force_delete","paths":["C:\\a"]}"#).unwrap();
+        assert!(matches!(old, Request::ForceDelete { kill: false, .. }));
+    }
+
+    #[test]
+    fn force_results_carry_their_reason_on_the_wire() {
+        let reply = Response::ForceDeleted {
+            results: vec![ForceOutcome { path: r"C:\a".into(), result: ForceResult::Refused { reason: "protegido".into() } }],
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        assert!(json.contains(r#""outcome":"refused""#) && json.contains("protegido"), "{json}");
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &reply).unwrap();
+        let back: Response = read_frame(&mut buf.as_slice(), MAX_RESPONSE).unwrap();
+        assert!(matches!(back, Response::ForceDeleted { results } if results[0].result != ForceResult::AtReboot));
     }
 
     #[test]

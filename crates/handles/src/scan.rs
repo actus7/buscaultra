@@ -6,7 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use buscaultra_sys::filelock::wire::Line;
-use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, DUPLICATE_CLOSE_SOURCE, DuplicateHandle, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileType, GetFinalPathNameByHandleW,
@@ -21,7 +21,7 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::ntapi;
 
 /// PID do processo System e o Idle: não têm handles de arquivo úteis.
-const SYSTEM_PIDS: [u32; 2] = [0, 4];
+pub(crate) const SYSTEM_PIDS: [u32; 2] = [0, 4];
 /// Prefixo que o Windows põe nos caminhos devolvidos pelas APIs de nome.
 const DEVICE_PREFIX: &str = r"\\?\";
 
@@ -32,21 +32,12 @@ pub fn scan(target: &Path, skip_pid: u32, emit: &mut dyn FnMut(Line)) -> Result<
     let canonical = std::fs::canonicalize(target).map_err(|e| format!("caminho inválido: {e}"))?;
     let target_key = comparable(&canonical.to_string_lossy());
     let is_dir = target.is_dir();
-    let probe = Probe::open(target)?;
-    let me = std::process::id();
+    let file_type = file_type_index(target)?;
     let table = ntapi::entries()?;
-    let file_type = table
-        .iter()
-        .find(|e| e.pid == me as usize && e.handle == probe.value())
-        .map(|e| e.type_index)
-        .ok_or("tipo de handle de arquivo não encontrado")?;
-    let probe_value = probe.value();
-    drop(probe);
 
     let mut by_pid: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for e in &table {
-        let own_probe = e.pid == me as usize && e.handle == probe_value;
-        if e.type_index == file_type && !own_probe {
+        if e.type_index == file_type {
             by_pid.entry(e.pid as u32).or_default().push(e.handle);
         }
     }
@@ -87,15 +78,28 @@ pub fn scan(target: &Path, skip_pid: u32, emit: &mut dyn FnMut(Line)) -> Result<
     Ok(())
 }
 
+/// Índice do tipo "File" na tabela de objetos, achado pelo próprio handle de `target`.
+/// Pelo índice só entram handles de arquivo (pipes e consoles têm nomes que podem travar).
+pub(crate) fn file_type_index(target: &Path) -> Result<u16, String> {
+    let probe = Probe::open(target)?;
+    let me = std::process::id() as usize;
+    let file_type = ntapi::entries()?
+        .iter()
+        .find(|e| e.pid == me && e.handle == probe.value())
+        .map(|e| e.type_index)
+        .ok_or("tipo de handle de arquivo não encontrado")?;
+    Ok(file_type)
+}
+
 /// Caminho pronto para comparar: sem o prefixo de dispositivo e em minúsculas.
-fn comparable(path: &str) -> String {
+pub(crate) fn comparable(path: &str) -> String {
     path.strip_prefix(DEVICE_PREFIX)
         .unwrap_or(path)
         .to_lowercase()
 }
 
 /// `path` é o alvo, ou está dentro dele quando o alvo é pasta. Ambos já em `comparable`.
-fn matches(path: &str, target: &str, is_dir: bool) -> bool {
+pub(crate) fn matches(path: &str, target: &str, is_dir: bool) -> bool {
     path == target
         || (is_dir
             && path
@@ -145,12 +149,12 @@ impl Probe {
 }
 
 /// Processo com handles duplicados para consulta. `None` quando não pode ser aberto.
-struct Process {
+pub(crate) struct Process {
     handle: Owned,
 }
 
 impl Process {
-    fn open(pid: u32) -> Option<Self> {
+    pub(crate) fn open(pid: u32) -> Option<Self> {
         // SAFETY: chamada sem ponteiros; o handle devolvido é guardado em `Owned`.
         let handle = unsafe {
             OpenProcess(
@@ -166,7 +170,7 @@ impl Process {
     }
 
     /// Caminho do arquivo de um handle deste processo. Duplica com acesso zero: só o nome importa.
-    fn file_path(&self, value: usize) -> Option<String> {
+    pub(crate) fn file_path(&self, value: usize) -> Option<String> {
         let mut dup = HANDLE::default();
         // SAFETY: `dup` recebe o duplicado, fechado pelo `Owned`; `value` é um handle do processo.
         unsafe {
@@ -190,8 +194,32 @@ impl Process {
         final_path(dup.0)
     }
 
+    /// Fecha o handle `value` deste processo (DUPLICATE_CLOSE_SOURCE). Devolve se deu certo.
+    pub(crate) fn close_source(&self, value: usize) -> bool {
+        let mut dup = HANDLE::default();
+        // SAFETY: `dup` recebe um duplicado de vida curta, fechado logo abaixo; a origem é fechada
+        // pela própria chamada (DUPLICATE_CLOSE_SOURCE), no processo dono do handle.
+        let ok = unsafe {
+            DuplicateHandle(
+                self.handle.0,
+                HANDLE(value as *mut _),
+                GetCurrentProcess(),
+                &mut dup,
+                0,
+                false,
+                DUPLICATE_CLOSE_SOURCE,
+            )
+        }
+        .is_ok();
+        if ok {
+            // SAFETY: `dup` foi devolvido por DuplicateHandle com sucesso e nunca é usado de novo.
+            let _ = unsafe { CloseHandle(dup) };
+        }
+        ok
+    }
+
     /// Horário de criação (FILETIME) e imagem, que identificam o processo para as ações.
-    fn identity(&self) -> Option<(u64, String)> {
+    pub(crate) fn identity(&self) -> Option<(u64, String)> {
         let mut creation = FILETIME::default();
         let (mut exit, mut kernel, mut user) = (
             FILETIME::default(),
