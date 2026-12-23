@@ -26,8 +26,8 @@ Third-party material and acknowledgements
    Source: https://github.com/irusanov/ZenStates-Core and related projects.
    Files: crates/service/vendor/cpu-layouts/ (COPYING-GPL-3.0,
    COPYING-LGPL-3.0, COPYING-MPL-2.0, COPYING-MIT, amd-smu.json).
-   The license texts and the layout data are included in the installation
-   folder "licenses".
+   This data is kept in the source repository only: it is not compiled into
+   the programs nor included in the installer.
 
 4. Rust crates
    The dependencies listed in Cargo.lock are used under the licenses shown in

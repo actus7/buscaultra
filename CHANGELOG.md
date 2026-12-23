@@ -22,7 +22,7 @@ First public release of the 2.x line. If you are coming from 1.3.1, it also brin
 
 ### Changed
 - Dialogs share one layout, with a fixed title bar and the buttons always visible.
-- The installer no longer copies the PawnIO `.bin` modules loose; they are embedded in the service. The PawnIO and CPU-layout licenses are still installed.
+- The installer no longer copies the PawnIO `.bin` modules loose; they are embedded in the service. The PawnIO license is still installed.
 
 ### Fixed
 - The fan sensor probe reads the chip ID before writing anything. Some ITE chips can hang the computer when their configuration mode is entered or left. A probe that does not return is not repeated by the same version.

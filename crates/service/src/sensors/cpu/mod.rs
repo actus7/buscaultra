@@ -1,9 +1,8 @@
-//! Leituras de CPU pelo PawnIO: Intel por MSR, AMD Zen por SMN/MSR e SMU.
+//! Leituras de CPU pelo PawnIO: Intel por MSR, AMD Zen por SMN/MSR.
 //! A escolha do caminho vem do CPUID. Sem módulo carregado, nada é lido.
 
 mod amd;
 mod intel;
-mod smu;
 
 use std::time::Instant;
 
@@ -157,7 +156,6 @@ pub struct CpuSample {
 pub struct CpuReader {
     id: Identity,
     device: Device,
-    smu: Option<smu::Smu>,
     energy: EnergyBaseline,
     tctl_offset: f32,
 }
@@ -172,11 +170,9 @@ impl CpuReader {
             _ => return None,
         };
         let device = Device::open(module).ok()?;
-        let amd = id.vendor == Vendor::Amd;
         Some(Self {
             id,
             device,
-            smu: amd.then(smu::Smu::open).flatten(),
             energy: EnergyBaseline::default(),
             tctl_offset: amd_offset(&id),
         })
@@ -235,9 +231,7 @@ impl CpuReader {
             .map(|tctl| tctl - self.tctl_offset)
             .filter(|c| (-20.0..=125.0).contains(c));
         let unit = self.msr(0xC001_0299).map(|u| intel::energy_unit(u, false));
-        let power_w = self
-            .energy_from(0xC001_029B, unit, now)
-            .or_else(|| self.smu.as_ref().and_then(smu::Smu::core_watts));
+        let power_w = self.energy_from(0xC001_029B, unit, now);
         CpuSample {
             temperature_c,
             power_w,

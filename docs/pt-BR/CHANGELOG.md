@@ -21,7 +21,7 @@ Primeira versão pública da linha 2.x. Para quem vem da 1.3.1, inclui também t
 
 ### Alterado
 - As janelas de diálogo seguem um só padrão, com barra de título fixa e botões sempre visíveis.
-- O instalador não copia mais os módulos `.bin` do PawnIO soltos; eles ficam embutidos no serviço. As licenças do PawnIO e dos layouts de CPU continuam instaladas.
+- O instalador não copia mais os módulos `.bin` do PawnIO soltos; eles ficam embutidos no serviço. A licença do PawnIO continua instalada.
 
 ### Corrigido
 - A sondagem das ventoinhas lê o ID do chip antes de escrever qualquer coisa. Alguns chips ITE podem travar o computador ao entrar ou sair do modo de configuração. Uma sondagem que não volta não é repetida pela mesma versão.

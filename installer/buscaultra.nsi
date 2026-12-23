@@ -93,10 +93,6 @@ Section "BuscaUltra" SecMain
   ; PawnIO (LGPL-2.1-or-later): somente a licença. Os módulos .bin ficam embutidos no serviço (conferidos por SHA-256); o driver não é instalado aqui.
   SetOutPath "$INSTDIR\PawnIO"
   File "/oname=COPYING.txt" "..\crates\service\vendor\pawnio\COPYING"
-  ; Layouts de sensores de CPU (amd-smu é GPL-3.0-only): licenças e fonte dos dados.
-  SetOutPath "$INSTDIR\licenses"
-  File "..\crates\service\vendor\cpu-layouts\COPYING-*"
-  File "..\crates\service\vendor\cpu-layouts\amd-smu.json"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\BuscaUltra.lnk" "$INSTDIR\BuscaUltra.exe"
