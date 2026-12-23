@@ -16,6 +16,63 @@ pub const SEMIBOLD: &str = "semibold";
 
 pub const UI_SIZE: f32 = 13.0;
 
+/// Espaçamento em grade de 4 px.
+pub mod space {
+    pub const S1: f32 = 4.0;
+    pub const S2: f32 = 8.0;
+    pub const S3: f32 = 12.0;
+    pub const S4: f32 = 16.0;
+}
+
+/// Raios de canto.
+pub mod radius {
+    pub const SM: f32 = 6.0;
+    pub const MD: f32 = 10.0;
+    pub const PILL: f32 = 999.0;
+}
+
+/// Altura dos controles.
+pub mod control {
+    pub const COMPACT: f32 = 28.0;
+    pub const STD: f32 = 32.0;
+}
+
+/// Papéis tipográficos: cada texto da interface usa um destes.
+#[derive(Clone, Copy)]
+pub enum TextRole {
+    Title,
+    Body,
+    Metric,
+    Label,
+}
+
+pub fn text_font(role: TextRole) -> FontId {
+    match role {
+        TextRole::Title => semibold(15.0),
+        TextRole::Body => FontId::proportional(13.0),
+        TextRole::Metric => semibold(20.0),
+        TextRole::Label => FontId::proportional(11.0),
+    }
+}
+
+/// Tom de estado, usado por pílulas e cartões de métrica.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Danger,
+}
+
+pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
+    match tone {
+        Tone::Neutral => p.text2,
+        Tone::Accent => p.accent,
+        Tone::Success => p.ok,
+        Tone::Danger => p.danger,
+    }
+}
+
 /// Glifos de Segoe Fluent Icons usados na interface.
 pub mod icon {
     pub const SEARCH: &str = "\u{E721}";
@@ -43,6 +100,8 @@ pub mod icon {
     pub const COPY: &str = "\u{E8C8}";
     pub const LOCK: &str = "\u{E72E}";
     pub const DELETE: &str = "\u{E74D}";
+    pub const INFO: &str = "\u{E946}";
+    pub const SETTINGS: &str = "\u{E713}";
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +133,14 @@ pub struct Palette {
     pub accent_line: Color32,
     /// Texto sobre fundo `accent` (botão principal).
     pub on_accent: Color32,
+    /// Texto sobre fundo `danger` (botão perigo): tem contraste AA em qualquer tema.
+    pub on_danger: Color32,
+    /// Trilho do interruptor desligado.
+    pub switch_off: Color32,
+    /// Bolinha do interruptor.
+    pub knob: Color32,
+    /// Opção escolhida do controle segmentado.
+    pub segment_knob: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -110,6 +177,10 @@ const DARK: Palette = Palette {
     accent_soft: DERIVED,
     accent_line: DERIVED,
     on_accent: DERIVED,
+    on_danger: rgb(0x111114),
+    switch_off: rgb(0x313136),
+    knob: Color32::WHITE,
+    segment_knob: rgb(0x48484f),
 };
 
 const LIGHT: Palette = Palette {
@@ -121,20 +192,24 @@ const LIGHT: Palette = Palette {
     line: rgb(0xe2e2e7),
     text: rgb(0x1d1d1f),
     text2: rgb(0x55555c),
-    text3: rgb(0x6e6e73),
+    text3: rgb(0x636369),
     hover: rgba(0, 0, 0, 0.04),
     stripe: rgba(0, 0, 0, 0.022),
     sel: DERIVED,
     sel_line: DERIVED,
     mark_bg: rgba(255, 204, 0, 0.35),
     mark_fg: rgb(0x6b4f00),
-    danger: rgb(0xd70015),
+    danger: rgb(0xb00010),
     ok: rgb(0x248a3d),
     warn: rgb(0xb25000),
     accent: rgb(0x5b49f0),
     accent_soft: DERIVED,
     accent_line: DERIVED,
     on_accent: DERIVED,
+    on_danger: Color32::WHITE,
+    switch_off: rgb(0xe3e3e8),
+    knob: Color32::WHITE,
+    segment_knob: Color32::WHITE,
 };
 
 // ------------------------------------------------------------ destaque do Windows
@@ -188,7 +263,7 @@ fn with_accent(mut p: Palette, dark: bool) -> Palette {
     p
 }
 
-fn palette_for(dark: bool) -> Palette {
+pub(crate) fn palette_for(dark: bool) -> Palette {
     with_accent(if dark { DARK } else { LIGHT }, dark)
 }
 
@@ -329,6 +404,33 @@ mod tests {
         bytes[16..19].copy_from_slice(&[4, 5, 6]);
         assert_eq!(decode_accent(&bytes), Some([Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)]));
         assert_eq!(decode_accent(&bytes[..12]), None);
+    }
+
+    /// Razão de contraste WCAG entre duas cores.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        fn linear(v: u8) -> f32 {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        }
+        let lum = |c: Color32| 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn danger_button_text_meets_wcag_aa_in_both_themes() {
+        assert!(contrast(DARK.on_danger, DARK.danger) >= 4.5);
+        assert!(contrast(LIGHT.on_danger, LIGHT.danger) >= 4.5);
+    }
+
+    #[test]
+    fn secondary_text_meets_wcag_aa_on_main_surfaces() {
+        for p in [DARK, LIGHT] {
+            for bg in [p.bg, p.bg2, p.surface] {
+                assert!(contrast(p.text2, bg) >= 4.5, "text2 sobre {bg:?}");
+                assert!(contrast(p.text3, bg) >= 4.5, "text3 sobre {bg:?}");
+            }
+        }
     }
 
     #[test]

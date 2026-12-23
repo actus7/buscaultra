@@ -191,8 +191,8 @@ pub struct Volume {
     dir_cache: Mutex<Option<Arc<DirCache>>>,
     /// Posição de cada entrada na ordem global por nome (`NO_RANK` = mudou desde o cálculo).
     name_rank: Vec<u32>,
-    /// Entradas criadas/renomeadas desde o último cálculo da ordem.
-    pub unranked: usize,
+    /// Entradas criadas/renomeadas desde o último cálculo da ordem (podem repetir).
+    unranked: Vec<u32>,
 }
 
 pub const NO_RANK: u32 = u32::MAX;
@@ -211,7 +211,7 @@ impl Volume {
             dir_ver: 0,
             dir_cache: Mutex::new(None),
             name_rank: Vec::new(),
-            unranked: 0,
+            unranked: Vec::new(),
         };
         v.set(root_idx, NO_PARENT, "", ATTR_DIRECTORY);
         v
@@ -234,9 +234,17 @@ impl Volume {
     pub fn name_rank(&self, idx: u32) -> u32 {
         self.name_rank.get(idx as usize).copied().unwrap_or(NO_RANK)
     }
-    pub fn set_name_ranks(&mut self, ranks: Vec<u32>) {
+    /// Grava as posições calculadas. `mark` é quantas entradas pendentes já existiam
+    /// quando a ordem começou; as renomeadas depois disso ficam sem posição.
+    pub fn set_name_ranks(&mut self, mut ranks: Vec<u32>, mark: usize) {
+        self.unranked.drain(..mark);
+        for &i in &self.unranked {
+            if let Some(r) = ranks.get_mut(i as usize) {
+                *r = NO_RANK;
+            }
+        }
+        self.unranked.shrink_to_fit();
         self.name_rank = ranks;
-        self.unranked = 0;
     }
     #[inline]
     pub fn name(&self, e: &Entry) -> &str {
@@ -277,7 +285,7 @@ impl Volume {
         if let Some(r) = self.name_rank.get_mut(i) {
             *r = NO_RANK;
         }
-        self.unranked += 1;
+        self.unranked.push(idx);
         let name = &name[..floor_char_boundary(name, u16::MAX as usize)];
         let name_off = self.names.len() as u32;
         self.names.push_str(name);
@@ -610,15 +618,17 @@ impl Index {
 
     /// Itens criados/renomeados desde o último cálculo da ordem por nome.
     pub fn unranked(&self) -> usize {
-        self.volumes().iter().map(|v| read(v).unranked).sum()
+        self.volumes().iter().map(|v| read(v).unranked.len()).sum()
     }
 
     /// Recalcula a ordem global por nome (≈1 s para 7 milhões de itens).
-    /// Com ela, ordenar resultados vira comparação de inteiros.
+    /// Com ela, ordenar resultados vira comparação de inteiros. Não descarta o
+    /// resultado se o índice mudou no meio: só os itens renomeados depois da
+    /// leitura ficam sem posição (senão o recálculo nunca termina sob churn).
     pub fn rebuild_name_order(&self) {
         let generation = self.generation();
         let vols = self.volumes();
-        let order = {
+        let (order, marks) = {
             let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
             let mut ids: Vec<u64> = Vec::new();
             for g in &guards {
@@ -629,14 +639,12 @@ impl Index {
                         .map(|i| ((vol.id as u64) << 32) | i as u64),
                 );
             }
+            let marks: Vec<usize> = guards.iter().map(|g| g.unranked.len()).collect();
             crate::search::sort_by_name(&guards, &mut ids);
-            ids
+            (ids, marks)
         };
         let mut guards: Vec<_> = vols.iter().map(|v| write(v)).collect();
-        if generation != self.generation() {
-            return;
-        }
-        for vol in &mut guards {
+        for (vol, mark) in guards.iter_mut().zip(marks) {
             let id = vol.id;
             let mut ranks = vec![NO_RANK; vol.entries.len()];
             for (pos, &rid) in order.iter().enumerate() {
@@ -646,7 +654,7 @@ impl Index {
                     }
                 }
             }
-            vol.set_name_ranks(ranks);
+            vol.set_name_ranks(ranks, mark);
         }
         *write(&self.name_order) = Some((generation, Arc::new(order)));
     }
@@ -674,6 +682,28 @@ mod tests {
         v.set(2, 1, "Ana", ATTR_DIRECTORY);
         v.set(3, 2, "Relatório.PDF", 0);
         v
+    }
+
+    #[test]
+    fn rename_after_name_order_snapshot_stays_unranked() {
+        let mut v = sample();
+        // Snapshot com 3 pendências; "Ana" é renomeada depois da leitura da ordem.
+        let mark = v.unranked.len();
+        v.set(2, 1, "Ana Maria", ATTR_DIRECTORY);
+        let ranks = vec![0, 1, 2, 3, 4];
+        v.set_name_ranks(ranks, mark);
+        assert_eq!(v.name_rank(2), NO_RANK);
+        assert_eq!(v.name_rank(1), 1);
+        assert_eq!(v.unranked.len(), 1);
+    }
+
+    #[test]
+    fn pending_names_before_snapshot_are_cleared_by_rebuild() {
+        let mut v = sample();
+        let mark = v.unranked.len();
+        v.set_name_ranks(vec![0, 1, 2, 3, 4], mark);
+        assert!(v.unranked.is_empty());
+        assert_eq!(v.name_rank(3), 3);
     }
 
     #[test]

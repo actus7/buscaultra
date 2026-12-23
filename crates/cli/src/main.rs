@@ -17,7 +17,9 @@ use std::io::Write;
 use std::time::Duration;
 
 mod mcp;
+mod processes;
 mod tools;
+mod who;
 
 use buscaultra_core::agents;
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams};
@@ -41,6 +43,9 @@ fn main() {
             return;
         }
         Some("agents") => std::process::exit(agents_cmd(std::env::args().skip(2).collect())),
+        Some("ps") => std::process::exit(processes::ps(&std::env::args().skip(2).collect::<Vec<_>>())),
+        Some("kill") => std::process::exit(processes::kill(&std::env::args().skip(2).collect::<Vec<_>>())),
+        Some("who") => std::process::exit(who::who(&std::env::args().skip(2).collect::<Vec<_>>())),
         _ => {}
     }
     let mut args = std::env::args().skip(1);
@@ -90,6 +95,7 @@ fn main() {
         options: opts,
         sort,
         descending: desc,
+        then_by: Vec::new(),
         offset: 0,
         count: 0,
         snapshot: None,

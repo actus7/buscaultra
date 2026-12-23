@@ -4,6 +4,7 @@
 //! não carregadas (Ctrl+A), que são buscadas com o mesmo `snapshot`.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use buscaultra_core::protocol::SearchParams;
@@ -73,6 +74,8 @@ pub enum Outcome {
     Clipboard(String, String),
     /// Algo mudou no disco: atualizar a busca (preservando a seleção).
     Refresh(String),
+    /// Exclusão recusada por arquivo em uso: oferecer a exclusão forçada destes caminhos.
+    Locked { paths: Vec<String>, message: String },
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -119,11 +122,18 @@ fn run(action: Action, rows: Vec<Row>, hwnd: isize) -> Outcome {
             };
             Ok(Outcome::Clipboard(text.join("\r\n"), info))
         }
-        Action::Delete { permanent } => {
-            let deleted = shell::delete(&paths, permanent)?;
-            let info = if !deleted { String::new() } else if permanent { "Excluído".into() } else { "Movido para a Lixeira".into() };
-            Ok(Outcome::Refresh(info))
-        }
+        Action::Delete { permanent } => match shell::delete(&paths, permanent) {
+            Ok(deleted) => {
+                let info = if !deleted { String::new() } else if permanent { "Excluído".into() } else { "Movido para a Lixeira".into() };
+                Ok(Outcome::Refresh(info))
+            }
+            // Em uso: a interface oferece a exclusão forçada só para o que ainda existe.
+            Err(failure) if failure.locked => {
+                let still_there = paths.into_iter().filter(|p| Path::new(p).exists()).collect();
+                Ok(Outcome::Locked { paths: still_there, message: failure.message })
+            }
+            Err(failure) => Err(failure.message),
+        },
         Action::Rename(name) => shell::rename(&first()?.full_path(), &name).map(|_| Outcome::Refresh("Renomeado".into())),
     })();
     result.unwrap_or_else(Outcome::Error)

@@ -4,9 +4,9 @@
 
 ## Overview
 
-Three executables:
+Main executables:
 
-1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory and answers searches.
+1. **`buscaultra-service.exe`**: Windows service (LocalSystem). Keeps the index in memory, answers searches and runs the privileged task manager operations.
 2. **`BuscaUltra.exe`**: unprivileged egui/eframe app, 100% Rust (no WebView). Interface, tray icon, global hotkey and file actions.
 3. **`bu.exe`**: command-line client. `bu mcp` runs an MCP server for AI agents, with file search and code navigation.
 
@@ -72,9 +72,36 @@ Languages: Rust, TypeScript, TSX, JavaScript, Python, C#, Go and Java. Other tex
 3. **Treemap.** The GUI lays the tree out with the *squarified* algorithm (Bruls, Huizing and van Wijk) and shades it as a *cushion treemap* (van Wijk and van de Wetering): each level adds a parabola in x and y, and each pixel is lit by an oblique light. The image is computed on the CPU only when the data or the size changes and shown as a texture; labels, hover and selection are drawn on top.
 4. **Live.** In Space mode, when the status poll brings a new `generation`, the GUI asks again (at most every 2 s), keeping the folder, the selection and the expanded tree.
 
+## Task manager (`crates/sys`, `crates/view`)
+
+- **`sys`** reads the system and runs the actions, with no UI. A sampler thread takes snapshots of CPU, memory, disks, network, GPUs, NPU, battery and processes. Its cadence follows the visible tab; rules keep running while the tab is hidden. Modules: `process` (model, identity, collection, I/O rates, network per process), `hardware` (CPU topology, memory, disk, GPU, NVML loaded at runtime from `System32`, battery), `connections`, `services`, `startup`, `filelock`, `history` and `actions`.
+- **`view`** has pure logic with no Windows calls: formatting, the process model (groups by apps, background and Windows; tree by PPID with cycle protection; per-user views; natural-order sort; selection by `ProcessKey`, not by row index) and the connection grouping. It is tested without a real system.
+- **Process identity.** Every action carries `ProcessRef { pid, birth }`. The action opens the process and checks the start time; a reused PID returns `Changed` instead of acting on the wrong process. Critical processes, the PID 0 and 4 and the app itself are refused (`Refused`).
+- **Network per process** (`sys/src/process/net_meter.rs`): a meter with an injected clock. It keeps a lease of 15 s, coalesces requests (at least 250 ms apart, 2 s TTL) and turns byte counters into rates per PID. The service and the elevated app share it.
+- **Rules** (`rules.json`) apply priority and efficiency mode to processes by name. The sampler applies them on each cycle.
+- **History.** One file per day under the data folder, with corrupt-tail recovery. Every 5 s the record holds the CPU, memory, disk, network, GPU and the heaviest processes. Minute summaries replace the detailed samples after 7 days; the 30-day and 2 GiB limits are enforced.
+
+## Privileged service (`crates/service`, `crates/core/src/privileged.rs`)
+
+The same service now also runs the task manager operations (protocol version 2).
+
+- **Authorization.** The pipe checks the caller by impersonation: an elevated administrator or the account that installed the service. The client verifies the server PID before it sends requests.
+- **Calls.** Task manager switches are sent to the service through `call_action` (`gui/src/service/action.rs`), only over a connection whose server PID the SCM confirmed. Calls run off the UI thread.
+- **Operations** (`service/src/ops.rs`): end process or tree, priority, efficiency mode, suspend, rules, service control and start type, close TCP connection, SMART details, handle search for "who is using" and sensor status, driver status and install, and the per-process network snapshot. The network snapshot uses a global ETW session that the service closes when its lease ends (`service/src/network.rs`). It is not validated against a real ETW session yet.
+- **Force delete** (`service/src/force_delete.rs`). Resolves the real path first (`..`, short names and junctions), refuses protected folders before and after resolving, and holds each folder open without delete sharing so nobody can swap it for a link. Order: close the handles (or end the holders), POSIX delete, take ownership and retry, schedule for the next restart. Links are removed without touching their target. There is no undo.
+- **Hardware drivers** (`service/src/driver/`). The six PawnIO modules are embedded in the service binary (`include_bytes!`). Their SHA-256 is checked against `manifest.json` before each load. `DriverInstall` runs only after the user clicks the button in System, with a warning first. It downloads the installer from a fixed HTTPS URL with `curl.exe`, checks size and SHA-256 from `installer.json`, and runs it with `-install -silent` in a new folder inside the service data folder (protected for SYSTEM and Administrators) that is removed afterwards. The installer stays open with read-only sharing from the hash check until it finishes. Nothing is installed by the installer script or by tests.
+- **Sensors** (`service/src/sensors/`). CPU identity by CPUID, temperatures per core and package (Intel DTS, AMD Tctl via SMN), power (RAPL), clock, fans (13-bit format), and Nuvoton NCT67xx through LpcIO. Reads are cached (minimum 500 ms, TTL 3 s). The reader is released after 65 s without requests. The Super I/O board driver only changes bank selectors and the I/O lock, and never touches PWM. It reads the chip ID before sending any key and leaves unknown chips that already answer alone; a mark on disk stops a probe that hung the computer from running again in the same version.
+- **Task manager replacement.** Optional replacement of `taskmgr.exe` through IFEO, with a journaled restore (`buscaultra-taskmgr-recover.exe`). Administrator start uses a per-account scheduled task. Both are opt-in in the settings.
+
 ## Interface (`crates/gui`)
 
 egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly, with no IPC bridge.
+
+Tabs: Search, Space, Processes, Performance, History, Connections, Services and Startup. Each tab is a module under `crates/gui/src/app/` (for example `processes`, `performance`, `history`, `connections`, `services`, `startup`). `--tab <nome>` opens a tab directly. Ctrl+1..8 switch tabs. The top search box filters every tab. Search, Processes, Connections, Services and Startup export to CSV.
+
+- **Performance and processes.** The Performance tab shows a "Sensors" section in the CPU panel, fed every 2 s by `SensorFeed` only while that tab is open. The Processes tab fills the Network column from `NetFeed` (`processes/net_data.rs`), which asks the service or, when the app is elevated, measures locally. Without data, the column shows `—`.
+- **System (Settings).** The System page shows the service state (running, version, protocol, authorization for this account), the PawnIO driver state with "Install PawnIO…", the Task Manager replacement, and "Start as administrator without UAC". The Run new task dialog keeps a history of up to 10 entries and can run as administrator.
+- **Shell.** `shell/` holds the tray icon (live CPU), the desktop and taskbar monitors (never take focus) and the Ctrl+Alt+Esc hotkey, which shows or hides the window.
 
 - **List:** custom and virtualized. The scroll position is kept in `f64` rows, because `f32` loses precision with millions of rows. Pages of 200 rows are requested on demand from a worker thread, which discards stale responses and coalesces searches (`service.rs`, `results.rs`, `list.rs`).
 - **Icons and thumbnails:** shell icons in batches (`SHGetFileInfo`); thumbnails through `IShellItemImageFactory`, the same ones Explorer uses. Both load on threads and arrive as RGBA textures.
@@ -82,7 +109,7 @@ egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly
 - **System integration:** tray icon (`tray-icon`), global hotkey (`global-hotkey`) and drag to Explorer (`drag`).
 - **Single instance:** the local pipe `\\.\pipe\BuscaUltra-ui-<session>` acts as the lock (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and forwards `--folder` and `--search` from new launches.
 - **Preferences:** stored in `%APPDATA%\BuscaUltra\prefs.json`. "Start with Windows" writes `HKCU\...\Run` with `--hidden`.
-- **Update check (`update.rs`):** queries the latest GitHub release about 10 s after start and then every 30 minutes, through the Windows `curl.exe`. If the version is newer, the interface shows an Update button. Clicking it downloads the `*_x64-setup.exe` asset from `github.com`, checks that its size matches the size the API announced, and runs it elevated with `/S /RELAUNCH` (silent install, then the app reopens). Nothing is installed without the click.
+- **Update check (`update.rs`):** queries the latest GitHub release about 10 s after start and then every 30 minutes, through the Windows `curl.exe`. If the version is newer, the interface shows an Update button. Clicking it downloads the `*_x64-setup.exe` asset from `github.com`, checks its size and its SHA-256 against the release's `SHA256SUMS.txt`, keeps it open without sharing writes or deletes, and runs it elevated with `/S /RELAUNCH` (silent install, then the app reopens). Nothing is installed without the click.
 
 ## Configuration and security
 
@@ -96,3 +123,6 @@ egui/eframe (OpenGL, `glow` backend), calling the service and the shell directly
 - Queries that return the whole index sort millions of items. Searches reuse the name order while it matches the index generation.
 - Folder sizes are not computed.
 - The name index is rebuilt when the service starts (reading the MFT takes a few seconds). It is not stored on disk. Only the content index is persisted.
+- Sensors are implemented but not validated on real hardware. Without the PawnIO driver, every value shows `—`. AMD clock is `None` (no per-model PPT tables). Intel clock is approximate (ratio from `PERF_STATUS`, no APERF/MPERF). Only processor group 0 is read (up to 64 logical processors). There is no iGPU reading through MCHBAR. There is no `Global\Access_PCI` lock for concurrent SMN access.
+- Per-process network uses only the PID as the key (`ProcessNetwork` has no start time on the wire). Counters are deltas, so a reused PID does not inherit old traffic. It is not validated against real ETW.
+- CPU P/E classification depends on topology data that not every machine provides; without it, all cores are one type.

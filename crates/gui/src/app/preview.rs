@@ -13,7 +13,8 @@ use eframe::egui::{self, RichText};
 use super::App;
 use crate::actions::{Action, RowSource, TextKind};
 use crate::service::Service;
-use crate::{format, icons, shell, theme};
+use crate::{icons, shell, theme};
+use buscaultra_view::format;
 
 const SINGLE_DELAY: Duration = Duration::from_millis(90);
 const MULTI_DELAY: Duration = Duration::from_millis(60);

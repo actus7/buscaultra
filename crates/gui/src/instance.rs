@@ -61,10 +61,78 @@ fn pipe_name() -> Vec<u16> {
     format!(r"\\.\pipe\BuscaUltra-ui-{dev}{session}").encode_utf16().chain([0]).collect()
 }
 
+/// SID textual do usuário deste processo (o mesmo elevado ou não).
+fn user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = std::ptr::null_mut();
+    // SAFETY: pseudo-handle do próprio processo; o token é fechado abaixo.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let mut buf = [0u64; 64]; // 512 bytes, alinhado: sobra para TOKEN_USER + SID
+    let mut len = 0u32;
+    // SAFETY: buffer válido do tamanho informado.
+    let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), 512, &mut len) } != 0;
+    // SAFETY: token aberto acima.
+    unsafe { CloseHandle(token) };
+    if !ok {
+        return None;
+    }
+    // SAFETY: GetTokenInformation preencheu um TOKEN_USER no início do buffer.
+    let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut text = std::ptr::null_mut();
+    // SAFETY: SID válido dentro de `buf`; a string é liberada com LocalFree.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return None;
+    }
+    // SAFETY: string terminada em zero alocada pelo Windows.
+    let out = unsafe {
+        let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        s
+    };
+    Some(out)
+}
+
+/// DACL do pipe: o próprio usuário escreve mesmo quando a instância dona está
+/// elevada (a DACL padrão de um token elevado só libera Administradores), e o
+/// rótulo médio deixa a instância normal escrever num pipe de processo elevado.
+fn pipe_sddl(sid: &str) -> String {
+    format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)")
+}
+
 fn create(name: &[u16], first: bool) -> Option<isize> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
     let flags = PIPE_ACCESS_INBOUND | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-    // SAFETY: `name` termina em zero; atributos de segurança nulos = DACL padrão
-    // (só o dono escreve).
+    let mut sd = std::ptr::null_mut();
+    if let Some(sid) = user_sid() {
+        let sddl: Vec<u16> = pipe_sddl(&sid).encode_utf16().chain([0]).collect();
+        // SAFETY: SDDL terminada em zero; o descritor é liberado com LocalFree abaixo.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut())
+        } != 0;
+        if !ok {
+            sd = std::ptr::null_mut();
+        }
+    }
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    // Sem descritor (falha improvável), cai na DACL padrão.
+    let attrs_ptr = if sd.is_null() { std::ptr::null() } else { &attrs as *const SECURITY_ATTRIBUTES };
+    // SAFETY: `name` termina em zero; `attrs` vive até o fim da chamada.
     let h = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
@@ -74,9 +142,13 @@ fn create(name: &[u16], first: bool) -> Option<isize> {
             0,
             MAX_MESSAGE as u32,
             0,
-            std::ptr::null(),
+            attrs_ptr,
         )
     };
+    if !sd.is_null() {
+        // SAFETY: alocado por ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(sd) };
+    }
     (h != INVALID_HANDLE_VALUE).then_some(h as isize)
 }
 
@@ -180,6 +252,15 @@ pub fn launch_from_args(args: &[String]) -> Option<Launch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_lets_the_same_user_write_even_from_an_elevated_owner() {
+        let sid = user_sid().expect("SID do usuário atual");
+        assert!(sid.starts_with("S-1-"));
+        let sddl = pipe_sddl(&sid);
+        assert!(sddl.contains(&format!("(A;;GRGW;;;{sid})")));
+        assert!(sddl.ends_with("S:(ML;;NW;;;ME)"));
+    }
 
     #[test]
     fn last_launch_argument_wins() {

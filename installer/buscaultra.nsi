@@ -1,5 +1,5 @@
 ﻿; Instalador do BuscaUltra (NSIS 3, Unicode). Gerado por scripts\build.ps1:
-;   makensis /DVERSION=1.1.0 /DSRC=<pasta dos .exe> /DLICENSES=<THIRD_PARTY_LICENSES.html> /DOUTFILE=<saída> installer\buscaultra.nsi
+;   makensis /DVERSION=2.0.0 /DSRC=<pasta dos .exe> /DLICENSES=<THIRD_PARTY_LICENSES.html> /DOUTFILE=<saída> installer\buscaultra.nsi
 ; Usa a mesma chave de desinstalação e pasta da antiga versão Tauri, então
 ; instalar por cima atualiza sem duplicar a entrada em "Aplicativos".
 
@@ -12,7 +12,7 @@ RequestExecutionLevel admin
   !error "Passe /DVERSION=x.y.z"
 !endif
 !ifndef SRC
-  !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe e buscaultra-service.exe>"
+  !error "Passe /DSRC=<pasta com BuscaUltra.exe, bu.exe, buscaultra-service.exe e buscaultra-handles.exe>"
 !endif
 !ifndef LICENSES
   !error "Passe /DLICENSES=<THIRD_PARTY_LICENSES.html gerado pelo cargo about>"
@@ -84,8 +84,16 @@ Section "BuscaUltra" SecMain
   File "${SRC}\BuscaUltra.exe"
   File "${SRC}\bu.exe"
   File "${SRC}\buscaultra-service.exe"
+  File "${SRC}\buscaultra-handles.exe"
+  File "${SRC}\buscaultra-taskmgr-launcher.exe"
+  File "${SRC}\buscaultra-taskmgr-recover.exe"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
+  File "/oname=NOTICE.txt" "..\NOTICE"
+  ; PawnIO (LGPL-2.1-or-later): somente a licença. Os módulos .bin ficam embutidos no serviço (conferidos por SHA-256); o driver não é instalado aqui.
+  SetOutPath "$INSTDIR\PawnIO"
+  File "/oname=COPYING.txt" "..\crates\service\vendor\pawnio\COPYING"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\BuscaUltra.lnk" "$INSTDIR\BuscaUltra.exe"
 
@@ -163,6 +171,13 @@ Section "Uninstall"
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
   Pop $0
+  ; Devolve o Gerenciador de Tarefas e remove o início como administrador
+  ; antes de apagar os arquivos (senão taskmgr.exe apontaria para o nada).
+  nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" cleanup'
+  Pop $0
+  StrCmp $0 0 +3
+  DetailPrint "Não foi possível restaurar o Gerenciador de Tarefas ($0)."
+  Abort
   nsExec::ExecToLog '"$INSTDIR\buscaultra-service.exe" uninstall'
   Pop $0
   StrCmp $0 0 +3
@@ -179,8 +194,15 @@ Section "Uninstall"
   Delete "$INSTDIR\BuscaUltra.exe"
   Delete "$INSTDIR\bu.exe"
   Delete "$INSTDIR\buscaultra-service.exe"
+  Delete "$INSTDIR\buscaultra-handles.exe"
+  Delete "$INSTDIR\buscaultra-taskmgr-launcher.exe"
+  Delete "$INSTDIR\buscaultra-taskmgr-recover.exe"
+  RMDir /r "$INSTDIR\Privileged"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_LICENSES.html"
+  Delete "$INSTDIR\NOTICE.txt"
+  RMDir /r "$INSTDIR\PawnIO"
+  RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTKEY}"

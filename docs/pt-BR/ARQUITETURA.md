@@ -4,9 +4,9 @@
 
 ## Visão geral
 
-Três executáveis:
+Executáveis principais:
 
-1. **`buscaultra-service.exe`**: serviço Windows (LocalSystem). Mantém o índice em memória e responde buscas.
+1. **`buscaultra-service.exe`**: serviço Windows (LocalSystem). Mantém o índice em memória, responde buscas e executa as operações privilegiadas do gerenciador de tarefas.
 2. **`BuscaUltra.exe`**: aplicativo egui/eframe sem privilégios, 100% Rust (sem WebView). Interface, bandeja, atalho global e ações sobre arquivos.
 3. **`bu.exe`**: cliente de linha de comando. `bu mcp` executa um servidor MCP para agentes de IA, com busca de arquivos e navegação de código.
 
@@ -72,9 +72,35 @@ Linguagens: Rust, TypeScript, TSX, JavaScript, Python, C#, Go e Java. Os demais 
 3. **Treemap.** A interface distribui a árvore com o algoritmo *squarified* (Bruls, Huizing e van Wijk) e aplica o relevo de *cushion treemaps* (van Wijk e van de Wetering): cada nível soma uma parábola em x e em y, e cada pixel é iluminado por uma luz oblíqua. A imagem é calculada na CPU só quando os dados ou o tamanho mudam e exibida como textura; rótulos, destaque do mouse e seleção são desenhados por cima.
 4. **Ao vivo.** No modo Espaço, quando a consulta de status traz uma `generation` nova, a interface pede de novo (no máximo a cada 2 s), mantendo a pasta, a seleção e a árvore aberta.
 
+## Gerenciador de tarefas (`crates/sys`, `crates/view`)
+
+- **`sys`** lê o sistema e executa as ações, sem interface. Uma thread de coleta tira fotografias de CPU, memória, discos, rede, GPUs, NPU, bateria e processos. A cadência segue a aba visível; as regras continuam rodando com a aba oculta. Módulos: `process` (modelo, identidade, coleta, taxas de E/S, rede por processo), `hardware` (topologia de CPU, memória, disco, GPU, NVML carregado em tempo de execução de `System32`, bateria), `connections`, `services`, `startup`, `filelock`, `history` e `actions`.
+- **`view`** tem lógica pura, sem chamadas ao Windows: formatação, modelo de processos (agrupa em aplicativos, segundo plano e Windows; árvore por PPID com proteção contra ciclos; visões por usuário; ordenação em ordem natural; seleção por `ProcessKey`, não por índice de linha) e agrupamento de conexões. Testado sem sistema real.
+- **Identidade do processo.** Cada ação leva `ProcessRef { pid, birth }`. A ação abre o processo e confere o horário de início; um PID reutilizado devolve `Changed` em vez de agir no processo errado. Processos críticos, PID 0 e 4 e o próprio aplicativo são recusados (`Refused`).
+- **Regras** (`rules.json`) aplicam prioridade e modo de eficiência a processos pelo nome. A coleta as aplica a cada ciclo.
+- **Histórico.** Um arquivo por dia na pasta de dados, com recuperação de final corrompido. A cada 5 s o registro guarda CPU, memória, disco, rede, GPU e os processos mais pesados. Resumos por minuto substituem as amostras detalhadas após 7 dias; os limites de 30 dias e 2 GiB são aplicados.
+
+## Serviço privilegiado (`crates/service`, `crates/core/src/privileged.rs`)
+
+O mesmo serviço também executa as operações do gerenciador de tarefas (versão de protocolo 2).
+
+- **Autorização.** O pipe confere o cliente por representação: um administrador elevado ou a conta que instalou o serviço. O cliente confere o PID do servidor antes de enviar requisições.
+- **Chamadas.** As ativações do Gerenciador de Tarefas vão ao serviço por `call_action` (`gui/src/service/action.rs`), só por uma conexão cujo PID do servidor foi conferido pelo SCM. As chamadas rodam fora da thread da interface.
+- **Operações** (`service/src/ops.rs`): encerrar processo ou árvore, prioridade, modo de eficiência, suspender, regras, controle e tipo de inicialização de serviços, fechar conexão TCP, detalhes SMART, busca de handles para "quem está usando" e estado dos sensores, estado e instalação do driver e a fotografia da rede por processo. A rede usa uma sessão ETW global, que o serviço fecha quando a concessão vence (`service/src/network.rs`). Ainda não foi validada contra uma sessão ETW real.
+- **Exclusão forçada** (`service/src/force_delete.rs`). Resolve primeiro o caminho real (`..`, nomes curtos e junctions), recusa pastas protegidas antes e depois de resolver, e mantém cada pasta aberta sem permitir exclusão para ninguém trocá-la por um link. Ordem: fechar os handles (ou encerrar os donos), exclusão POSIX, tomar posse e tentar de novo, agendar para o reinício. Links saem sem tocar no destino. Não há desfazer.
+- **Drivers de hardware** (`service/src/driver/`). Os seis módulos PawnIO ficam embutidos no binário do serviço (`include_bytes!`). O SHA-256 de cada um é conferido com `manifest.json` antes de cada carga. `DriverInstall` roda só depois de o usuário clicar no botão da página Sistema, com aviso antes. Ele baixa o instalador de uma URL HTTPS fixa com `curl.exe`, confere tamanho e SHA-256 de `installer.json` e executa `-install -silent` em uma pasta nova dentro da pasta de dados do serviço (protegida para SYSTEM e Administradores), removida depois. Enquanto dura a verificação e a execução, o instalador fica aberto só para leitura. Nem o script do instalador nem os testes instalam o driver.
+- **Sensores** (`service/src/sensors/`). Identidade da CPU por CPUID, temperaturas por núcleo e do pacote (DTS Intel, Tctl AMD via SMN), potência (RAPL), clock, ventoinhas (formato de 13 bits) e Nuvoton NCT67xx pelo LpcIO. As leituras são guardadas em cache (mínimo de 500 ms, TTL de 3 s). O leitor é solto após 65 s sem pedidos. O driver da placa só altera seletores de banco e a trava de E/S, e nunca mexe no PWM.
+- **Substituição do Gerenciador de Tarefas.** Substituição opcional do `taskmgr.exe` por IFEO, com restauração registrada em diário (`buscaultra-taskmgr-recover.exe`). A inicialização como administrador usa uma tarefa agendada por conta. As duas são opcionais, nas configurações.
+
 ## Interface (`crates/gui`)
 
 egui/eframe (OpenGL, backend `glow`), chamando o serviço e o shell diretamente, sem ponte de IPC.
+
+Abas: Busca, Espaço, Processos, Desempenho, Histórico, Conexões, Serviços e Inicialização. Cada aba é um módulo em `crates/gui/src/app/` (por exemplo `processes`, `performance`, `history`, `connections`, `services`, `startup`). `--tab <nome>` abre uma aba direto. Ctrl+1..8 alternam as abas. A caixa de busca do topo filtra todas as abas. Busca, Processos, Conexões, Serviços e Inicialização exportam para CSV.
+
+- **Desempenho e processos.** A aba Desempenho mostra a seção "Sensores" no painel da CPU, atualizada a cada 2 s por `SensorFeed`, só com essa aba aberta. A aba Processos preenche a coluna Rede com `NetFeed` (`processes/net_data.rs`), que pede ao serviço ou, com o app elevado, mede localmente. Sem dado, a coluna mostra `—`.
+- **Sistema (Configurações).** A página Sistema mostra o estado do serviço (em execução, versão, protocolo, autorização desta conta), o estado do driver PawnIO com "Instalar PawnIO…", a substituição do Gerenciador de Tarefas e "Iniciar como administrador sem UAC". O diálogo Executar nova tarefa guarda um histórico de até 10 itens e pode executar como administrador.
+- **Shell.** `shell/` reúne o ícone da bandeja (CPU ao vivo), os monitores de área de trabalho e de barra (nunca roubam o foco) e o atalho Ctrl+Alt+Esc, que mostra ou oculta a janela.
 
 - **Lista:** própria e virtualizada. A posição de rolagem fica em linhas `f64`, porque `f32` perde precisão com milhões de linhas. Páginas de 200 linhas são pedidas sob demanda a uma thread de trabalho, que descarta respostas antigas e coalesce buscas (`service.rs`, `results.rs`, `list.rs`).
 - **Ícones e miniaturas:** ícones do shell em lote (`SHGetFileInfo`); miniaturas via `IShellItemImageFactory`, as mesmas do Explorer. Ambos carregam em threads e chegam como texturas RGBA.
@@ -82,7 +108,7 @@ egui/eframe (OpenGL, backend `glow`), chamando o serviço e o shell diretamente,
 - **Sistema:** bandeja (`tray-icon`), atalho global (`global-hotkey`) e arrastar para o Explorer (`drag`).
 - **Instância única:** o pipe local `\\.\pipe\BuscaUltra-ui-<sessão>` faz a trava (`FILE_FLAG_FIRST_PIPE_INSTANCE`) e repassa `--folder`/`--search` de novas execuções.
 - **Preferências:** ficam em `%APPDATA%\BuscaUltra\prefs.json`. "Iniciar com o Windows" usa `HKCU\…\Run` com `--hidden`.
-- **Verificação de atualização (`update.rs`):** consulta a última release no GitHub cerca de 10 s após a abertura e depois a cada 30 minutos, pelo `curl.exe` do Windows. Se a versão for mais nova, a interface mostra o botão Atualizar. Ao clicar, ele baixa o instalador `*_x64-setup.exe` do `github.com`, confere se o tamanho bate com o anunciado pela API e o executa elevado com `/S /RELAUNCH` (instalação silenciosa, e o app reabre). Nada é instalado sem o clique.
+- **Verificação de atualização (`update.rs`):** consulta a última release no GitHub cerca de 10 s após a abertura e depois a cada 30 minutos, pelo `curl.exe` do Windows. Se a versão for mais nova, a interface mostra o botão Atualizar. Ao clicar, ele baixa o instalador `*_x64-setup.exe` do `github.com`, confere o tamanho e o SHA-256 com o `SHA256SUMS.txt` da release, mantém o arquivo aberto sem permitir escrita nem exclusão e o executa elevado com `/S /RELAUNCH` (instalação silenciosa, e o app reabre). Nada é instalado sem o clique.
 
 ## Configuração e segurança
 
@@ -95,4 +121,7 @@ egui/eframe (OpenGL, backend `glow`), chamando o serviço e o shell diretamente,
 - Hard links: apenas um nome por registro da MFT é indexado.
 - Consultas que retornam o índice inteiro ordenam milhões de itens. Buscas reaproveitam a ordem por nome enquanto ela corresponde à geração do índice.
 - Tamanho de pastas não é calculado.
+- Os sensores estão implementados, mas não foram validados em hardware real. Sem o driver PawnIO, todos os valores aparecem como `—`. O clock AMD é `None` (não há tabelas PPT por modelo). O clock Intel é aproximado (razão de `PERF_STATUS`, sem APERF/MPERF). Só o grupo 0 de processadores é lido (até 64 lógicos). Não há leitura da iGPU por MCHBAR. Não há trava `Global\Access_PCI` para o acesso SMN concorrente.
+- A rede por processo usa só o PID como chave (`ProcessNetwork` não tem horário de início no protocolo). Os contadores são deltas, então um PID reaproveitado não herda tráfego antigo. Não foi validada contra ETW real.
+- A classificação de núcleos P/E depende de dados de topologia que nem toda máquina fornece; sem eles, todos os núcleos são de um tipo.
 - O índice de nomes é reconstruído quando o serviço inicia (a leitura da MFT leva poucos segundos); ele não fica em disco. Só o índice de conteúdo é persistido.

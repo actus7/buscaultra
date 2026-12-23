@@ -110,6 +110,7 @@ impl Query<'_> {
                 options: SearchOptions::default(),
                 sort: self.sort,
                 descending: self.descending,
+                then_by: Vec::new(),
                 offset: rows.len(),
                 count: MAX_ROWS.min(self.cap - rows.len()),
                 snapshot: None,

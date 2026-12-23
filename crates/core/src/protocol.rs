@@ -4,21 +4,38 @@
 //! tamanho (u32 little-endian).
 
 use std::io::{self, Read, Write};
+use std::os::windows::io::OwnedHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::ServiceConfig;
+use crate::pipe::Pipe;
+use crate::privileged::{ActionError, AdminStartupStatus, DiskDetails, DriverStatus, HandleReport, NetworkSnapshot, PriorityLevel, ProcessRef, SensorSnapshot, ServiceOp, ServiceStartKind, TaskManagerStatus};
 use crate::query::SearchOptions;
 use crate::search::{Row, SortField};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\buscaultra";
+
+/// Nome do pipe usado por servidor e cliente. Só builds com a feature `test-pipe`
+/// aceitam trocar o nome (`BUSCAULTRA_TEST_PIPE`), para testes ponta a ponta.
+pub fn pipe_name() -> String {
+    #[cfg(feature = "test-pipe")]
+    if let Ok(name) = std::env::var("BUSCAULTRA_TEST_PIPE") {
+        return name;
+    }
+    PIPE_NAME.to_string()
+}
+/// Nome do serviço no SCM (o cliente confere o PID do servidor contra ele).
+pub const SERVICE_NAME: &str = "BuscaUltra";
 /// Limite para mensagens vindas de clientes (proteção do serviço).
 pub const MAX_REQUEST: usize = 1 << 20;
 /// Limite para respostas (exportações grandes).
 pub const MAX_RESPONSE: usize = 512 << 20;
 /// Máximo de linhas por página.
 pub const MAX_ROWS: usize = 5000;
+/// Versão do protocolo. Sobe quando uma mudança quebra a compatibilidade.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchParams {
@@ -31,6 +48,10 @@ pub struct SearchParams {
     pub sort: SortField,
     #[serde(default)]
     pub descending: bool,
+    /// Chaves de desempate depois de `sort`/`descending`, em ordem de prioridade.
+    /// Serviços antigos ignoram este campo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub then_by: Vec<(SortField, bool)>,
     #[serde(default)]
     pub offset: usize,
     #[serde(default = "default_count")]
@@ -41,6 +62,13 @@ pub struct SearchParams {
     /// esta chave pode ser cancelada). `None` = não cancelável.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_key: Option<u64>,
+}
+
+impl SearchParams {
+    /// Todas as chaves de ordenação: a principal seguida das de desempate.
+    pub fn sort_keys(&self) -> Vec<(SortField, bool)> {
+        std::iter::once((self.sort, self.descending)).chain(self.then_by.iter().copied()).collect()
+    }
 }
 
 /// Erro de uma busca interrompida por [`Request::Cancel`].
@@ -75,6 +103,8 @@ pub struct SpaceResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// Handshake de versão. Serviços antigos não conhecem este pedido e fecham o pipe.
+    Hello { proto: u32 },
     Search(SearchParams),
     /// Interrompe a busca de conteúdo em andamento com esta `cancel_key`.
     Cancel { key: u64 },
@@ -88,6 +118,54 @@ pub enum Request {
     GetConfig,
     SetConfig { config: ServiceConfig },
     Rescan,
+    /// Encerra um processo (e, com `tree`, a árvore dele). Exige autorização do chamador.
+    Terminate { target: ProcessRef, tree: bool },
+    Priority { target: ProcessRef, level: PriorityLevel },
+    Efficiency { target: ProcessRef, on: bool },
+    Suspend { target: ProcessRef, suspend: bool },
+    ApplyRule { target: ProcessRef, priority: Option<PriorityLevel>, efficiency: Option<bool> },
+    ControlService { name: String, op: ServiceOp },
+    ServiceStartType { name: String, start: ServiceStartKind },
+    CloseConnection { local_address: String, local_port: u16, remote_address: String, remote_port: u16 },
+    FindHandles { paths: Vec<String> },
+    NetworkSnapshot,
+    DiskDetails { index: u32 },
+    SensorSnapshot,
+    DriverStatus,
+    DriverInstall,
+    TaskManagerStatus,
+    TaskManagerEnable,
+    TaskManagerDisable,
+    AdminStartupStatus,
+    AdminStartupEnable,
+    AdminStartupDisable,
+    /// Exclusão forçada (permanente) de arquivos/pastas em uso ou bloqueados. `kill` encerra
+    /// antes os processos donos não críticos. Serviços antigos não conhecem este pedido.
+    ForceDelete {
+        paths: Vec<String>,
+        #[serde(default)]
+        kill: bool,
+    },
+}
+
+/// Resultado da exclusão forçada de um caminho.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ForceResult {
+    /// Removido agora.
+    Removed,
+    /// Bloqueado: será removido na próxima inicialização do Windows.
+    AtReboot,
+    /// Recusado antes de agir (caminho protegido, processo crítico...).
+    Refused { reason: String },
+    /// Falhou em todas as etapas.
+    Failed { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForceOutcome {
+    pub path: String,
+    pub result: ForceResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -149,12 +227,24 @@ pub struct ContentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    Hello { proto: u32, version: String },
     Search(SearchResponse),
     Status(StatusResponse),
     Space(SpaceResponse),
     Config { config: ServiceConfig },
     Ok,
     Error { message: String },
+    /// Falha estruturada de uma operação privilegiada.
+    Failed { error: ActionError },
+    Network(NetworkSnapshot),
+    DiskDetails(DiskDetails),
+    Sensors(SensorSnapshot),
+    Handles(HandleReport),
+    Driver(DriverStatus),
+    TaskManager(TaskManagerStatus),
+    AdminStartup(AdminStartupStatus),
+    /// Um resultado por caminho pedido, na mesma ordem.
+    ForceDeleted { results: Vec<ForceOutcome> },
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
@@ -190,14 +280,18 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R, max: usize) 
     serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Cliente síncrono do serviço.
+/// Tempo máximo de uma chamada ao serviço (pedido e resposta). Fica acima do prazo de
+/// varredura do serviço (`SCAN_TIMEOUT`, 60 s em `ops.rs`), para o serviço responder
+/// "demorou demais" antes de o cliente desistir.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Cliente síncrono do serviço. O pipe é aberto com E/S sobreposta para que cada chamada tenha prazo.
 pub struct Client {
-    pipe: std::fs::File,
+    pipe: Pipe,
 }
 
 #[cfg(windows)]
-fn validate_pipe_owner(pipe: &std::fs::File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
+fn validate_pipe_owner(pipe: &Pipe) -> io::Result<()> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -207,7 +301,7 @@ fn validate_pipe_owner(pipe: &std::fs::File) -> io::Result<()> {
     let mut descriptor = null_mut();
     // SAFETY: o pipe permite READ_CONTROL e o descritor retornado mantém o SID vivo.
     let result = unsafe {
-        GetSecurityInfo(pipe.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+        GetSecurityInfo(pipe.raw(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
             &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor)
     };
     if result != 0 { return Err(io::Error::from_raw_os_error(result as i32)); }
@@ -258,14 +352,16 @@ impl Client {
             {
                 use std::os::windows::fs::OpenOptionsExt;
                 use windows_sys::Win32::Storage::FileSystem::{
-                    FILE_APPEND_DATA, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION,
+                    FILE_APPEND_DATA, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION,
                 };
                 // FILE_APPEND_DATA equivale a FILE_CREATE_PIPE_INSTANCE para named pipes.
                 options.access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA)
-                    .security_qos_flags(SECURITY_IMPERSONATION);
+                    .security_qos_flags(SECURITY_IMPERSONATION)
+                    .custom_flags(FILE_FLAG_OVERLAPPED);
             }
-            match options.open(PIPE_NAME) {
-                Ok(pipe) => {
+            match options.open(pipe_name()) {
+                Ok(file) => {
+                    let pipe = Pipe::new(OwnedHandle::from(file))?;
                     #[cfg(windows)]
                     validate_pipe_owner(&pipe)?;
                     return Ok(Client { pipe });
@@ -280,7 +376,121 @@ impl Client {
     }
 
     pub fn call(&mut self, req: &Request) -> io::Result<Response> {
+        self.call_with_timeout(req, CALL_TIMEOUT)
+    }
+
+    /// Como `call`, com prazo próprio (usado pelos testes).
+    fn call_with_timeout(&mut self, req: &Request, timeout: Duration) -> io::Result<Response> {
+        self.pipe.set_timeout(timeout);
         write_frame(&mut self.pipe, req)?;
         read_frame(&mut self.pipe, MAX_RESPONSE)
+    }
+
+    /// PID do processo que atende esta conexão (para conferir contra o SCM).
+    #[cfg(windows)]
+    pub fn server_pid(&self) -> io::Result<u32> {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+        let mut pid = 0;
+        // SAFETY: handle do pipe aberto por esta conexão; ponteiro de saída válido.
+        if unsafe { GetNamedPipeServerProcessId(self.pipe.raw(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(req: &Request) -> Request {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, req).unwrap();
+        read_frame(&mut buf.as_slice(), MAX_REQUEST).unwrap()
+    }
+
+    #[test]
+    fn protocol_hello_round_trips() {
+        let back = round_trip(&Request::Hello { proto: PROTOCOL_VERSION });
+        assert!(matches!(back, Request::Hello { proto } if proto == PROTOCOL_VERSION));
+
+        let mut buf = Vec::new();
+        let reply = Response::Hello { proto: PROTOCOL_VERSION, version: "1.3.1".into() };
+        write_frame(&mut buf, &reply).unwrap();
+        let back: Response = read_frame(&mut buf.as_slice(), MAX_RESPONSE).unwrap();
+        assert!(matches!(back, Response::Hello { proto, version } if proto == PROTOCOL_VERSION && version == "1.3.1"));
+    }
+
+    #[test]
+    fn privileged_requests_round_trip_with_snake_case_tags() {
+        let target = ProcessRef { pid: 42, birth: 7 };
+        let json = serde_json::to_string(&Request::Terminate { target, tree: true }).unwrap();
+        assert_eq!(json, r#"{"type":"terminate","target":{"pid":42,"birth":7},"tree":true}"#);
+        let back = round_trip(&Request::ControlService { name: "Spooler".into(), op: ServiceOp::Restart });
+        assert!(matches!(back, Request::ControlService { op: ServiceOp::Restart, .. }));
+    }
+
+    #[test]
+    fn search_without_then_by_keeps_single_key_sort() {
+        let old: SearchParams = serde_json::from_str(r#"{"query":"x","sort":"size","descending":true}"#).unwrap();
+        assert!(old.then_by.is_empty());
+        assert_eq!(old.sort_keys(), vec![(SortField::Size, true)]);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("then_by"), "campo vazio não vai ao fio");
+    }
+
+    #[test]
+    fn force_delete_round_trips_and_defaults_kill_to_false() {
+        let back = round_trip(&Request::ForceDelete { paths: vec![r"C:\x.bin".into()], kill: true });
+        assert!(matches!(back, Request::ForceDelete { kill: true, ref paths } if paths.len() == 1));
+        let old: Request = serde_json::from_str(r#"{"type":"force_delete","paths":["C:\\a"]}"#).unwrap();
+        assert!(matches!(old, Request::ForceDelete { kill: false, .. }));
+    }
+
+    #[test]
+    fn force_results_carry_their_reason_on_the_wire() {
+        let reply = Response::ForceDeleted {
+            results: vec![ForceOutcome { path: r"C:\a".into(), result: ForceResult::Refused { reason: "protegido".into() } }],
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        assert!(json.contains(r#""outcome":"refused""#) && json.contains("protegido"), "{json}");
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &reply).unwrap();
+        let back: Response = read_frame(&mut buf.as_slice(), MAX_RESPONSE).unwrap();
+        assert!(matches!(back, Response::ForceDeleted { results } if results[0].result != ForceResult::AtReboot));
+    }
+
+    #[test]
+    fn protocol_hello_wire_format_is_snake_case() {
+        let json = serde_json::to_string(&Request::Hello { proto: 1 }).unwrap();
+        assert_eq!(json, r#"{"type":"hello","proto":1}"#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn call_gives_up_when_server_stays_silent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        let name = format!(r"\\.\pipe\buscaultra-test-silent-{}", std::process::id());
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: nome terminado em zero; sem descritor de segurança (padrão do sistema).
+        let raw = unsafe {
+            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, std::ptr::null())
+        };
+        assert_ne!(raw, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        // O servidor fica calado: nunca lê nem responde.
+        // SAFETY: handle recém-criado, posse transferida ao `Pipe`.
+        let server = Pipe::new(unsafe { OwnedHandle::from_raw_handle(raw) }).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_OVERLAPPED).open(&name).unwrap();
+        server.connect().unwrap();
+        let mut client = Client { pipe: Pipe::new(OwnedHandle::from(file)).unwrap() };
+        let started = Instant::now();
+        let err = client.call_with_timeout(&Request::Hello { proto: PROTOCOL_VERSION }, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(server);
     }
 }

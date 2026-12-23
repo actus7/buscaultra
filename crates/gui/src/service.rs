@@ -12,35 +12,81 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use buscaultra_core::protocol::{Client, Request, Response, SearchParams, SearchResponse, SpaceResponse, SPACE_BUDGET, StatusResponse, MAX_ROWS};
+use buscaultra_core::protocol::{
+    Client, Request, Response, SearchParams, SearchResponse, SpaceResponse, SPACE_BUDGET, StatusResponse, MAX_ROWS, PROTOCOL_VERSION,
+};
 pub use buscaultra_core::protocol::SEARCH_CANCELLED;
 use eframe::egui;
 
-use crate::format;
+use buscaultra_view::format;
+
+use crate::table::csv;
+
+mod action;
+mod verify;
 
 /// Intervalo de consulta do status com a janela visível.
 const STATUS_EVERY: Duration = Duration::from_millis(1500);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Erro devolvido quando o serviço não está rodando.
 pub const UNAVAILABLE: &str = "service_unavailable";
+/// Erro devolvido quando o serviço fala outra versão do protocolo.
+pub const OUTDATED: &str = "Serviço desatualizado; reinicie/atualize o BuscaUltra.";
+
+/// Mensagem quando o pipe não é do processo do serviço registrado no SCM.
+pub const NOT_VERIFIED: &str = "Não foi possível confirmar que o pipe é do serviço BuscaUltra.";
+
+/// Conexão aberta, a versão de protocolo que o serviço declarou (0 = serviço antigo)
+/// e se o PID do servidor já foi conferido contra o SCM.
+struct Link {
+    client: Client,
+    proto: u32,
+    verified: bool,
+}
+
+/// Repetir após falha de comunicação só em leituras: qualquer pedido que mude algo
+/// (matar, instalar, fechar conexão, aplicar regra…) pode já ter surtido efeito.
+fn can_retry(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Search(_) | Request::Status | Request::Space { .. } | Request::GetConfig | Request::FindHandles { .. } | Request::Cancel { .. }
+    )
+}
 
 /// Conexão com o serviço, recriada automaticamente se cair.
 #[derive(Default)]
-pub struct Service(Option<Client>);
+pub struct Service(Option<Link>);
 
 impl Service {
     pub fn call(&mut self, req: Request) -> Result<Response, String> {
+        self.call_with(req, false)
+    }
+
+    /// `need_verified`: só fala por uma conexão cujo servidor foi conferido (ações privilegiadas).
+    fn call_with(&mut self, req: Request, need_verified: bool) -> Result<Response, String> {
         for attempt in 0..2 {
             if self.0.is_none() {
-                self.0 = Some(Client::connect(Duration::from_secs(2)).map_err(|_| UNAVAILABLE.to_string())?);
+                self.0 = Some(open().map_err(|_| UNAVAILABLE.to_string())?);
             }
-            let Some(client) = self.0.as_mut() else { continue };
-            match client.call(&req) {
+            let Some(link) = self.0.as_mut() else { continue };
+            if !compatible(link.proto) || (need_verified && link.proto != PROTOCOL_VERSION) {
+                return Err(OUTDATED.into());
+            }
+            if need_verified && !link.verified {
+                if verify::check(&link.client).is_err() {
+                    self.0 = None;
+                    return Err(NOT_VERIFIED.into());
+                }
+                link.verified = true;
+            }
+            match link.client.call(&req) {
                 Ok(Response::Error { message }) => return Err(message),
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     self.0 = None;
-                    if attempt != 0 || matches!(req, Request::SetConfig { .. } | Request::Rescan) {
+                    // Prazo estourado: o serviço pode ainda estar trabalhando; repetir dobraria a espera.
+                    if attempt != 0 || e.kind() == std::io::ErrorKind::TimedOut || !can_retry(&req) {
                         return Err(format!("Falha de comunicação com o serviço: {e}"));
                     }
                 }
@@ -62,6 +108,30 @@ impl Service {
             _ => Err("resposta inesperada".into()),
         }
     }
+}
+
+/// Abre o pipe e faz o handshake. Serviço antigo não conhece `Hello` e fecha o
+/// pipe sem responder: nesse caso (ou em qualquer erro) vale proto 0 e a conexão é refeita.
+fn open() -> std::io::Result<Link> {
+    let mut client = Client::connect(CONNECT_TIMEOUT)?;
+    let proto = proto_of(client.call(&Request::Hello { proto: PROTOCOL_VERSION }));
+    if proto == 0 {
+        client = Client::connect(CONNECT_TIMEOUT)?;
+    }
+    Ok(Link { client, proto, verified: false })
+}
+
+/// Versão declarada na resposta ao `Hello`; qualquer outra coisa vale proto 0.
+fn proto_of(reply: std::io::Result<Response>) -> u32 {
+    match reply {
+        Ok(Response::Hello { proto, .. }) => proto,
+        _ => 0,
+    }
+}
+
+/// Serviço antigo (0) segue funcionando; outra versão declarada é incompatível.
+fn compatible(proto: u32) -> bool {
+    proto == 0 || proto == PROTOCOL_VERSION
 }
 
 // ------------------------------------------------------------ worker
@@ -238,11 +308,6 @@ fn run_batch(svc: &mut Service, batch: Vec<Job>, cancel_key: u64, busy: &AtomicB
 
 // ------------------------------------------------------------ exportação
 
-fn csv_text(value: &str) -> String {
-    let formula = value.trim_start().starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r', '\n']);
-    format!("\"{}{}\"", if formula { "'" } else { "" }, value.replace('"', "\"\""))
-}
-
 /// ms Unix → FILETIME (formato do EFU).
 fn filetime(ms: i64) -> u64 {
     if ms == 0 {
@@ -261,14 +326,13 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
     let parent = path.parent().ok_or("Destino da exportação inválido")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut writer = BufWriter::new(file.as_file_mut());
-    // BOM para Excel e Bloco de Notas reconhecerem UTF-8.
-    writer.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+    writer.write_all(csv::BOM.encode_utf8(&mut [0; 4]).as_bytes()).map_err(|e| e.to_string())?;
     let mut out = String::from(if txt {
         ""
     } else if efu {
         "Filename,Size,Date Modified,Date Created,Attributes\r\n"
     } else {
-        "Nome,Pasta,Tamanho,Modificado,Criado\r\n"
+        "Nome;Pasta;Tamanho;Modificado;Criado\r\n"
     });
     let mut offset = 0;
     let mut snapshot = None;
@@ -292,10 +356,11 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
                 let line = format!("{q},{size},{},{},{}\r\n", filetime(row.modified), filetime(row.created), row.attrs);
                 out.push_str(&line);
             } else {
+                let sep = csv::SEPARATOR;
                 let line = format!(
-                    "{},{},{size},{},{}\r\n",
-                    csv_text(&row.name),
-                    csv_text(&row.path),
+                    "{}{sep}{}{sep}{size}{sep}{}{sep}{}\r\n",
+                    csv::escape(&row.name),
+                    csv::escape(&row.path),
                     format::date(row.modified),
                     format::date(row.created)
                 );
@@ -317,13 +382,6 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn csv_quotes_text_and_disables_formulas() {
-        assert_eq!(csv_text("normal,\"arquivo\""), "\"normal,\"\"arquivo\"\"\"");
-        assert_eq!(csv_text("=1+2.txt"), "\"'=1+2.txt\"");
-        assert_eq!(csv_text(" @arquivo"), "\"' @arquivo\"");
-    }
 
     fn params() -> SearchParams {
         serde_json::from_str(r#"{"query":"x"}"#).unwrap()
@@ -349,5 +407,27 @@ mod tests {
         ]);
         assert!(p.search.is_none());
         assert_eq!(p.pages.iter().map(|(_, page, _)| *page).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    #[test]
+    fn hello_failure_from_old_service_means_proto_zero() {
+        // Serviço antigo fecha o pipe no pedido desconhecido: EOF vira proto 0.
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(proto_of(Err(eof)), 0);
+        assert_eq!(proto_of(Ok(Response::Error { message: "x".into() })), 0);
+        assert_eq!(proto_of(Ok(Response::Ok)), 0);
+    }
+
+    #[test]
+    fn hello_reply_gives_the_declared_proto() {
+        let reply = Response::Hello { proto: PROTOCOL_VERSION, version: "1.3.1".into() };
+        assert_eq!(proto_of(Ok(reply)), PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn old_and_matching_services_are_compatible_but_others_are_not() {
+        assert!(compatible(0));
+        assert!(compatible(PROTOCOL_VERSION));
+        assert!(!compatible(PROTOCOL_VERSION + 1));
     }
 }

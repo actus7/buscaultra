@@ -89,6 +89,10 @@ impl App {
                 self.toast(info);
                 self.refresh_at = Some(Instant::now() + REFRESH_DELAY);
             }
+            Outcome::Locked { paths, message } => {
+                self.refresh_at = Some(Instant::now() + REFRESH_DELAY);
+                self.offer_force(paths, message);
+            }
         }
     }
 
@@ -102,7 +106,7 @@ impl App {
     }
 
     pub(super) fn is_runnable(name: &str) -> bool {
-        RUNNABLE.contains(&crate::format::ext_of(name).as_str())
+        RUNNABLE.contains(&buscaultra_view::format::ext_of(name).as_str())
     }
 
     /// "Buscar nesta pasta": vira o escopo "Em:" e mantém o texto e o modo.

@@ -7,21 +7,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use buscaultra_core::protocol::{
-    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PIPE_NAME, SEARCH_CANCELLED,
+    read_frame, write_frame, Request, Response, SearchParams, SearchResponse, MAX_REQUEST, MAX_ROWS, PROTOCOL_VERSION, pipe_name,
+    SEARCH_CANCELLED,
 };
 use buscaultra_core::search::{self, ContentTerm, ResultId};
 use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-use windows_sys::Win32::Security::{CheckTokenMembership, CreateWellKnownSid, RevertToSelf, WinBuiltinAdministratorsSid, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
 use crate::log;
 use crate::manager::Manager;
-use crate::pipe::Pipe;
+use buscaultra_core::pipe::Pipe;
+use crate::security::{Caller, ClientIdentity};
+
+#[cfg(all(feature = "test-pipe", not(debug_assertions)))]
+compile_error!("a feature test-pipe afrouxa o pipe e não pode ir para release");
 
 const MAX_CLIENTS: usize = 32;
 static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
@@ -49,7 +54,13 @@ impl Drop for ClientSlot {
 /// DACL: SYSTEM e Administradores total; usuários autenticados leitura/escrita.
 fn security_attributes() -> std::io::Result<SECURITY_ATTRIBUTES> {
     // GR | GW sem FILE_CREATE_PIPE_INSTANCE para usuários autenticados.
-    let sddl: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)".encode_utf16().chain([0]).collect();
+    // ponytail: build de teste (console sem elevação) precisa criar a instância seguinte do pipe.
+    const SDDL: &str = if cfg!(feature = "test-pipe") {
+        "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)"
+    } else {
+        "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)"
+    };
+    let sddl: Vec<u16> = SDDL.encode_utf16().chain([0]).collect();
     let mut sd = std::ptr::null_mut();
     // SAFETY: SDDL terminado em zero e ponteiro de saída válido.
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, std::ptr::null_mut()) } == 0 {
@@ -60,7 +71,7 @@ fn security_attributes() -> std::io::Result<SECURITY_ATTRIBUTES> {
 
 pub fn create_pipe(first: bool) -> std::io::Result<Pipe> {
     let sa = security_attributes()?;
-    let name: Vec<u16> = PIPE_NAME.encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = pipe_name().encode_utf16().chain([0]).collect();
     let flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
     // SAFETY: nome terminado em zero e descritor válido durante a chamada.
     let handle = unsafe {
@@ -96,7 +107,12 @@ pub fn serve(mgr: Arc<Manager>, mut pipe: Pipe) {
         if connected.is_err() {
             continue;
         }
-        let Some(slot) = ClientSlot::acquire() else { continue };
+        let Some(slot) = ClientSlot::acquire() else {
+            // Recusa com motivo antes de fechar, para o cliente não ficar esperando.
+            let mut client = client;
+            let _ = write_frame(&mut client, &Response::Error { message: "Serviço ocupado; tente de novo.".into() });
+            continue;
+        };
         let mgr = mgr.clone();
         if let Err(e) = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
@@ -116,53 +132,22 @@ struct Cached {
     snapshot: String,
 }
 
-struct ClientIdentity;
-
-impl ClientIdentity {
-    fn impersonate(raw: isize) -> Option<Self> {
-        // SAFETY: o handle pertence ao cliente que enviou a requisição atual.
-        (unsafe { ImpersonateNamedPipeClient(raw as _) } != 0).then(|| Self)
-    }
-}
-
-impl Drop for ClientIdentity {
-    fn drop(&mut self) {
-        // Continuar executando após esta falha deixaria a thread sob outra identidade.
-        if unsafe { RevertToSelf() } == 0 {
-            std::process::abort();
-        }
-    }
-}
-
-fn current_identity_is_admin() -> bool {
-    let mut sid = [0u32; 17]; // SECURITY_MAX_SID_SIZE, alinhado para um SID.
-    let mut len = size_of_val(&sid) as u32;
-    let mut member = 0;
-    let sid = sid.as_mut_ptr().cast();
-    // SAFETY: buffer alinhado com tamanho informado e token da thread personificada.
-    unsafe {
-        CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid, &mut len) != 0
-            && CheckTokenMembership(std::ptr::null_mut(), sid, &mut member) != 0
-            && member != 0
-    }
-}
-
-fn is_admin(raw: isize) -> bool {
-    let Some(_identity) = ClientIdentity::impersonate(raw) else { return false };
-    current_identity_is_admin()
-}
+/// Ociosidade máxima de um cliente antes de liberar a vaga (evita segurar slots à toa).
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
     let raw = pipe.raw() as isize;
+    let caller = Caller::new(raw);
     let mut cache: Option<Cached> = None;
     loop {
-        pipe.set_timeout(Duration::from_secs(120));
+        pipe.set_timeout(IDLE_TIMEOUT);
         let req: Request = match read_frame(&mut pipe, MAX_REQUEST) {
             Ok(r) => r,
             Err(_) => return,
         };
         let resp = match req {
-            Request::SetConfig { .. } | Request::Rescan if !is_admin(raw) => Response::Error {
+            Request::Hello { .. } => Response::Hello { proto: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into() },
+            Request::SetConfig { .. } | Request::Rescan if !caller.is_admin() => Response::Error {
                 message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
             },
             Request::Search(p) => search(&mgr, raw, p, &mut cache),
@@ -170,7 +155,7 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 cancel(key);
                 Response::Ok
             }
-            Request::Status => Response::Status(mgr.status(is_admin(raw))),
+            Request::Status => Response::Status(mgr.status(caller.is_admin())),
             Request::Space { path, budget } => match crate::space::space(&mgr.index, &path, budget) {
                 Ok(s) => Response::Space(s),
                 Err(message) => Response::Error { message },
@@ -184,6 +169,7 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 mgr.request_rescan();
                 Response::Ok
             }
+            other => crate::ops::handle(&caller, other),
         };
         pipe.set_timeout(Duration::from_secs(30));
         if write_frame(&mut pipe, &resp).is_err() {
@@ -193,7 +179,7 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
 }
 
 fn same_query(a: &SearchParams, b: &SearchParams) -> bool {
-    a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending
+    a.query == b.query && a.filter_query == b.filter_query && a.options == b.options && a.sort == b.sort && a.descending == b.descending && a.then_by == b.then_by
 }
 
 /// Buscas canceláveis em andamento: a mais recente de cada `cancel_key`.
@@ -227,7 +213,7 @@ fn run(mgr: &Manager, raw: isize, p: &SearchParams) -> Result<Cached, String> {
     static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(0);
     let stop = begin_cancellable(p.cancel_key);
     let content = |terms: &[ContentTerm], items: Vec<(ResultId, String)>| content_as_client(raw, terms, items, &stop);
-    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, p.sort, p.descending, &content);
+    let out = search::execute_with_filter(&mgr.index, &p.query, p.filter_query.as_deref(), &p.options, &p.sort_keys(), &content);
     end_cancellable(p.cancel_key, &stop);
     if stop.load(Ordering::Relaxed) {
         return Err(SEARCH_CANCELLED.into());
@@ -348,6 +334,7 @@ mod tests {
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
     use std::sync::RwLock;
+    use crate::security::current_identity_is_admin;
     use buscaultra_core::index::{Method, Volume};
     use buscaultra_core::protocol::MAX_RESPONSE;
     use windows_sys::Win32::Storage::FileSystem::{FILE_APPEND_DATA, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SECURITY_IMPERSONATION};
@@ -386,12 +373,13 @@ mod tests {
         };
         let admin = current_identity_is_admin();
         assert!(matches!(call(&mut client, Request::Status), Response::Status(s) if s.total == 2));
+        assert!(matches!(call(&mut client, Request::Hello { proto: 0 }), Response::Hello { proto, .. } if proto == PROTOCOL_VERSION));
         assert_eq!(matches!(call(&mut client, Request::Rescan), Response::Ok), admin);
         if !admin {
             assert!(matches!(call(&mut client, Request::SetConfig { config: Default::default() }), Response::Error { .. }));
         }
         let mut params = SearchParams {
-            query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false,
+            query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false, then_by: Vec::new(),
             offset: 0, count: 1, snapshot: None, cancel_key: None,
         };
         let Response::Search(first) = call(&mut client, Request::Search(params.clone())) else { panic!("primeira página ausente") };
@@ -435,6 +423,15 @@ mod tests {
         let items = vec![(0, r"C:
 ao-existe.txt".to_string())];
         assert!(content_as_client(0, &[], items, &stop).is_empty());
+    }
+
+    #[test]
+    fn oversized_request_is_refused_before_its_body_is_read() {
+        // Só o cabeçalho (2 MiB declarados) e nenhum corpo: se o servidor tentasse
+        // ler o corpo antes de conferir o limite, veria fim de arquivo.
+        let header = ((2u32 << 20).to_le_bytes()).to_vec();
+        let err = read_frame::<_, Request>(&mut header.as_slice(), MAX_REQUEST).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]

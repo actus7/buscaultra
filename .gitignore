@@ -2,3 +2,5 @@ target/
 .remember/
 /graft/
 *.img
+/.ref/
+/tmp-repos/

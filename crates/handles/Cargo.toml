@@ -1,0 +1,23 @@
+[package]
+name = "buscaultra-handles"
+description = "BuscaUltra: helper isolado que varre handles de arquivos (matável por timeout)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "buscaultra-handles"
+path = "src/main.rs"
+
+[dependencies]
+buscaultra-sys = { path = "../sys" }
+serde_json.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+] }

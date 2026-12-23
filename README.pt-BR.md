@@ -44,7 +44,7 @@ A busca do Windows varre pastas e depende de um índice que nunca está completo
 |---|---|
 | ⚡ **Instantâneo** | 6,8 milhões de itens em três unidades, respostas em 30 a 100 ms. |
 | 🔄 **Sempre em dia** | Arquivo criado, renomeado ou apagado aparece ou some na hora, sem reindexar. |
-| 🔎 **Dentro dos arquivos** | Modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia. |
+| 🔎 **Dentro dos arquivos** | Modo Conteúdo procura em arquivos de texto e código, com o trecho destacado na prévia. |
 | 🧭 **Sintaxe poderosa** | `*.pdf`, `size:>1gb`, `dm:hoje`, `ext:`, `regex:`, `dupe:`… com apelidos em português. |
 | 🤖 **Feito para agentes de IA** | Servidor MCP com navegação de código: definições, referências, raio de impacto e grep com linhas, em qualquer projeto do disco, sem indexar nada. |
 | 🗺️ **Veja o que ocupa o disco** | Modo Espaço: treemap com relevo de qualquer unidade, na hora e ao vivo, direto do índice. Sem varredura. |
@@ -91,6 +91,12 @@ O modo **Espaço** mostra qualquer unidade como um treemap: cada arquivo é um b
 </p>
 
 Segue o tema e a cor de destaque do sistema. O painel de detalhes mostra a miniatura do Windows, a prévia de texto e as informações do arquivo.
+
+### Gerenciador de tarefas
+
+Oito abas na barra superior: Busca, Espaço, Processos, Desempenho, Histórico, Conexões, Serviços e Inicialização. Os processos são agrupados em aplicativos, segundo plano e Windows, com visão em árvore e por usuário. Cada ação (encerrar, prioridade, modo de eficiência, suspender, regras) confere se é o mesmo processo que você viu e recusa processos críticos. O Desempenho mostra CPU (núcleos P e E), memória, discos, rede, GPUs, NPU e bateria, com gráficos ao vivo. O Histórico guarda 30 dias de uso. Serviços e inicialização podem ser alterados como o Windows faz, e todas as listas exportam para CSV.
+
+Ações que exigem administrador passam pelo serviço do BuscaUltra, que confere quem o chama. Os sensores de hardware (temperatura, potência, rotação das ventoinhas) dependem do driver PawnIO, que só é instalado depois da sua aprovação.
 
 ### Integrado ao Windows
 

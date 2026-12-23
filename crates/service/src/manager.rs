@@ -277,6 +277,12 @@ impl Manager {
                 if !changes.is_empty() {
                     let mut vol = index::write(&arc);
                     let content = crate::content::get();
+                    const RENAME_NEW_NAME: u32 = 0x2000;
+                    let moved: HashSet<u32> = changes.iter()
+                        .filter(|c| c.attrs & index::ATTR_DIRECTORY != 0 && c.reason & RENAME_NEW_NAME != 0)
+                        .map(|c| c.recno).collect();
+                    // Antes de aplicar: a exclusão das pastas movidas depende dos pais antigos.
+                    let was_excluded = content.map(|_| crate::content::excluded_dirs(&vol, &moved)).unwrap_or_default();
                     if let Some(c) = content {
                         c.changed(letter.to_ascii_uppercase(), changes.iter().map(|c| c.recno));
                     }
@@ -285,11 +291,7 @@ impl Manager {
                         any = true;
                     }
                     if let Some(c) = content {
-                        const RENAME_NEW_NAME: u32 = 0x2000;
-                        let moved: HashSet<u32> = changes.iter()
-                            .filter(|c| c.attrs & index::ATTR_DIRECTORY != 0 && c.reason & RENAME_NEW_NAME != 0)
-                            .map(|c| c.recno).collect();
-                        c.dirs_moved(letter.to_ascii_uppercase(), &vol, &moved);
+                        c.dirs_moved(letter.to_ascii_uppercase(), &vol, &moved, &was_excluded);
                     }
                 }
             }
@@ -369,6 +371,8 @@ impl Manager {
     }
 }
 
+const MIN_PENDING_NAMES: usize = 50_000;
+
 /// Mantém a ordem global por nome atualizada: recalcula quando muitos itens
 /// mudaram (ou alguns, depois de um tempo). Itens novos funcionam mesmo antes disso.
 fn name_order_loop(index: &Index) {
@@ -376,7 +380,9 @@ fn name_order_loop(index: &Index) {
     loop {
         std::thread::sleep(Duration::from_secs(3));
         let pending = index.unranked();
-        if pending > 50_000 || (pending > 0 && last.elapsed() > Duration::from_secs(180)) {
+        // Cada recálculo custa ~13 CPU-s em 7 milhões de itens: só vale depois de uma fração grande mudar.
+        let threshold = (index.total() / 10).max(MIN_PENDING_NAMES);
+        if pending > threshold || (pending > 0 && last.elapsed() > Duration::from_secs(180)) {
             let t0 = Instant::now();
             index.rebuild_name_order();
             log(&format!("ordem por nome recalculada ({pending} pendentes) em {} ms", t0.elapsed().as_millis()));

@@ -10,11 +10,11 @@ use buscaultra_core::space::{Category, SpaceNode};
 use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 
 /// Altura da almofada do primeiro nível e fator a cada nível abaixo.
-const H0: f32 = 0.5;
-const FALLOFF: f32 = 0.75;
+const H0: f32 = 0.35;
+const FALLOFF: f32 = 0.7;
 /// Luz ambiente e direcional (a luz vem de cima, à esquerda).
-const AMBIENT: f32 = 0.38;
-const DIFFUSE: f32 = 0.72;
+const AMBIENT: f32 = 0.62;
+const DIFFUSE: f32 = 0.42;
 const LIGHT: [f32; 3] = [-0.09759, -0.19518, 0.9759];
 /// Abaixo disso (px) a pasta não é subdividida: vira um bloco só.
 const MIN_SPLIT: f32 = 3.0;
