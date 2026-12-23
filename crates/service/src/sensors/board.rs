@@ -4,13 +4,18 @@
 //! Exceção documentada à regra de IOCTL só de leitura: ler o chip exige escrever o
 //! endereço do registrador (seletor de índice) e entrar no modo de configuração do Super I/O.
 //! Toda escrita é restaurada, e nenhuma escrita acontece sem o modo de configuração aberto.
+//!
+//! Alguns chips ITE são deixados pelo firmware já em modo de configuração, e entrar ou sair
+//! desse modo neles trava a placa (documentado no driver `it87` do Linux). Por isso o ID é lido
+//! antes de qualquer chave (`may_enter`), e uma marca em disco (`guard`) impede repetir a
+//! sondagem numa máquina que não sobreviveu a ela.
 
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
-use super::fans;
+use super::{fans, guard};
 use crate::driver::{Device, Module};
 
 /// Portas de configuração Super I/O testadas, com o slot do módulo para cada uma.
@@ -41,6 +46,13 @@ fn chip_fans(id: u16) -> Option<usize> {
         0xd42a | 0xd451 | 0xd42b | 0xd802 => 7,
         _ => return None,
     })
+}
+
+/// Pode enviar a chave de configuração, dado o ID lido antes dela? Barramento vazio (nada
+/// respondeu) e Nuvoton conhecido, sim. Outro chip que já responde está em modo de
+/// configuração: não é tocado. Sem leitura, também não.
+fn may_enter(id: Option<u16>) -> bool {
+    id.is_some_and(|id| matches!(id >> 8, 0x00 | 0xff) || id & 0xff == 0xff || chip_fans(id).is_some())
 }
 
 /// Base de E/S do monitor: duas leituras iguais, alinhada a 8, faixa comum e fora do PCI (0xCF8).
@@ -205,11 +217,31 @@ pub struct Chip {
     fans: usize,
 }
 
+/// Resultado da procura pelo chip.
+pub enum Probe {
+    Found(Chip),
+    /// Barramento ou driver ocupado: nada foi sondado, vale tentar depois.
+    Busy,
+    /// Sondado sem chip suportado (ou sondagem vetada): não repetir neste processo.
+    Absent,
+}
+
 impl Chip {
-    /// Procura o chip nas portas padrão. `None` se nenhum for reconhecido.
-    pub fn open() -> Option<Self> {
-        let _isa = IsaGuard::acquire()?;
-        let device = Device::open(Module::LpcIo).ok()?;
+    /// Procura o chip nas portas padrão, com a marca em disco armada durante a sondagem.
+    pub fn open() -> Probe {
+        let Some(_isa) = IsaGuard::acquire() else {
+            return Probe::Busy;
+        };
+        let Ok(device) = Device::open(Module::LpcIo) else {
+            return Probe::Busy;
+        };
+        let Some(_armed) = guard::arm() else {
+            return Probe::Absent;
+        };
+        Self::probe(device).map_or(Probe::Absent, Probe::Found)
+    }
+
+    fn probe(device: Device) -> Option<Self> {
         for (slot, port) in CONFIG_PORTS {
             if device.call("ioctl_select_slot", &[slot], &mut []).is_err() {
                 continue;
@@ -268,6 +300,12 @@ impl Chip {
 
 /// Lê o ID do chip e a base do monitor. Devolve (base, número de ventoinhas).
 fn locate(device: &Device, port: u16) -> Option<(u16, usize)> {
+    let id = device
+        .read("ioctl_superio_inw", &[REG_CHIP_ID])
+        .and_then(|v| u16::try_from(v).ok());
+    if !may_enter(id) {
+        return None;
+    }
     let mut session = Session::enter(device, port)?;
     let found = (|| {
         let id = u16::try_from(device.read("ioctl_superio_inw", &[REG_CHIP_ID])?).ok()?;
@@ -291,6 +329,18 @@ mod tests {
         assert_eq!(chip_fans(0xc560), Some(5));
         assert_eq!(chip_fans(0xd802), Some(7));
         assert_eq!(chip_fans(0x1234), None);
+    }
+
+    #[test]
+    fn a_chip_already_answering_is_left_alone_unless_it_is_a_known_nuvoton() {
+        // IT8790E, IT8792E e IT87952E: travam a placa ao entrar ou sair da configuração.
+        for ite in [0x8790, 0x8733, 0x8695, 0x8792] {
+            assert!(!may_enter(Some(ite)), "{ite:#x}");
+        }
+        assert!(!may_enter(None), "sem leitura não escreve");
+        assert!(may_enter(Some(0xffff)), "barramento vazio");
+        assert!(may_enter(Some(0x0000)));
+        assert!(may_enter(Some(0xd423)), "Nuvoton conhecido");
     }
 
     #[test]

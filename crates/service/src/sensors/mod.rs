@@ -5,6 +5,7 @@
 mod board;
 mod cpu;
 mod fans;
+mod guard;
 mod monitor;
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};

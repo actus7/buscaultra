@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use buscaultra_core::privileged::{DriverState, SensorSnapshot};
 
-use super::board::Chip;
+use super::board::{Chip, Probe};
 use super::cpu::{CpuReader, CpuSample};
 
 /// Intervalo mínimo entre duas leituras reais.
@@ -60,6 +60,8 @@ pub struct Monitor {
     last_request: Option<Instant>,
     cpu: Slot<CpuReader>,
     board: Slot<Chip>,
+    /// Já sondado sem chip suportado: não sonda de novo enquanto o serviço viver.
+    board_absent: bool,
 }
 
 impl Monitor {
@@ -104,13 +106,24 @@ impl Monitor {
             .map(|reader| reader.sample(now))
             .unwrap_or_default();
         let mut board_failed = false;
-        let fan_rpm = match self.board.ensure(now, Chip::open) {
+        let mut absent = self.board_absent;
+        let open_board = || match Chip::open() {
+            Probe::Found(chip) => Some(chip),
+            Probe::Busy => None,
+            Probe::Absent => {
+                absent = true;
+                None
+            }
+        };
+        let chip = if self.board_absent { None } else { self.board.ensure(now, open_board) };
+        let fan_rpm = match chip {
             Some(chip) => chip.running_fans().unwrap_or_else(|| {
                 board_failed = true;
                 Vec::new()
             }),
             None => Vec::new(),
         };
+        self.board_absent = absent;
         if board_failed {
             self.board.fail(now);
         }
