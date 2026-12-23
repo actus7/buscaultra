@@ -5,6 +5,7 @@ mod actions;
 mod columns;
 mod header;
 mod menu;
+mod top_line;
 
 use buscaultra_view::sort::SortSpec;
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,7 @@ use actions::Dialog;
 use columns::{ConnRows, Entry};
 use header::Summary;
 use menu::{connection_menu, MenuCtx};
+use top_line::Rotation;
 
 const TABLE_ID: &str = "conexoes";
 const GLYPH: &str = "\u{E774}";
@@ -111,6 +113,8 @@ struct State {
     grouped: bool,
     selected: Option<Connection>,
     dialog: Option<Dialog>,
+    /// Relógio da linha de maior banda (troca de app e pausa sobre a linha).
+    rotation: Rotation,
 }
 
 /// Linhas visíveis, reaproveitadas enquanto amostra, dono, taxas, filtro e ordem não mudam.
@@ -173,7 +177,7 @@ impl App {
         let entries = visible_rows(&mut guard, &conns, &owners, self.tab_filter(Tab::Conexoes), rates.as_ref());
         let reason = self.net.unavailable();
         let summary = current_summary(&mut guard, &conns, &owners, rates.as_ref());
-        header::show(ui, &summary, reason.as_deref());
+        header::show(ui, &summary, reason.as_deref(), &mut guard.rotation);
         if let Some(reason) = &reason {
             let p = theme::palette(&ctx);
             ui.label(RichText::new(format!("Rede por processo indisponível: {reason}")).color(p.text3).font(theme::data_font(11.5)));

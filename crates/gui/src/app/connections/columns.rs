@@ -11,7 +11,7 @@ use eframe::egui::{Color32, FontId, TextureId};
 
 use super::header::is_exposed;
 use super::Owner;
-use crate::app::processes::net_data::Rates;
+use crate::app::processes::net_data::{Rate, Rates};
 use crate::icons::Icons;
 use crate::table::{fit_columns, Cell, Column, Lead, TableSource, simple_job};
 use crate::theme::Palette;
@@ -30,27 +30,42 @@ const COLS: [(&str, &str, f32, bool, f32, u8); 6] = [
     ("pid", "PID", 8.0, true, 52.0, 4),
 ];
 
-/// Coluna extra, só com medição de rede por processo: a taxa do app dono da conexão.
-const RATE_KEY: &str = "rate";
-const RATE_TITLE: &str = "Rede do app";
+/// Colunas extra, só com medição de rede por processo: envio e recebimento do app dono da conexão.
+const SENT_KEY: &str = "sent";
+const RECV_KEY: &str = "received";
+const RATE_COLS: [(&str, &str); 2] = [(SENT_KEY, "↑ Envio"), (RECV_KEY, "↓ Recebimento")];
 const RATE_W: f32 = 10.0;
 const RATE_MIN_W: f32 = 84.0;
+/// Dica das células de taxa: a medição é do processo, não da conexão.
+const RATE_TIP: &str = "Taxa do processo dono desta conexão (o Windows não mede por conexão)";
 
-/// As colunas que cabem em `avail_w`; a de taxa entra só quando há medição (`with_rate`).
+/// As colunas que cabem em `avail_w`; as de taxa entram só quando há medição (`with_rate`).
 pub fn columns(with_rate: bool, avail_w: f32) -> Vec<Column> {
     let mut cols: Vec<Column> = COLS
         .iter()
         .map(|&(key, title, default, numeric, min_w, prio)| Column { key, title, default, numeric, min_w, prio })
         .collect();
     if with_rate {
-        cols.push(Column { key: RATE_KEY, title: RATE_TITLE, default: RATE_W, numeric: true, min_w: RATE_MIN_W, prio: 2 });
+        cols.extend(RATE_COLS.iter().map(|&(key, title)| Column {
+            key,
+            title,
+            default: RATE_W,
+            numeric: true,
+            min_w: RATE_MIN_W,
+            prio: 2,
+        }));
     }
     fit_columns(cols, avail_w)
 }
 
-/// Alinha à direita as colunas numéricas (inclusive a de taxa).
+/// Colunas de taxa (envio ou recebimento).
+fn is_rate(key: &str) -> bool {
+    key == SENT_KEY || key == RECV_KEY
+}
+
+/// Alinha à direita as colunas numéricas (inclusive as de taxa).
 fn is_numeric(key: &str) -> bool {
-    key == RATE_KEY || COLS.iter().any(|col| col.0 == key && col.3)
+    is_rate(key) || COLS.iter().any(|col| col.0 == key && col.3)
 }
 
 /// Índices das conexões visíveis, já filtradas e ordenadas pelas colunas de `sort` (vazia = ordem
@@ -114,14 +129,15 @@ fn matches(conn: &Connection, owners: &HashMap<u32, Owner>, needle: &str) -> boo
 fn compare(a: &Connection, b: &Connection, owners: &HashMap<u32, Owner>, rates: Option<&Rates>, key: &str) -> Ordering {
     match key {
         "pid" => a.pid.cmp(&b.pid),
-        RATE_KEY => rate_of(a, rates).cmp(&rate_of(b, rates)),
+        SENT_KEY => rate_of(a, rates).sent.cmp(&rate_of(b, rates).sent),
+        RECV_KEY => rate_of(a, rates).received.cmp(&rate_of(b, rates).received),
         _ => natural_cmp(&text(a, owners, key).to_lowercase(), &text(b, owners, key).to_lowercase()),
     }
 }
 
-/// Taxa total (envio + recebimento) do app dono da conexão; sem medição, 0.
-pub fn rate_of(conn: &Connection, rates: Option<&Rates>) -> u64 {
-    rates.and_then(|r| r.get(&conn.pid)).map_or(0, |rate| rate.total())
+/// Taxa (envio e recebimento) do app dono da conexão; sem medição, zero.
+pub fn rate_of(conn: &Connection, rates: Option<&Rates>) -> Rate {
+    rates.and_then(|r| r.get(&conn.pid)).copied().unwrap_or_default()
 }
 
 /// Texto de uma célula, sem cor.
@@ -177,7 +193,7 @@ pub struct ConnRows<'a> {
     pub owners: &'a HashMap<u32, Owner>,
     pub icons: &'a Icons,
     pub selected: Option<&'a Connection>,
-    /// Taxas por PID da última medição; `None` esconde a coluna "Rede do app".
+    /// Taxas por PID da última medição; `None` esconde as colunas de envio e recebimento.
     pub rates: Option<&'a Rates>,
 }
 
@@ -189,9 +205,11 @@ impl ConnRows<'_> {
         }
     }
 
-    /// Taxa total (envio + recebimento) do app dono; sem entrada na medição, 0 B/s.
-    fn rate_text(&self, conn: &Connection) -> String {
-        format!("{}/s", format::size(rate_of(conn, self.rates)))
+    /// Taxa de envio ou de recebimento do app dono; sem entrada na medição, 0 B/s.
+    fn rate_text(&self, conn: &Connection, key: &str) -> String {
+        let rate = rate_of(conn, self.rates);
+        let bytes = if key == SENT_KEY { rate.sent } else { rate.received };
+        format!("{}/s", format::size(bytes))
     }
 
     /// Ícone do executável do dono da conexão, se já carregado.
@@ -221,12 +239,16 @@ impl TableSource for ConnRows<'_> {
             .position(|e| matches!(e, Entry::Conn(i) if self.conns.get(*i) == Some(selected)))
     }
 
+    fn tooltip(&self, row: usize, key: &str) -> Option<String> {
+        (is_rate(key) && self.row(row).is_some()).then(|| RATE_TIP.to_owned())
+    }
+
     fn cell(&self, row: usize, key: &str, p: &Palette) -> Option<Cell> {
         if let Some(Entry::Group { name, count }) = self.entries.get(row) {
             return group_cell(name, *count, key, p);
         }
         let conn = self.row(row)?;
-        let text = if key == RATE_KEY { self.rate_text(conn) } else { text(conn, self.owners, key) };
+        let text = if is_rate(key) { self.rate_text(conn, key) } else { text(conn, self.owners, key) };
         let color = if key == "state" && is_exposed(conn) { p.warn } else { p.text };
         let lead = (key == "process")
             .then(|| self.icon(conn))
@@ -251,109 +273,4 @@ fn group_cell(name: &str, count: usize, key: &str, p: &Palette) -> Option<Cell> 
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use buscaultra_sys::process::ProcessKey;
-
-    use super::*;
-
-    fn conn(
-        protocol: Protocol,
-        pid: u32,
-        local: &str,
-        remote: Option<&str>,
-        state: &str,
-    ) -> Connection {
-        Connection {
-            protocol,
-            pid,
-            local: local.parse().unwrap(),
-            remote: remote.map(|r| r.parse().unwrap()),
-            state: state.to_owned(),
-        }
-    }
-
-    fn owners() -> HashMap<u32, Owner> {
-        HashMap::from([(
-            10,
-            Owner {
-                key: ProcessKey { pid: 10, birth: 1 },
-                name: Arc::from("navegador.exe"),
-                image: None,
-            },
-        )])
-    }
-
-    #[test]
-    fn filter_matches_process_port_and_state_in_portuguese() {
-        let conns = [
-            conn(
-                Protocol::Tcp4,
-                10,
-                "192.168.0.2:51000",
-                Some("93.184.216.34:443"),
-                "ESTABLISHED",
-            ),
-            conn(Protocol::Udp4, 99, "0.0.0.0:5353", None, ""),
-        ];
-        assert_eq!(visible(&conns, &owners(), ":443", &SortSpec::default(), None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "navegador", &SortSpec::default(), None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "estabelecida", &SortSpec::default(), None), vec![0]);
-        assert_eq!(visible(&conns, &owners(), "", &SortSpec::default(), None), vec![0, 1]);
-    }
-
-    #[test]
-    fn unknown_owner_shows_a_dash_and_listening_has_no_remote() {
-        let listener = conn(Protocol::Tcp4, 77, "127.0.0.1:8080", None, "LISTEN");
-        assert_eq!(text(&listener, &owners(), "process"), DASH);
-        assert_eq!(text(&listener, &owners(), "remote"), DASH);
-        assert_eq!(text(&listener, &owners(), "state"), "Escutando");
-    }
-
-    #[test]
-    fn group_header_comes_before_its_connections() {
-        let conns = [
-            conn(Protocol::Udp4, 99, "0.0.0.0:5353", None, ""),
-            conn(Protocol::Tcp4, 10, "127.0.0.1:1", None, "LISTEN"),
-            conn(Protocol::Tcp4, 10, "127.0.0.1:2", None, "LISTEN"),
-        ];
-        let rows = visible(&conns, &owners(), "", &SortSpec::default(), None);
-        assert_eq!(
-            grouped(&conns, &owners(), &rows),
-            vec![
-                Entry::Group { name: "—".into(), count: 1 },
-                Entry::Conn(0),
-                Entry::Group { name: "navegador.exe".into(), count: 2 },
-                Entry::Conn(1),
-                Entry::Conn(2),
-            ]
-        );
-    }
-
-    #[test]
-    fn sorts_pid_numerically_with_the_secondary_column_breaking_ties() {
-        let conns = [
-            conn(Protocol::Udp4, 100, "0.0.0.0:1", None, ""),
-            conn(Protocol::Udp4, 9, "0.0.0.0:2", None, ""),
-            conn(Protocol::Udp4, 9, "0.0.0.0:10", None, ""),
-            conn(Protocol::Udp4, 9, "0.0.0.0:9", None, ""),
-        ];
-        let mut sort = SortSpec::default();
-        sort.cycle("pid");
-        sort.cycle("local");
-        assert_eq!(visible(&conns, &owners(), "", &sort, None), vec![1, 3, 2, 0]);
-    }
-
-    #[test]
-    fn text_sort_is_natural_and_ignores_case() {
-        let conns = [
-            conn(Protocol::Tcp4, 1, "10.0.0.10:1", None, ""),
-            conn(Protocol::Tcp4, 1, "10.0.0.9:1", None, ""),
-            conn(Protocol::Tcp4, 1, "10.0.0.9:1", None, ""),
-        ];
-        let mut sort = SortSpec::default();
-        sort.cycle("local");
-        assert_eq!(visible(&conns, &owners(), "", &sort, None), vec![1, 2, 0]);
-    }
-}
+mod tests;

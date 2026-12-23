@@ -3,41 +3,19 @@
 use std::sync::{Arc, Mutex};
 
 use buscaultra_view::format;
-use eframe::egui::{self, Button, RichText};
+use eframe::egui::{self, RichText};
 
 use super::commands::{self, Verb};
 use super::state::Confirm;
-use crate::theme;
+use crate::theme::{self, space};
+use crate::widgets::{confirm_modal, primary_button, secondary_button, sheet, Ask, Sheet};
 
-const DIALOG_W: f32 = 400.0;
-const BUTTON_SIZE: egui::Vec2 = egui::vec2(96.0, 30.0);
 
 /// `Some(true)` confirma, `Some(false)` cancela, `None` segue aberto.
-/// Enter confirma e Esc cancela, como nos outros diálogos.
+/// Enter confirma e Esc cancela, como nos outros diálogos (ver `widgets::confirm_modal`).
 pub(crate) fn confirm(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
-    let p = theme::palette(ctx);
     let (title, body, ok) = wording(c);
-    let mut answer = None;
-    egui::Modal::new(egui::Id::unique("processos-confirmar")).show(ctx, |ui| {
-        ui.set_width(DIALOG_W);
-        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        ui.label(RichText::new(title).font(theme::semibold(16.0)).color(p.text));
-        ui.add_space(6.0);
-        ui.label(RichText::new(body.as_str()).color(p.text2));
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            let cancel = ui.add(Button::new("Cancelar").min_size(BUTTON_SIZE)).clicked();
-            let go = ui.add(Button::new(RichText::new(ok).color(p.on_danger)).fill(p.danger).min_size(BUTTON_SIZE)).clicked();
-            answer = if go || enter {
-                Some(true)
-            } else if cancel || esc {
-                Some(false)
-            } else {
-                None
-            };
-        });
-    });
-    answer
+    confirm_modal(ctx, &Ask { id: "processos-confirmar", title, text: &body, ok })
 }
 
 /// Título, texto e rótulo do botão de confirmação.
@@ -63,7 +41,6 @@ fn wording(c: &Confirm) -> (&'static str, String, &'static str) {
 
 const RUN_NAME: &str = "buscaultra.processos.executar";
 const RUN_W: f32 = 460.0;
-const RUN_BUTTON: egui::Vec2 = egui::vec2(96.0, 30.0);
 
 /// Estado do diálogo "Executar nova tarefa", guardado na memória do egui.
 #[derive(Clone, Default)]
@@ -75,6 +52,8 @@ struct RunState {
     elevated: bool,
     history: Vec<String>,
     error: Option<String>,
+    /// Enter foi pressionado no campo do comando neste quadro.
+    enter_sent: bool,
 }
 
 type RunShared = Arc<Mutex<RunState>>;
@@ -99,64 +78,71 @@ pub(crate) fn new_task(ctx: &egui::Context) -> Option<Result<String, String>> {
     if !st.open {
         return None;
     }
-    let p = theme::palette(ctx);
     let history = st.history.clone();
-    let mut started = None;
+    let ready = run_ready(&st.text);
     let mut submit = false;
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique(RUN_NAME)).show(ctx, |ui| {
-        ui.set_width(RUN_W);
-        ui.label(RichText::new("Executar nova tarefa").font(theme::semibold(16.0)).color(p.text));
-        ui.add_space(4.0);
-        ui.label(RichText::new("Digite o nome de um programa, pasta, documento ou endereço, como no Executar do Windows.").color(p.text2));
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut st.text)
-                .hint_text("notepad, C:\\pasta ou https://…")
-                .desired_width(RUN_W - 150.0);
-            let resp = ui.add(edit);
-            if st.fresh {
-                resp.request_focus();
-            }
-            submit |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            egui::ComboBox::from_id_salt("executar-historico").selected_text("Histórico").width(90.0).show_ui(ui, |ui| {
-                for item in &history {
-                    if ui.selectable_label(false, item).clicked() {
-                        st.text = item.clone();
-                    }
-                }
-            });
-        });
-        ui.add_space(8.0);
-        ui.checkbox(&mut st.elevated, "Criar esta tarefa com privilégios de administrador");
-        ui.label(
-            RichText::new("Com a opção marcada, o Windows pede confirmação (UAC). Sem ela, a tarefa usa o nível deste BuscaUltra.")
-                .small()
-                .color(p.text3),
-        );
-        if let Some(error) = &st.error {
-            ui.add_space(6.0);
-            ui.label(RichText::new(error).color(p.danger));
+    let s = Sheet::new(RUN_NAME, "Executar nova tarefa", RUN_W);
+    let mut footer = |ui: &mut egui::Ui| {
+        if primary_button(ui, "Executar", false, ready.is_ok(), ready.err().unwrap_or("")) {
+            submit = true;
         }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if ui.add(Button::new("Cancelar").min_size(RUN_BUTTON)).clicked() {
-                close = true;
-            }
-            if ui.add(Button::new(RichText::new("Executar").color(p.on_accent)).fill(p.accent).min_size(RUN_BUTTON)).clicked() {
-                submit = true;
-            }
-        });
-    });
-    st.fresh = false;
-    if submit {
-        started = run_and_remember(&mut st);
-    }
-    if close || modal.should_close() {
+        close |= secondary_button(ui, "Cancelar");
+    };
+    let closed = sheet(ctx, &s, |ui| new_task_body(ui, &mut st, &history), Some(&mut footer));
+    // Enter no campo envia, como antes.
+    let enter_sent = std::mem::take(&mut st.enter_sent);
+    submit |= enter_sent && ready.is_ok();
+    let started = if submit { run_and_remember(&mut st) } else { None };
+    if close || closed {
         st.open = false;
     }
     with_run_state(ctx, |s| *s = st);
     started
+}
+
+/// Campo do comando, histórico, opção de administrador e erro, no corpo do diálogo.
+fn new_task_body(ui: &mut egui::Ui, st: &mut RunState, history: &[String]) {
+    let p = theme::palette(ui.ctx());
+    ui.label(RichText::new("Digite o nome de um programa, pasta, documento ou endereço, como no Executar do Windows.").color(p.text2));
+    ui.add_space(space::S2);
+    ui.horizontal(|ui| {
+        let edit = egui::TextEdit::singleline(&mut st.text)
+            .hint_text("notepad, C:\\pasta ou https://…")
+            .desired_width(RUN_W - 150.0);
+        let resp = ui.add(edit);
+        if std::mem::take(&mut st.fresh) {
+            resp.request_focus();
+        }
+        st.enter_sent |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        egui::ComboBox::from_id_salt("executar-historico").selected_text("Histórico").width(90.0).show_ui(ui, |ui| {
+            for item in history {
+                if ui.selectable_label(false, item).clicked() {
+                    st.text = item.clone();
+                }
+            }
+        });
+    });
+    ui.add_space(space::S2);
+    ui.checkbox(&mut st.elevated, "Criar esta tarefa com privilégios de administrador");
+    ui.label(
+        RichText::new("Com a opção marcada, o Windows pede confirmação (UAC). Sem ela, a tarefa usa o nível deste BuscaUltra.")
+            .small()
+            .color(p.text3),
+    );
+    if let Some(error) = &st.error {
+        ui.add_space(space::S2);
+        ui.label(RichText::new(error).color(p.danger));
+    }
+}
+
+/// Executar só com um comando digitado.
+fn run_ready(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        Err("Digite o nome de um programa, pasta ou endereço")
+    } else {
+        Ok(())
+    }
 }
 
 /// Inicia o comando digitado. Em caso de erro, mantém o diálogo aberto com a mensagem.

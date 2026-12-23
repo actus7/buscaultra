@@ -6,7 +6,8 @@ use eframe::egui::{self, RichText};
 use super::menu::PRIORITIES;
 use super::rules::{self, RuleForm};
 use super::state::ProcessesState;
-use crate::theme;
+use crate::theme::{self, space};
+use crate::widgets::{primary_button, secondary_button, sheet, state_view, Sheet, StateKind};
 
 const WINDOW_W: f32 = 460.0;
 const IMAGE_FIELD_W: f32 = 200.0;
@@ -23,17 +24,25 @@ pub(super) fn show(ctx: &egui::Context, st: &mut ProcessesState) -> Option<Strin
     if !st.rules_open {
         return None;
     }
-    let mut open = st.rules_open;
     let list = st.rules().to_vec();
     let mut action = None;
-    egui::Window::new("Regras de processo")
-        .open(&mut open)
-        .default_width(WINDOW_W)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            action = window_body(ui, &list, &mut st.rule_form);
-        });
-    st.rules_open = open;
+    let (mut save, mut close) = (false, false);
+    // Salvar desabilitado sem executável; outros erros de validação aparecem ao clicar.
+    let reason = st.rule_form.image.trim().is_empty().then_some("Informe o nome do executável");
+    let s = Sheet::new("regras-processo", "Regras de processo", WINDOW_W);
+    let mut footer = |ui: &mut egui::Ui| {
+        if primary_button(ui, "Salvar regra", false, reason.is_none(), reason.unwrap_or("")) {
+            save = true;
+        }
+        close |= secondary_button(ui, "Fechar");
+    };
+    let closed = sheet(ctx, &s, |ui| action = window_body(ui, &list, &mut st.rule_form), Some(&mut footer));
+    if save {
+        action = Some(Action::Save);
+    }
+    if closed || close {
+        st.rules_open = false;
+    }
     apply(st, action?)
 }
 
@@ -41,26 +50,24 @@ fn window_body(ui: &mut egui::Ui, list: &[Rule], form: &mut RuleForm) -> Option<
     let p = theme::palette(ui.ctx());
     let mut action = None;
     if list.is_empty() {
-        ui.label(RichText::new("Nenhuma regra. Ela vale para cada processo novo com o mesmo nome.").color(p.text2));
+        state_view(ui, StateKind::Empty, "Nenhuma regra", "Ela vale para cada processo novo com o mesmo nome.", None);
     }
     for rule in list {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&rule.image).color(p.text).strong());
             let eco = if rule.efficiency { "eficiência ativa" } else { "eficiência inativa" };
             ui.label(RichText::new(format!("{} · {eco}", rules::priority_text(rule.priority))).color(p.text2));
-            if ui.small_button("Editar").clicked() {
+            if secondary_button(ui, "Editar") {
                 action = Some(Action::Edit(rule.clone()));
             }
-            if ui.small_button("Remover").clicked() {
+            if secondary_button(ui, "Remover") {
                 action = Some(Action::Remove(rule.image.clone()));
             }
         });
     }
-    ui.separator();
+    ui.add_space(space::S3);
+    ui.label(RichText::new("Nova regra").font(theme::semibold(13.0)).color(p.text));
     form_fields(ui, form);
-    if ui.button("Salvar regra").clicked() {
-        action = Some(Action::Save);
-    }
     action
 }
 

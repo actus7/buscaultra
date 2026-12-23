@@ -10,9 +10,11 @@ use eframe::egui::{self, Button, RichText};
 
 use super::{read_state, shared_state, update, Shared};
 use crate::app::settings::widgets::{field, group};
+use crate::app::dialogs::warn_bar;
 use crate::app::App;
 use crate::service::Service;
-use crate::theme;
+use crate::theme::{self, space};
+use crate::widgets::{primary_button, secondary_button, sheet, Sheet};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(3);
 const STATE_NAME: &str = "buscaultra.sistema.pawnio";
@@ -85,35 +87,34 @@ impl App {
     }
 }
 
-/// Aviso antes de instalar. Esc ou Cancelar fecham sem instalar.
+/// Aviso antes de instalar. Esc, ✕ ou Cancelar fecham sem instalar.
 fn confirm_dialog(ctx: &egui::Context, shared: &Shared<Driver>) {
-    let p = theme::palette(ctx);
-    let modal = egui::Modal::new(egui::Id::unique(CONFIRM_ID)).show(ctx, |ui| {
-        ui.set_width(CONFIRM_W);
-        ui.label(RichText::new("Instalar o driver PawnIO?").font(theme::semibold(16.0)).color(p.text));
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "O PawnIO carrega código no kernel do Windows. O instalador é baixado com verificação SHA-256 e o Windows pede a confirmação de administrador. Ele é um projeto de terceiros, sob LGPL-2.1.",
-            )
-            .color(p.text2),
-        );
-        ui.add_space(6.0);
-        ui.label(RichText::new("Aviso: drivers afetam todo o sistema. Continue só se confiar no BuscaUltra.").color(p.warn));
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if ui.add(Button::new("Cancelar").min_size(egui::vec2(96.0, 30.0))).clicked() {
-                update(shared, |d| d.confirm = false);
-            }
-            if ui.add(Button::new(RichText::new("Instalar").color(p.on_accent)).fill(p.accent).min_size(egui::vec2(96.0, 30.0))).clicked() {
-                update(shared, |d| d.confirm = false);
-                install(shared.clone(), ctx.clone());
-            }
-        });
-    });
-    if modal.should_close() {
+    let s = Sheet { icon: Some(theme::icon::WARN), ..Sheet::new(CONFIRM_ID, "Instalar o driver PawnIO?", CONFIRM_W) };
+    let (mut install_now, mut cancel) = (false, false);
+    let mut footer = |ui: &mut egui::Ui| {
+        install_now |= primary_button(ui, "Instalar", false, true, "");
+        cancel |= secondary_button(ui, "Cancelar");
+    };
+    let closed = sheet(ctx, &s, confirm_body, Some(&mut footer));
+    if install_now {
+        update(shared, |d| d.confirm = false);
+        install(shared.clone(), ctx.clone());
+    } else if cancel || closed {
         update(shared, |d| d.confirm = false);
     }
+}
+
+/// Texto do aviso: o que o driver faz, a origem e o alerta de que ele afeta o sistema todo.
+fn confirm_body(ui: &mut egui::Ui) {
+    let p = theme::palette(ui.ctx());
+    ui.label(
+        RichText::new(
+            "O PawnIO carrega código no kernel do Windows. O instalador é baixado com verificação SHA-256 e o Windows pede a confirmação de administrador. Ele é um projeto de terceiros, sob LGPL-2.1.",
+        )
+        .color(p.text2),
+    );
+    ui.add_space(space::S2);
+    warn_bar(ui, "Drivers afetam todo o sistema. Continue só se confiar no BuscaUltra.", None);
 }
 
 /// Lê o estado do driver no serviço, em segundo plano.

@@ -1,5 +1,5 @@
 //! Cabeçalho da aba Conexões: envio e recebimento ao vivo (NetFeed), contagens da amostra e os
-//! apps de maior banda, em cartões de `page_header`.
+//! apps de maior banda, em cartões de `page_header` e numa linha alternada logo abaixo.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +7,7 @@ use buscaultra_sys::connections::Connection;
 use buscaultra_view::format;
 use eframe::egui;
 
+use super::top_line::{self, Rotation};
 use super::Owner;
 use crate::app::processes::net_data::{Rate, Rates};
 use crate::app::status::FooterFacts;
@@ -41,28 +42,40 @@ pub(super) fn counts(conns: &[Connection]) -> Counts {
     Counts { total: conns.len(), established, listening, exposed, owners }
 }
 
-/// Tráfego ao vivo: totais de envio e recebimento e os apps de maior banda (nome, bytes/s).
+/// Um app do ranking de banda: envio e recebimento somados entre os seus processos.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AppRate {
+    pub name: String,
+    pub rate: Rate,
+}
+
+/// Tráfego ao vivo: totais de envio e recebimento e os apps de maior banda.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Traffic {
     pub sent: u64,
     pub received: u64,
-    pub top: Vec<(String, u64)>,
+    pub top: Vec<AppRate>,
 }
 
 /// Soma as taxas por direção e agrupa por app (só PIDs com dono conhecido entram no ranking).
 pub(super) fn traffic(rates: &HashMap<u32, Rate>, owners: &HashMap<u32, Owner>) -> Traffic {
-    let mut per_app: HashMap<&str, u64> = HashMap::new();
+    let mut per_app: HashMap<&str, Rate> = HashMap::new();
     let (mut sent, mut received) = (0u64, 0u64);
     for (pid, rate) in rates {
         sent = sent.saturating_add(rate.sent);
         received = received.saturating_add(rate.received);
         if let Some(owner) = owners.get(pid) {
-            let total = per_app.entry(owner.name.as_ref()).or_insert(0);
-            *total = total.saturating_add(rate.total());
+            let app = per_app.entry(owner.name.as_ref()).or_default();
+            app.sent = app.sent.saturating_add(rate.sent);
+            app.received = app.received.saturating_add(rate.received);
         }
     }
-    let mut top: Vec<(String, u64)> = per_app.into_iter().filter(|(_, bytes)| *bytes > 0).map(|(n, b)| (n.to_owned(), b)).collect();
-    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut top: Vec<AppRate> = per_app
+        .into_iter()
+        .filter(|(_, rate)| rate.total() > 0)
+        .map(|(name, rate)| AppRate { name: name.to_owned(), rate })
+        .collect();
+    top.sort_by(|a, b| b.rate.total().cmp(&a.rate.total()).then_with(|| a.name.cmp(&b.name)));
     top.truncate(TOP_APPS);
     Traffic { sent, received, top }
 }
@@ -92,17 +105,9 @@ pub(super) fn footer(summary: &Summary) -> FooterFacts {
     FooterFacts { items: Some(items), extra, updated_secs: None }
 }
 
-/// Texto do ranking: "Maiores: Chrome 1,2 MB/s · Spotify 300 KB/s" (vazio sem tráfego).
-fn top_text(top: &[(String, u64)]) -> String {
-    if top.is_empty() {
-        return String::new();
-    }
-    let items: Vec<String> = top.iter().map(|(name, bytes)| format!("{name} {}/s", format::size(*bytes))).collect();
-    format!(" · maiores: {}", items.join(" · "))
-}
-
-/// Desenha o cabeçalho. Sem tráfego, os cartões de banda mostram o motivo (`reason`).
-pub(super) fn show(ui: &mut egui::Ui, summary: &Summary, reason: Option<&str>) {
+/// Desenha o cabeçalho: cartões, e abaixo a linha alternada de maior banda. Sem tráfego, os
+/// cartões de banda mostram o motivo (`reason`).
+pub(super) fn show(ui: &mut egui::Ui, summary: &Summary, reason: Option<&str>, rotation: &mut Rotation) {
     let c = &summary.counts;
     let traffic = summary.traffic.as_ref();
     let (sent, received) = match traffic {
@@ -122,9 +127,9 @@ pub(super) fn show(ui: &mut egui::Ui, summary: &Summary, reason: Option<&str>) {
         Metric { title: "Estabelecidas", value: &established, sub: Some("TCP ativas"), tone: Tone::Neutral, spark: None },
         Metric { title: "Escutando", value: &listening, sub: Some(&exposed_sub), tone: exposed_tone, spark: None },
     ];
-    let top = traffic.map_or_else(String::new, |t| top_text(&t.top));
-    let subtitle = format!("{total} conexões · {} apps{top}", format::count(c.owners));
+    let subtitle = format!("{total} conexões · {} apps", format::count(c.owners));
     page_header(ui, "Conexões", &subtitle, &metrics);
+    top_line::show(ui, traffic.map(|t| t.top.as_slice()), rotation);
 }
 
 #[cfg(test)]
@@ -201,7 +206,13 @@ mod tests {
         let owners = HashMap::from([(1, owner(1, "Chrome")), (2, owner(2, "Spotify")), (3, owner(3, "Chrome"))]);
         let t = traffic(&rates, &owners);
         assert_eq!((t.sent, t.received), (115, 405));
-        assert_eq!(t.top, vec![("Chrome".to_owned(), 510), ("Spotify".to_owned(), 10)]);
+        assert_eq!(
+            t.top,
+            vec![
+                AppRate { name: "Chrome".to_owned(), rate: Rate { sent: 105, received: 405 } },
+                AppRate { name: "Spotify".to_owned(), rate: Rate { sent: 10, received: 0 } },
+            ]
+        );
     }
 
     #[test]
@@ -210,6 +221,5 @@ mod tests {
         let t = traffic(&rates, &HashMap::new());
         assert_eq!(t.sent, 3);
         assert!(t.top.is_empty());
-        assert_eq!(top_text(&t.top), "");
     }
 }

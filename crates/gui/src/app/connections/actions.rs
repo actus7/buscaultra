@@ -16,6 +16,10 @@ use crate::app::processes::dialog as process_dialog;
 use crate::app::processes::state::Confirm;
 use crate::prefs::Tab;
 use crate::theme;
+use crate::widgets::{confirm_modal, primary_button, secondary_button, sheet, Ask, Sheet};
+
+/// Largura do aviso de conexões.
+const NOTICE_W: f32 = 420.0;
 
 /// Argumentos da instância elevada: assume a janela e abre direto nesta aba.
 const ELEVATED_ARGS: &str = "--takeover --tab conexoes";
@@ -127,7 +131,8 @@ fn draw(ctx: &egui::Context, dialog: &Dialog) -> Option<Answer> {
         }
         Dialog::CloseConn(conn) => {
             let text = format!("Fechar a conexão {} → {}? O programa dono dela pode reconectar.", conn.local, remote_text(conn));
-            ask(ctx, "Encerrar conexão", &text, "Encerrar")
+            confirm_modal(ctx, &Ask { id: "conexoes-encerrar", title: "Encerrar conexão", text: &text, ok: "Encerrar" })
+                .map(|yes| if yes { Answer::Confirm } else { Answer::Dismiss })
         }
         Dialog::Notice { text, elevate } => notice(ctx, text, *elevate),
     }
@@ -137,44 +142,19 @@ fn remote_text(conn: &Connection) -> String {
     conn.remote.map_or_else(|| "—".to_owned(), |r| r.to_string())
 }
 
-/// Janela de confirmação com o verbo da ação no botão. Enter confirma, Esc cancela.
-fn ask(ctx: &egui::Context, title: &str, text: &str, ok: &str) -> Option<Answer> {
-    let p = theme::palette(ctx);
-    let mut answer = None;
-    egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        ui.label(RichText::new(text).color(p.text));
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let cancel = ui.button("Cancelar").clicked();
-            let go = ui.button(ok).clicked();
-            answer = if go || enter {
-                Some(Answer::Confirm)
-            } else if cancel || esc {
-                Some(Answer::Dismiss)
-            } else {
-                None
-            };
-        });
-    });
-    answer
-}
-
-/// Janela de aviso, com "Reabrir como administrador" quando `elevate`.
+/// Aviso com a causa; "Reabrir como administrador" quando `elevate`. Esc e ✕ fecham.
 fn notice(ctx: &egui::Context, text: &str, elevate: bool) -> Option<Answer> {
     let p = theme::palette(ctx);
     let mut answer = None;
-    egui::Window::new("Aviso").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.label(RichText::new(text).color(p.text));
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if elevate && ui.button("Reabrir como administrador").clicked() {
-                answer = Some(Answer::Elevate);
-            }
-            if ui.button("Fechar").clicked() {
-                answer = Some(Answer::Dismiss);
-            }
-        });
-    });
-    answer
+    let s = Sheet { icon: Some(theme::icon::WARN), ..Sheet::new("conexoes-aviso", "Aviso", NOTICE_W) };
+    let mut footer = |ui: &mut egui::Ui| {
+        if secondary_button(ui, "Fechar") {
+            answer = Some(Answer::Dismiss);
+        }
+        if elevate && primary_button(ui, "Reabrir como administrador", false, true, "") {
+            answer = Some(Answer::Elevate);
+        }
+    };
+    let closed = sheet(ctx, &s, |ui| { ui.label(RichText::new(text).color(p.text2)); }, Some(&mut footer));
+    answer.or(closed.then_some(Answer::Dismiss))
 }
