@@ -4,7 +4,15 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
+Primeira versão pública da linha 2.x. Para quem vem da 1.3.1, inclui também tudo o que está em 2.0.0, abaixo: o BuscaUltra agora é gerenciador de tarefas além de buscador.
+
 ### Adicionado
+- **Forçar exclusão**: quando um arquivo ou pasta está em uso ou sem permissão, o BuscaUltra mostra quem o segura e oferece excluir para sempre, encerrando ou não esses processos. O que ainda não sair fica agendado para o próximo reinício. Pastas do Windows, de programas, de perfis e de inicialização são recusadas.
+- **Excluir permanentemente** nos menus de contexto da Busca e do Espaço.
+- **Conexões**: colunas separadas de Envio e Recebimento, e uma linha que alterna entre os apps com mais tráfego.
+- **Ordenação por várias colunas** em todas as tabelas, e detalhes de Processos num painel abaixo da tabela.
 - **Sensores** (Desempenho, seção da CPU): temperatura por núcleo e do pacote, potência, clock e rotação das ventoinhas. O serviço lê pelo driver PawnIO, cujos módulos vêm embutidos e são conferidos por SHA-256. Sem o driver, os valores aparecem como `—`. Ainda não validado em hardware real.
 - **Rede por processo** (Processos, coluna Rede): taxas por processo, lidas pelo serviço via ETW ou medidas localmente quando o app roda elevado. Ainda não validado contra uma sessão ETW real.
 - **Página Sistema** (Configurações): estado do serviço, instalação do driver PawnIO, substituição do Gerenciador de Tarefas e início como administrador sem UAC.
@@ -12,9 +20,18 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 - **Editor do atalho de tarefas** nas Configurações (padrão Ctrl+Alt+Esc).
 
 ### Alterado
+- As janelas de diálogo seguem um só padrão, com barra de título fixa e botões sempre visíveis.
 - O instalador não copia mais os módulos `.bin` do PawnIO soltos; eles ficam embutidos no serviço. As licenças do PawnIO e dos layouts de CPU continuam instaladas.
 
+### Corrigido
+- A sondagem das ventoinhas lê o ID do chip antes de escrever qualquer coisa. Alguns chips ITE podem travar o computador ao entrar ou sair do modo de configuração. Uma sondagem que não volta não é repetida pela mesma versão.
+
+### Segurança
+- O atualizador confere o SHA-256 do instalador com o `SHA256SUMS.txt` da release e mantém o arquivo travado até executá-lo. Antes, conferia só o tamanho.
+
 ## [2.0.0] - 2026-12-04
+
+Não foi publicada separadamente; faz parte da 2.1.0.
 
 O BuscaUltra passa a ser também um gerenciador de tarefas. O Argus (AGPL-3.0) foi usado como referência para os recursos de processos, desempenho, histórico e serviços; veja `NOTICE`.
 

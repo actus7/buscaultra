@@ -44,7 +44,7 @@ A busca do Windows varre pastas e depende de um índice que nunca está completo
 |---|---|
 | ⚡ **Instantâneo** | 6,8 milhões de itens em três unidades, respostas em 30 a 100 ms. |
 | 🔄 **Sempre em dia** | Arquivo criado, renomeado ou apagado aparece ou some na hora, sem reindexar. |
-| 🔎 **Dentro dos arquivos** | Modo Conteúdo procura texto em documentos e código, com o trecho destacado na prévia. |
+| 🔎 **Dentro dos arquivos** | Modo Conteúdo procura em arquivos de texto e código, com o trecho destacado na prévia. |
 | 🧭 **Sintaxe poderosa** | `*.pdf`, `size:>1gb`, `dm:hoje`, `ext:`, `regex:`, `dupe:`… com apelidos em português. |
 | 🤖 **Feito para agentes de IA** | Servidor MCP com navegação de código: definições, referências, raio de impacto e grep com linhas, em qualquer projeto do disco, sem indexar nada. |
 | 🗺️ **Veja o que ocupa o disco** | Modo Espaço: treemap com relevo de qualquer unidade, na hora e ao vivo, direto do índice. Sem varredura. |

@@ -3,3 +3,4 @@ target/
 /graft/
 *.img
 /.ref/
+/tmp-repos/

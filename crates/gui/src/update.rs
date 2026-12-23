@@ -4,9 +4,14 @@
 //! a cada 30 minutos. Com versão nova, a interface mostra o botão Atualizar: ele
 //! baixa o instalador e o executa em modo silencioso (`/S /RELAUNCH`), que
 //! reabre o BuscaUltra já atualizado. O HTTPS fica com o `curl.exe` do Windows.
+//! O instalador só roda se o SHA-256 bater com o `SHA256SUMS.txt` da mesma release, e fica
+//! aberto sem permitir escrita da conferência até a execução: a pasta temporária é gravável por
+//! qualquer programa do usuário, e o instalador roda como administrador.
 
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -14,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 const LATEST: &str = "https://api.github.com/repos/actus7/buscaultra/releases/latest";
 /// Intervalo entre verificações automáticas.
@@ -24,6 +30,8 @@ const CHECK_TIMEOUT_S: &str = "20";
 const DOWNLOAD_TIMEOUT_S: &str = "900";
 /// Sufixo do instalador nas releases (`BuscaUltra_1.2.0_x64-setup.exe`).
 const ASSET_SUFFIX: &str = "_x64-setup.exe";
+const SUMS_ASSET: &str = "SHA256SUMS.txt";
+const FILE_SHARE_READ: u32 = 0x1;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +40,8 @@ pub struct Release {
     pub name: String,
     pub url: String,
     pub size: u64,
+    /// Endereço do `SHA256SUMS.txt` da mesma release.
+    pub sums_url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -149,7 +159,12 @@ fn install(shared: &Mutex<Status>, set: &SetStatus) {
         s.phase = Phase::Downloading;
         s.error = None;
     });
-    let result = download(&release).and_then(|path| crate::shell::run_elevated(&path.to_string_lossy(), "/S /RELAUNCH"));
+    let result = download(&release).and_then(|(path, locked)| {
+        crate::shell::run_elevated(&path.to_string_lossy(), "/S /RELAUNCH")?;
+        // O instalador relê o próprio arquivo ao começar: segue travado até este aplicativo fechar.
+        std::mem::forget(locked);
+        Ok(())
+    });
     set(&|s| match &result {
         Ok(()) => s.phase = Phase::Installing,
         Err(e) => {
@@ -193,8 +208,16 @@ struct GhAsset {
 
 fn parse_release(json: &[u8]) -> Result<Release, String> {
     let r: GhRelease = serde_json::from_slice(json).map_err(|e| format!("Resposta inesperada do GitHub ({e})"))?;
-    let asset = r.assets.into_iter().find(|a| a.name.ends_with(ASSET_SUFFIX)).ok_or("A última versão ainda não tem instalador.")?;
-    Ok(Release { version: r.tag_name.trim_start_matches('v').to_string(), name: asset.name, url: asset.browser_download_url, size: asset.size })
+    let find = |wanted: &dyn Fn(&str) -> bool| r.assets.iter().find(|a| wanted(&a.name));
+    let asset = find(&|n| n.ends_with(ASSET_SUFFIX)).ok_or("A última versão ainda não tem instalador.")?;
+    let sums = find(&|n| n == SUMS_ASSET).ok_or("A última versão ainda não tem o arquivo de conferência.")?;
+    Ok(Release {
+        version: r.tag_name.trim_start_matches('v').to_string(),
+        name: asset.name.clone(),
+        url: asset.browser_download_url.clone(),
+        size: asset.size,
+        sums_url: sums.browser_download_url.clone(),
+    })
 }
 
 /// `a` é mais nova que `b` ("1.10.0" > "1.9.2")?
@@ -203,27 +226,72 @@ fn newer(a: &str, b: &str) -> bool {
     parse(a) > parse(b)
 }
 
-fn download(r: &Release) -> Result<PathBuf, String> {
-    // ponytail: confere o tamanho anunciado pela API; o HTTPS do GitHub garante a origem.
-    if r.name.contains(['/', '\\']) || !r.url.starts_with("https://github.com/") {
+const DOWNLOAD_FAILED: &str = "O download da atualização falhou. Tente de novo.";
+
+/// Baixa e confere o instalador. O arquivo volta aberto e travado contra escrita e exclusão.
+fn download(r: &Release) -> Result<(PathBuf, File), String> {
+    let trusted = |url: &str| url.starts_with("https://github.com/");
+    if r.name.contains(['/', '\\']) || !trusted(&r.url) || !trusted(&r.sums_url) {
         return Err("Endereço de atualização inválido".into());
     }
+    let expected = expected_hash(&r.sums_url, &r.name)?;
     let dir = std::env::temp_dir().join("BuscaUltra-atualizacao");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Não foi possível preparar o download ({e})"))?;
     let path = dir.join(&r.name);
     let ok = curl()
-        .args(["-fsSL", "--max-time", DOWNLOAD_TIMEOUT_S, "-o"])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", DOWNLOAD_TIMEOUT_S, "-o"])
         .arg(&path)
         .arg(&r.url)
         .status()
         .map_err(|e| format!("Não foi possível baixar a atualização ({e})"))?
         .success();
-    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    if !ok || size != r.size {
+    let checked = if ok { open_verified(&path, r.size, &expected) } else { Err(DOWNLOAD_FAILED.into()) };
+    checked.map(|file| (path.clone(), file)).inspect_err(|_| {
         let _ = std::fs::remove_file(&path);
-        return Err("O download da atualização falhou. Tente de novo.".into());
+    })
+}
+
+fn expected_hash(url: &str, name: &str) -> Result<String, String> {
+    let out = curl()
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", CHECK_TIMEOUT_S, url])
+        .output()
+        .map_err(|e| format!("Não foi possível baixar a atualização ({e})"))?;
+    if !out.status.success() {
+        return Err(DOWNLOAD_FAILED.into());
     }
-    Ok(path)
+    hash_in(&String::from_utf8_lossy(&out.stdout), name).ok_or_else(|| "A conferência da atualização não foi encontrada.".into())
+}
+
+/// SHA-256 de `name` num arquivo no formato do `sha256sum` ("<hash>  <nome>").
+fn hash_in(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.trim().split_once(char::is_whitespace)?;
+        let is_hash = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        (is_hash && file.trim_start().trim_start_matches('*') == name).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+/// Trava o arquivo e só então confere tamanho e hash: o que foi conferido é o que vai rodar.
+fn open_verified(path: &Path, size: u64, expected: &str) -> Result<File, String> {
+    let read = |e: std::io::Error| format!("Não foi possível conferir a atualização ({e})");
+    let mut file = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).map_err(read)?;
+    if file.metadata().map_err(read)?.len() != size {
+        return Err(DOWNLOAD_FAILED.into());
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf).map_err(read)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let found: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if found != expected {
+        return Err("A atualização baixada não confere com a publicada e foi descartada.".into());
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -247,6 +315,33 @@ mod tests {
         assert_eq!(r.version, "1.2.0");
         assert_eq!(r.name, "BuscaUltra_1.2.0_x64-setup.exe");
         assert_eq!(r.size, 4096);
+        assert_eq!(r.sums_url, "https://github.com/x/SHA256SUMS.txt");
         assert!(parse_release(br#"{"tag_name":"v1.2.0","assets":[]}"#).is_err());
+        let no_sums = br#"{"tag_name":"v1.2.0","assets":[{"name":"BuscaUltra_1.2.0_x64-setup.exe","browser_download_url":"https://github.com/x/s.exe","size":1}]}"#;
+        assert!(parse_release(no_sums).is_err(), "sem conferência não há atualização");
+    }
+
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn finds_the_hash_of_the_exact_file_name() {
+        let sums = format!("{}  outro.exe\r\n{}  setup.exe\r\n", "0".repeat(64), ABC.to_uppercase());
+        assert_eq!(hash_in(&sums, "setup.exe").as_deref(), Some(ABC));
+        assert_eq!(hash_in(&sums, "up.exe"), None);
+        assert_eq!(hash_in("abc  setup.exe", "setup.exe"), None, "hash curto");
+    }
+
+    #[test]
+    fn tampered_installer_is_rejected_and_a_good_one_stays_locked() {
+        let path = std::env::temp_dir().join(format!("buscaultra-atualizacao-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"abd").unwrap();
+        assert!(open_verified(&path, 3, ABC).is_err(), "mesmo tamanho, conteúdo trocado");
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(open_verified(&path, 4, ABC).is_err(), "tamanho diferente");
+        let locked = open_verified(&path, 3, ABC).unwrap();
+        assert!(std::fs::write(&path, b"xyz").is_err(), "travado: não pode ser trocado");
+        assert!(std::fs::remove_file(&path).is_err());
+        drop(locked);
+        std::fs::remove_file(&path).unwrap();
     }
 }

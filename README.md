@@ -47,7 +47,7 @@ Windows Search walks folders and relies on an index that is never quite complete
 |---|---|
 | ⚡ **Instant** | 6.8 million items across three drives, answers in 30 to 100 ms. |
 | 🔄 **Always current** | Files created, renamed or deleted show up or disappear right away, no reindexing. |
-| 🔎 **Inside files** | Content mode searches text in documents and code, with the match highlighted in the preview. |
+| 🔎 **Inside files** | Content mode searches text files and code, with the match highlighted in the preview. |
 | 🧭 **Powerful syntax** | `*.pdf`, `size:>1gb`, `dm:today`, `ext:`, `regex:`, `dupe:`… plus Portuguese aliases. |
 | 🤖 **Made for AI agents** | Built-in MCP server with code navigation: definitions, references, blast radius and grep with line numbers, in any project on disk, with nothing to index. |
 | 🗺️ **See what fills your disk** | Space mode: a shaded treemap of any drive, instantly and live, straight from the index. No scan. |

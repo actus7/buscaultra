@@ -5,7 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
+First public release of the 2.x line. If you are coming from 1.3.1, it also brings everything listed under 2.0.0 below: BuscaUltra is now a task manager as well as a search tool.
+
 ### Added
+- **Force delete**: when a file or folder is in use or access is denied, BuscaUltra shows who is holding it and offers to delete it permanently, optionally ending those processes. What still cannot be removed is scheduled for the next restart. Windows, program, user profile and boot folders are refused.
+- **Delete permanently** in the Search and Space context menus.
+- **Connections**: separate Upload and Download columns, and a line that rotates through the apps with the most traffic.
+- **Sorting by several columns** in every table, and Processes details in a panel below the table.
 - **Sensors** (Performance, CPU section): temperature per core and for the package, power, clock and fan speed. The service reads them through the PawnIO driver, whose modules are embedded and checked by SHA-256. Without the driver, values show `—`. Not yet validated on real hardware.
 - **Network per process** (Processes, Network column): rates per process, read by the service through ETW or, when the app runs elevated, measured locally. Not yet validated against a real ETW session.
 - **System page** (Settings): service state, PawnIO driver installation, Task Manager replacement and administrator start without UAC.
@@ -13,9 +21,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Task hotkey** editor in Settings (default Ctrl+Alt+Esc).
 
 ### Changed
+- Dialogs share one layout, with a fixed title bar and the buttons always visible.
 - The installer no longer copies the PawnIO `.bin` modules loose; they are embedded in the service. The PawnIO and CPU-layout licenses are still installed.
 
+### Fixed
+- The fan sensor probe reads the chip ID before writing anything. Some ITE chips can hang the computer when their configuration mode is entered or left. A probe that does not return is not repeated by the same version.
+
+### Security
+- The updater checks the installer's SHA-256 against the release's `SHA256SUMS.txt` and keeps the file locked until it runs. It used to check only the size.
+
 ## [2.0.0] - 2026-12-04
+
+Not published separately; it ships as part of 2.1.0.
 
 BuscaUltra becomes a task manager as well as a search tool. The Argus task manager (AGPL-3.0) was used as a reference for the process, performance, history and service features; see `NOTICE`.
 
@@ -119,8 +136,9 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v2.0.0...HEAD
-[2.0.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.0.0
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.1.0
+[2.0.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.1.0
 [1.3.1]: https://github.com/actus7/buscaultra/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/actus7/buscaultra/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/actus7/buscaultra/compare/v1.1.0...v1.2.0
