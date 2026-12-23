@@ -92,7 +92,12 @@ pub fn show(ui: &mut egui::Ui, top: Option<&[AppRate]>, rotation: &mut Rotation)
     let label = egui::Label::new(RichText::new(text).font(theme::text_font(TextRole::Label)).color(color))
         .truncate()
         .sense(Sense::hover());
-    let resp = ui.add_sized([ui.available_width(), LINE_H], label);
+    // Alinhada à esquerda, como o título; `add_sized` centralizaria.
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let resp = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), LINE_H), layout, |ui| {
+        ui.set_min_size(ui.available_size());
+        ui.add(label)
+    }).inner;
     if let Some(apps) = top.filter(|apps| !apps.is_empty()) {
         resp.clone().on_hover_text(tip_text(apps));
     }

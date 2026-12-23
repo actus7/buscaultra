@@ -258,7 +258,7 @@ fn check(call: &'static str, status: WIN32_ERROR) -> Result<(), SysError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Registry::RegDeleteKeyW;
+    use windows::Win32::System::Registry::{RegCreateKeyW, RegDeleteKeyW};
 
     const APPROVED_RUN_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
@@ -301,7 +301,14 @@ mod tests {
     }
 
     fn create_hkcu_run_value(name: &str, command: &str) {
-        let key = open(HKEY_CURRENT_USER, RUN_PATH, KEY_WRITE).expect("abre HKCU Run");
+        // Perfil novo (como o do CI) ainda não tem a chave Run: abre ou cria.
+        let mut key = HKEY::default();
+        let path = wide(RUN_PATH);
+        // SAFETY: caminho terminado em nulo; `key` recebe um handle que `Owned` fecha.
+        let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), &mut key) };
+        assert_eq!(status.0, 0, "abre ou cria HKCU Run");
+        // SAFETY: handle recém-aberto, que ninguém mais usa.
+        let key = unsafe { Owned::new(key) };
         let value = wide(name);
         let data: Vec<u8> = wide(command).iter().flat_map(|u| u.to_le_bytes()).collect();
         // SAFETY: nome e dados em REG_SZ terminados em nulo, vivos na chamada.
