@@ -275,6 +275,7 @@ impl Manager {
                 }
                 next = n;
                 if !changes.is_empty() {
+                    let turn = self.index.exclusive();
                     let mut vol = index::write(&arc);
                     let content = crate::content::get();
                     const RENAME_NEW_NAME: u32 = 0x2000;
@@ -286,12 +287,22 @@ impl Manager {
                     if let Some(c) = content {
                         c.changed(letter.to_ascii_uppercase(), changes.iter().map(|c| c.recno));
                     }
-                    if usn::apply(&mut vol, &changes) {
+                    let (changed, stale) = usn::apply(&mut vol, &changes);
+                    if changed {
                         self.index.bump();
                         any = true;
                     }
                     if let Some(c) = content {
                         c.dirs_moved(letter.to_ascii_uppercase(), &vol, &moved, &was_excluded);
+                    }
+                    // O disco é lido sem travas: as buscas seguem enquanto isso.
+                    drop(vol);
+                    drop(turn);
+                    let measured = usn::measure(stale);
+                    let _turn = self.index.exclusive();
+                    if usn::apply_measured(&mut index::write(&arc), &measured) {
+                        self.index.bump();
+                        any = true;
                     }
                 }
             }
@@ -356,6 +367,9 @@ impl Manager {
                 continue;
             }
             {
+                // shortcut: a varredura ainda lê o disco com a trava; separar como no USN se
+                // pastas de rede grandes travarem a busca.
+                let _turn = self.index.exclusive();
                 let mut vol = index::write(&arc);
                 let mut paths: Vec<_> = paths.into_iter().collect();
                 paths.sort_unstable_by_key(|path| path.components().count());

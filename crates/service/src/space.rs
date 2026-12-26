@@ -53,6 +53,8 @@ pub fn space(index: &Index, path: &str, budget: usize) -> Result<SpaceResponse, 
         .map(|(_, arc, rel)| (arc, rel))
         .ok_or_else(|| format!("{path} não está em nenhuma unidade indexada"))?;
 
+    // Antes da trava do volume: ver `Index::exclusive`.
+    let _turn = index.exclusive();
     let vol = index::read(&arc);
     let sizes = {
         let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());

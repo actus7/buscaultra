@@ -33,7 +33,7 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 ## Tempo real (`core::usn`, `service::manager`)
 
 - Antes de ler a MFT, o serviço anota o próximo USN; depois lê o journal a partir dali, então nada que mude durante a leitura se perde.
-- A cada 400 ms lê o journal (`FSCTL_READ_USN_JOURNAL`), aplica criações/renomeações/exclusões e atualiza tamanho/datas com `stat` dos itens alterados.
+- A cada 400 ms lê o journal (`FSCTL_READ_USN_JOURNAL`), aplica criações/renomeações/exclusões e atualiza tamanho/datas com `stat` dos itens alterados. O `stat` roda sem a trava do volume. Gravações e leituras longas (ordem por nome, totais do Espaço) se revezam em `Index::exclusive`, para um gravador na fila do `RwLock` não barrar as buscas.
 - Journal recriado ou registros descartados → reindexa o volume. Se a MFT ou o journal estiver indisponível, o serviço tenta monitorar o volume por varredura.
 - Volumes não NTFS (FAT/exFAT), pastas extras e o modo sem administrador usam varredura paralela (`core::walker`) + monitoramento de arquivos pelo crate `notify` (`ReadDirectoryChangesW` no Windows).
 - A cada 4 s o serviço reavalia as unidades (pendrives entrando/saindo, mudanças de configuração).

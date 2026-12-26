@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Updating no longer ends the MCP sessions of AI agents: the running `bu.exe` is set aside and the next session opens the new one.
 
 ### Fixed
+- Search no longer freezes while many files change at once (builds, extractions, mass deletes): sizes and dates are read from disk without holding the index, and long calculations no longer make new searches wait.
 - Long lists in `bu` and exports no longer fail when a file is deleted while they run.
 
 ## [2.1.0] - 2026-12-23

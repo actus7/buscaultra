@@ -33,7 +33,7 @@ The parser works on any `Read + Seek`, so it is tested against a real NTFS image
 ## Live updates (`core::usn`, `service::manager`)
 
 - Before reading the MFT, the service records the next USN. It then reads the journal from that point, so nothing that changes during the read is lost.
-- Every 400 ms it reads the journal (`FSCTL_READ_USN_JOURNAL`), applies creates, renames and deletes, and refreshes size and dates with `stat` for the changed items.
+- Every 400 ms it reads the journal (`FSCTL_READ_USN_JOURNAL`), applies creates, renames and deletes, and refreshes size and dates with `stat` for the changed items. The `stat` runs without the volume lock. Writes and long reads (name order, Space totals) take turns in `Index::exclusive`, so a writer queued on the `RwLock` does not hold up searches.
 - If the journal was recreated or records were dropped, the volume is reindexed. If the MFT or the journal is unavailable, the service monitors the volume by scanning.
 - Non-NTFS volumes (FAT/exFAT), extra folders and the non-administrator mode use a parallel scan (`core::walker`) plus file system watching through the `notify` crate (`ReadDirectoryChangesW` on Windows).
 - Every 4 s the service re-evaluates the drives (USB drives plugged in or removed, configuration changes).

@@ -561,6 +561,8 @@ pub struct Index {
     generation: AtomicU64,
     /// Todos os itens em ordem de nome (calculada em segundo plano).
     name_order: RwLock<Option<(u64, Arc<Vec<u64>>)>>,
+    /// Ver [`Index::exclusive`].
+    turn: Mutex<()>,
     /// Índice de conteúdo (opcional) usado para descartar arquivos sem ler.
     content_hint: RwLock<Option<Arc<dyn crate::search::ContentHint>>>,
 }
@@ -578,6 +580,7 @@ impl Index {
             filters: RwLock::new(Arc::new(Filters::default())),
             generation: AtomicU64::new(1),
             name_order: RwLock::new(None),
+            turn: Mutex::new(()),
             content_hint: RwLock::new(None),
         }
     }
@@ -643,14 +646,23 @@ impl Index {
         self.volumes().iter().map(|v| read(v).unranked.len()).sum()
     }
 
+    /// Vez de quem grava num volume ou o lê por muito tempo (ordem por nome, totais do Espaço).
+    /// Um gravador à espera do `RwLock` barra também os leitores novos: atrás de uma leitura de
+    /// segundos, todas as buscas parariam. Esperando aqui, ele não atrapalha ninguém.
+    /// Pegue **antes** de travar qualquer volume. As buscas, curtas, não precisam.
+    pub fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Recalcula a ordem global por nome (≈1 s para 7 milhões de itens).
     /// Com ela, ordenar resultados vira comparação de inteiros. Não descarta o
     /// resultado se o índice mudou no meio: só os itens renomeados depois da
     /// leitura ficam sem posição (senão o recálculo nunca termina sob churn).
     pub fn rebuild_name_order(&self) {
+        let _turn = self.exclusive();
         let generation = self.generation();
         let vols = self.volumes();
-        let (order, marks) = {
+        let (order, ranks) = {
             let guards: Vec<_> = vols.iter().map(|v| read(v)).collect();
             let mut ids: Vec<u64> = Vec::new();
             for g in &guards {
@@ -661,21 +673,23 @@ impl Index {
                         .map(|i| ((vol.id as u64) << 32) | i as u64),
                 );
             }
-            let marks: Vec<usize> = guards.iter().map(|g| g.unranked.len()).collect();
             crate::search::sort_by_name(&guards, &mut ids);
-            (ids, marks)
-        };
-        let mut guards: Vec<_> = vols.iter().map(|v| write(v)).collect();
-        for (vol, mark) in guards.iter_mut().zip(marks) {
-            let id = vol.id;
-            let mut ranks = vec![NO_RANK; vol.entries.len()];
-            for (pos, &rid) in order.iter().enumerate() {
-                if (rid >> 32) as u32 == id {
-                    if let Some(r) = ranks.get_mut(rid as u32 as usize) {
-                        *r = pos as u32;
+            // As posições também saem na leitura: gravar vira só uma troca de ponteiro.
+            let ranks: Vec<(Vec<u32>, usize)> = guards
+                .par_iter()
+                .map(|g| {
+                    let mut ranks = vec![NO_RANK; g.entries.len()];
+                    for (pos, &rid) in ids.iter().enumerate().filter(|(_, &rid)| (rid >> 32) as u32 == g.id) {
+                        ranks[rid as u32 as usize] = pos as u32;
                     }
-                }
-            }
+                    (ranks, g.unranked.len())
+                })
+                .collect();
+            (ids, ranks)
+        };
+        // Todas as unidades de uma vez: com só parte trocada, a ordem entre elas não faria sentido.
+        let mut guards: Vec<_> = vols.iter().map(|v| write(v)).collect();
+        for (vol, (ranks, mark)) in guards.iter_mut().zip(ranks) {
             vol.set_name_ranks(ranks, mark);
         }
         *write(&self.name_order) = Some((generation, Arc::new(order)));
@@ -759,5 +773,26 @@ mod tests {
         assert!(v.get(9).is_none());
         v.remove_subtree(1);
         assert_eq!(v.len(), 0);
+    }
+
+    #[test]
+    fn a_waiting_writer_does_not_block_searches_during_a_long_read() {
+        let index = Index::new();
+        let volume = Arc::new(RwLock::new(sample()));
+        index.put_volume(volume.clone());
+        let turn = index.exclusive();
+        let long_read = read(&volume);
+        std::thread::scope(|s| {
+            let writer = s.spawn(|| {
+                let _turn = index.exclusive();
+                write(&volume).set(4, 2, "novo.txt", 0);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            assert!(volume.try_read().is_ok(), "busca nova entra com um gravador à espera");
+            drop(long_read);
+            drop(turn);
+            writer.join().unwrap();
+        });
+        assert_eq!(read(&volume).len(), 4);
     }
 }

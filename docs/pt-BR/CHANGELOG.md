@@ -12,6 +12,7 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 - Atualizar não encerra mais as sessões MCP dos agentes de IA: o `bu.exe` em uso é posto de lado e a sessão seguinte abre o novo.
 
 ### Corrigido
+- A busca não trava mais enquanto muitos arquivos mudam de uma vez (compilações, extrações, exclusões em massa): tamanhos e datas são lidos do disco sem prender o índice, e cálculos longos não fazem mais as buscas novas esperarem.
 - Listagens longas no `bu` e exportações não falham mais quando um arquivo é apagado no meio.
 
 ## [2.1.0] - 2026-12-23
