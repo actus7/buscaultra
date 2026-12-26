@@ -73,9 +73,19 @@ Section "BuscaUltra" SecMain
   StrCmp $0 0 +3
   DetailPrint "Não foi possível parar o serviço BuscaUltra ($0)."
   Abort
-  ; Agentes de IA mantêm "bu.exe mcp" aberto; sem isso a cópia falha. Eles reconectam sozinhos.
+  ; Agentes de IA mantêm "bu.exe mcp" aberto. Um programa em uso não pode ser sobrescrito, mas
+  ; pode ser renomeado: a sessão do agente segue viva e a próxima já abre o novo. As cópias
+  ; ainda em uso saem na atualização seguinte.
+  Delete "$INSTDIR\bu.antigo-*.exe"
+  IfFileExists "$INSTDIR\bu.exe" 0 bu_livre
+  System::Call "kernel32::GetTickCount()i.r1"
+  ClearErrors
+  Rename "$INSTDIR\bu.exe" "$INSTDIR\bu.antigo-$1.exe"
+  IfErrors 0 bu_livre
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM bu.exe'
   Pop $0
+  bu_livre:
+  ClearErrors
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
   Pop $0
   Sleep 500
@@ -83,6 +93,8 @@ Section "BuscaUltra" SecMain
   SetOutPath "$INSTDIR"
   File "${SRC}\BuscaUltra.exe"
   File "${SRC}\bu.exe"
+  ; Sem sessão aberta, a cópia antiga já sai aqui.
+  Delete "$INSTDIR\bu.antigo-*.exe"
   File "${SRC}\buscaultra-service.exe"
   File "${SRC}\buscaultra-handles.exe"
   File "${SRC}\buscaultra-taskmgr-launcher.exe"
@@ -169,6 +181,8 @@ Section "Uninstall"
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM bu.exe'
   Pop $0
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM bu.antigo-*'
+  Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
   Pop $0
   ; Devolve o Gerenciador de Tarefas e remove o início como administrador
@@ -193,6 +207,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\BuscaUltra.lnk"
   Delete "$INSTDIR\BuscaUltra.exe"
   Delete "$INSTDIR\bu.exe"
+  Delete "$INSTDIR\bu.antigo-*.exe"
   Delete "$INSTDIR\buscaultra-service.exe"
   Delete "$INSTDIR\buscaultra-handles.exe"
   Delete "$INSTDIR\buscaultra-taskmgr-launcher.exe"

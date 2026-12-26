@@ -337,7 +337,7 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
     let mut offset = 0;
     let mut snapshot = None;
     loop {
-        let page = SearchParams { offset, count: MAX_ROWS, snapshot, ..params.clone() };
+        let page = SearchParams { offset, count: MAX_ROWS, snapshot, skip_missing: true, ..params.clone() };
         let r = svc.search(page).map_err(|message| {
             if matches!(message.as_str(), "search_snapshot_expired" | "search_index_changed") {
                 "O índice mudou durante a exportação. Tente novamente.".into()
@@ -369,8 +369,9 @@ pub fn export(path: &Path, params: &SearchParams) -> Result<(), String> {
         }
         writer.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
         out.clear();
-        offset += r.rows.len();
-        if r.rows.is_empty() || offset >= r.total {
+        // Pelo tamanho pedido: itens apagados durante a exportação deixam a página menor.
+        offset += MAX_ROWS;
+        if offset >= r.total {
             break;
         }
     }

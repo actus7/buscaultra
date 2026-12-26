@@ -8,6 +8,7 @@
 //! entrada aponta para o nome original e para a versão em minúsculas (que só é
 //! gravada separadamente quando difere do original).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -21,6 +22,8 @@ pub const ATTR_HIDDEN: u32 = 0x2;
 pub const ATTR_SYSTEM: u32 = 0x4;
 pub const ATTR_DIRECTORY: u32 = 0x10;
 pub const ATTR_REPARSE: u32 = 0x400;
+pub const ATTR_SPARSE: u32 = 0x200;
+pub const ATTR_COMPRESSED: u32 = 0x800;
 
 const F_USED: u8 = 1;
 
@@ -193,6 +196,9 @@ pub struct Volume {
     name_rank: Vec<u32>,
     /// Entradas criadas/renomeadas desde o último cálculo da ordem (podem repetir).
     unranked: Vec<u32>,
+    /// Bytes ocupados no disco dos arquivos esparsos ou compactados, os únicos em que isso
+    /// difere de `size` além do arredondamento. São poucos: à parte, a `Entry` não cresce.
+    on_disk: HashMap<u32, u64>,
 }
 
 pub const NO_RANK: u32 = u32::MAX;
@@ -212,6 +218,7 @@ impl Volume {
             dir_cache: Mutex::new(None),
             name_rank: Vec::new(),
             unranked: Vec::new(),
+            on_disk: HashMap::new(),
         };
         v.set(root_idx, NO_PARENT, "", ATTR_DIRECTORY);
         v
@@ -326,10 +333,25 @@ impl Volume {
         }
     }
 
+    /// Grava o espaço ocupado de um arquivo esparso ou compactado.
+    pub fn set_on_disk(&mut self, idx: u32, bytes: u64) {
+        self.on_disk.insert(idx, bytes);
+    }
+
+    /// Bytes que o arquivo ocupa: `size`, salvo nos esparsos e compactados.
+    #[inline]
+    pub fn on_disk(&self, idx: u32, e: &Entry) -> u64 {
+        if e.attrs & (ATTR_SPARSE | ATTR_COMPRESSED) == 0 {
+            return e.size;
+        }
+        self.on_disk.get(&idx).copied().unwrap_or(e.size)
+    }
+
     pub fn remove(&mut self, idx: u32) {
         if idx == self.root_idx {
             return;
         }
+        self.on_disk.remove(&idx);
         if let Some(e) = self.entries.get_mut(idx as usize).filter(|e| e.used()) {
             let dir = e.is_dir();
             e.flags = 0;

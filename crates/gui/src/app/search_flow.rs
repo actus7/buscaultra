@@ -34,6 +34,7 @@ impl App {
             count: PAGE,
             snapshot: None,
             cancel_key: None,
+            skip_missing: false,
         }
     }
 

@@ -62,6 +62,11 @@ pub struct SearchParams {
     /// esta chave pode ser cancelada). `None` = não cancelável.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_key: Option<u64>,
+    /// Item apagado depois da busca só some da página, em vez de invalidar o resultado. Para
+    /// listagens longas: a página pode vir menor, então a seguinte começa em `offset + count`.
+    /// Serviços antigos ignoram este campo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_missing: bool,
 }
 
 impl SearchParams {

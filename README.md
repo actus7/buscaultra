@@ -156,6 +156,8 @@ How it works: the service already knows every file on the disk (MFT + USN Journa
 | `grep` | Lines that match a text or regex, with context, in any text file of the project. |
 | `recent_changes` | Files changed since a moment (`30m`, `2h`, an ISO date), newest first. |
 | `search_files` | Search by name (`query`), inside a folder or project, and by text inside files (`content`). |
+| `disk_usage` | What takes up space: size per folder, by level, with free space and totals by type. |
+| `find_junk` | What can be freed: rebuildable folders, caches and temporary files, and the largest files. Never deletes. |
 | `index_status` | Indexed drives, item counts and content index progress. |
 
 A typical change: `project_overview` → `find_symbol` → `find_references` or `impact` → `file_outline` → edit → `recent_changes` to review everything that was touched.

@@ -4,6 +4,16 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 
 ## [Unreleased]
 
+### Adicionado
+- MCP: `disk_usage` mostra o tamanho de cada pasta de uma unidade ou pasta, sem varrer o disco. `find_junk` aponta o que costuma só ocupar espaço: o que dá para recriar (`target` do Rust, `node_modules`, caches de pacotes), o que pede uma olhada antes (temporários, Lixeira, caches de navegador) e os maiores arquivos. As duas só leem; nada é apagado.
+
+### Alterado
+- O modo Espaço conta o que os arquivos esparsos e compactados ocupam de verdade, não o tamanho declarado. Em pastas indexadas por varredura, e não pela MFT, ainda vale o declarado.
+- Atualizar não encerra mais as sessões MCP dos agentes de IA: o `bu.exe` em uso é posto de lado e a sessão seguinte abre o novo.
+
+### Corrigido
+- Listagens longas no `bu` e exportações não falham mais quando um arquivo é apagado no meio.
+
 ## [2.1.0] - 2026-12-23
 
 Primeira versão pública da linha 2.x. Para quem vem da 1.3.1, inclui também tudo o que está em 2.0.0, abaixo: o BuscaUltra agora é gerenciador de tarefas além de buscador.

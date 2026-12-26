@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- MCP: `disk_usage` shows the size of each folder of a drive or folder, with no scan. `find_junk` points out what usually just takes up space: what can be rebuilt (Rust `target`, `node_modules`, package caches), what needs a look first (temporary files, Recycle Bin, browser caches) and the largest files. Both only read; nothing is deleted.
+
+### Changed
+- Space mode counts what sparse and compressed files really occupy, not their declared size. On folders indexed by scanning instead of the MFT, the declared size still applies.
+- Updating no longer ends the MCP sessions of AI agents: the running `bu.exe` is set aside and the next session opens the new one.
+
+### Fixed
+- Long lists in `bu` and exports no longer fail when a file is deleted while they run.
+
 ## [2.1.0] - 2026-12-23
 
 First public release of the 2.x line. If you are coming from 1.3.1, it also brings everything listed under 2.0.0 below: BuscaUltra is now a task manager as well as a search tool.

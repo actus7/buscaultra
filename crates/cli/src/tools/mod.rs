@@ -2,6 +2,7 @@
 //! pasta e trigramas de conteúdo, sempre em dia pelo USN Journal) e este
 //! processo, que roda como o próprio usuário, lê e analisa só esses arquivos.
 
+pub mod disk;
 pub mod project;
 pub mod symbols;
 pub mod text;
@@ -103,7 +104,10 @@ impl Query<'_> {
     pub fn run(&self, client: &mut Client) -> Result<(Vec<Row>, usize), String> {
         let mut rows = Vec::new();
         let mut total;
+        let mut offset = 0;
+        let mut snapshot = None;
         loop {
+            let count = MAX_ROWS.min(self.cap - offset);
             let params = SearchParams {
                 query: self.query.clone(),
                 filter_query: self.filter.clone(),
@@ -111,10 +115,11 @@ impl Query<'_> {
                 sort: self.sort,
                 descending: self.descending,
                 then_by: Vec::new(),
-                offset: rows.len(),
-                count: MAX_ROWS.min(self.cap - rows.len()),
-                snapshot: None,
+                offset,
+                count,
+                snapshot: snapshot.take(),
                 cancel_key: None,
+                skip_missing: true,
             };
             let page = match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
                 Response::Search(page) => page,
@@ -122,14 +127,15 @@ impl Query<'_> {
                 _ => return Err("Resposta inesperada do serviço".into()),
             };
             total = page.total;
-            let got = page.rows.len();
+            offset += count;
+            snapshot = Some(page.snapshot).filter(|s| !s.is_empty());
             for row in page.rows {
                 if !(self.more)(&row) {
                     return Ok((rows, total));
                 }
                 rows.push(row);
             }
-            if got == 0 || rows.len() >= total || rows.len() >= self.cap {
+            if offset >= total || offset >= self.cap {
                 return Ok((rows, total));
             }
         }

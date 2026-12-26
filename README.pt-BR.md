@@ -153,6 +153,8 @@ Como funciona: o serviço já conhece todos os arquivos do disco (MFT + USN Jour
 | `grep` | Linhas que casam com um texto ou regex, com contexto, em qualquer arquivo de texto do projeto. |
 | `recent_changes` | Arquivos alterados desde um momento (`30m`, `2h`, data ISO), do mais recente ao mais antigo. |
 | `search_files` | Busca por nome (`query`), dentro de uma pasta ou projeto e por texto dentro dos arquivos (`content`). |
+| `disk_usage` | O que ocupa espaço: tamanho por pasta, por nível, com espaço livre e totais por tipo. |
+| `find_junk` | O que dá para liberar: pastas recriáveis, caches e temporários, e os maiores arquivos. Nunca apaga. |
 | `index_status` | Unidades indexadas, quantidade de itens e progresso do índice de conteúdo. |
 
 Uma mudança típica: `project_overview` → `find_symbol` → `find_references` ou `impact` → `file_outline` → editar → `recent_changes` para conferir tudo o que foi tocado.

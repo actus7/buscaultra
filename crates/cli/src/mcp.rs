@@ -18,7 +18,7 @@ const DEFAULT_RESULTS: usize = 100;
 const MAX_RESULTS: usize = 1000;
 const MAX_MESSAGE_BYTES: u64 = 1 << 20;
 
-const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos dos discos NTFS (MFT + USN Journal, sempre em dia) e o conteúdo dos arquivos de texto. Para código, as ferramentas analisam com tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java) só os arquivos que o índice aponta: respostas precisas em qualquer projeto, sem indexar nada. Fluxo para mudar um sistema: project_overview (mapa) -> find_symbol (onde está definido) -> find_references (quem usa) ou impact (raio de impacto) -> file_outline (esqueleto antes de ler o arquivo inteiro) -> grep (texto com linhas) -> editar -> recent_changes (conferir o que mudou). Prefira estas ferramentas a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) ou a ler arquivos inteiros. project é um caminho absoluto; .gitignore é respeitado.";
+const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos dos discos NTFS (MFT + USN Journal, sempre em dia) e o conteúdo dos arquivos de texto. Para código, as ferramentas analisam com tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java) só os arquivos que o índice aponta: respostas precisas em qualquer projeto, sem indexar nada. Fluxo para mudar um sistema: project_overview (mapa) -> find_symbol (onde está definido) -> find_references (quem usa) ou impact (raio de impacto) -> file_outline (esqueleto antes de ler o arquivo inteiro) -> grep (texto com linhas) -> editar -> recent_changes (conferir o que mudou). Prefira estas ferramentas a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) ou a ler arquivos inteiros. project é um caminho absoluto; .gitignore é respeitado. Para espaço em disco: disk_usage (o que ocupa) e find_junk (o que dá para liberar); nenhuma ferramenta apaga arquivos.";
 
 const QUERY_HELP: &str = "Consulta na sintaxe do BuscaUltra. Exemplos: \
 `relatorio final` (nome contém as duas palavras), `foto | imagem` (OU), `!temp` (NÃO), `*.pdf` ou `ext:pdf;docx` (extensão), \
@@ -104,6 +104,8 @@ fn handle(msg: &Value) -> Option<Value> {
                 "file_outline" => tools::symbols::file_outline(&args),
                 "grep" => tools::text::grep(&args),
                 "recent_changes" => tools::project::recent_changes(&args),
+                "disk_usage" => tools::disk::disk_usage(&args),
+                "find_junk" => tools::disk::find_junk(&args),
                 _ => return Some(error(id, -32602, &format!("ferramenta desconhecida: {name}"))),
             };
             ok(id, match result {
@@ -248,6 +250,30 @@ Use depois de editar ou de um build para conferir tudo o que foi tocado.",
             "annotations": read_only
         },
         {
+            "name": "disk_usage",
+            "title": "O que ocupa espaço",
+            "description": "Tamanho por pasta de uma unidade ou pasta, na hora e sem varrer o disco: os maiores itens de cada nível, espaço livre e total por tipo. \
+Conta o que os arquivos ocupam de verdade (esparsos e compactados valem menos que o tamanho declarado).",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Unidade (C:) ou pasta (caminho absoluto)." },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2, "description": "Níveis de pasta." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 200, "default": 15, "description": "Itens por pasta." }
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "find_junk",
+            "title": "O que dá para liberar",
+            "description": "Pastas que costumam só ocupar espaço, com tamanho e última alteração: o que é recriável (target do Rust, node_modules, \
+caches de pacotes...), o que pede revisão (temporários, Lixeira, caches de navegador...) e os maiores arquivos. Só aponta; não apaga nada.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string", "description": "Unidade ou pasta (caminho absoluto). Sem isso, todas as unidades." },
+                "min_mb": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 100, "description": "Ignorar pastas menores que isto, em MB." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40, "description": "Pastas por grupo." }
+            } },
+            "annotations": read_only
+        },
+        {
             "name": "index_status",
             "title": "Estado do índice",
             "description": "Volumes indexados, método (MFT em tempo real ou varredura), estado e número de itens. Use se uma busca parecer incompleta.",
@@ -299,6 +325,7 @@ fn search_files(args: &Value) -> Result<String, String> {
         count: limit.min(MAX_ROWS),
         snapshot: None,
         cancel_key: None,
+        skip_missing: true,
     };
     match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
         Response::Search(mut page) => {
@@ -373,7 +400,7 @@ mod tests {
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["search_files", "project_overview", "find_symbol", "find_references", "impact", "file_outline", "grep", "recent_changes", "index_status"]);
+        assert_eq!(names, ["search_files", "project_overview", "find_symbol", "find_references", "impact", "file_outline", "grep", "recent_changes", "disk_usage", "find_junk", "index_status"]);
         let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nada"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
         let missing = handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_files","arguments":{}}})).unwrap();

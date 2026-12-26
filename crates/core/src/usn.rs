@@ -9,9 +9,10 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 
+use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::index::Volume;
+use crate::index::{Volume, ATTR_COMPRESSED, ATTR_SPARSE};
 
 const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
 const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
@@ -197,6 +198,18 @@ pub fn read_changes(h: &File, journal: u64, start: i64, buf: &mut [u8]) -> io::R
     Ok((next, out))
 }
 
+/// Bytes que um arquivo esparso ou compactado ocupa. `None` se o Windows não informar.
+fn occupied(path: &str) -> Option<u64> {
+    const INVALID_FILE_SIZE: u32 = u32::MAX;
+    // Prefixo de caminho longo: `path` é absoluto e vem do índice, já normalizado.
+    let wide: Vec<u16> = r"\\?\".encode_utf16().chain(path.encode_utf16()).chain([0]).collect();
+    let mut high = 0u32;
+    // SAFETY: caminho terminado em zero e ponteiro de saída válido.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    // 0xFFFFFFFF também pode ser um tamanho; descartar esse caso raro só mantém o valor anterior.
+    (low != INVALID_FILE_SIZE).then(|| u64::from(high) << 32 | u64::from(low))
+}
+
 /// Aplica as mudanças no volume e atualiza tamanho/datas via `stat`.
 /// Retorna `true` se algo mudou.
 pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
@@ -253,6 +266,12 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
                 vol.set_meta(recno, size, times.0, times.1);
                 changed = true;
             }
+            if !md.is_dir() && md.file_attributes() & (ATTR_SPARSE | ATTR_COMPRESSED) != 0 {
+                if let Some(bytes) = occupied(&path) {
+                    vol.set_on_disk(recno, bytes);
+                    changed = true;
+                }
+            }
         }
     }
     changed
@@ -262,6 +281,24 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
 mod tests {
     use super::*;
     use crate::index::{Method, ATTR_DIRECTORY};
+
+    #[test]
+    fn occupied_bytes_of_a_sparse_file_are_far_below_its_size() {
+        let path = std::env::temp_dir().join(format!("buscaultra-esparso-{}.bin", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let mut returned = 0;
+        // SAFETY: handle aberto para escrita; FSCTL_SET_SPARSE (0x900C4) não usa buffers.
+        let ok = unsafe {
+            DeviceIoControl(file.as_raw_handle(), 0x0009_00C4, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut())
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        file.set_len(50 << 20).unwrap();
+        drop(file);
+        let bytes = occupied(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(bytes.is_some_and(|b| b < 1 << 20), "{bytes:?}");
+        assert_eq!(occupied(path.to_str().unwrap()), None, "arquivo que não existe");
+    }
 
     #[test]
     fn deleting_a_directory_removes_all_descendants() {

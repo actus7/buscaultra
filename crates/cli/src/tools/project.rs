@@ -20,7 +20,7 @@ fn ext_of(name: &str) -> String {
     name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map_or_else(|| "(sem extensão)".into(), |(_, e)| e.to_ascii_lowercase())
 }
 
-fn human(bytes: u64) -> String {
+pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut v = bytes as f64;
     let mut u = 0;

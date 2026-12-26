@@ -100,6 +100,7 @@ fn main() {
         count: 0,
         snapshot: None,
         cancel_key: None,
+        skip_missing: true,
     };
     if let Err(e) = print_results(&mut client, params, limit, details, status) {
         if e.kind() != std::io::ErrorKind::BrokenPipe {
@@ -184,8 +185,8 @@ fn print_results(client: &mut Client, mut params: SearchParams, limit: usize, de
         params.count = (limit - params.offset).min(buscaultra_core::protocol::MAX_ROWS);
         match client.call(&Request::Search(params.clone()))? {
             Response::Search(page) => {
-                if page.rows.is_empty() { break; }
-                params.offset = page.offset + page.rows.len();
+                // Pelo tamanho pedido: itens apagados no meio da listagem deixam a página menor.
+                params.offset = page.offset + params.count;
                 if !page.snapshot.is_empty() { params.snapshot = Some(page.snapshot); }
                 for row in page.rows {
                     if details {
