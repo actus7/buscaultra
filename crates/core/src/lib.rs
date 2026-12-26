@@ -12,8 +12,10 @@
 //! - [`protocol`]: IPC por named pipe entre serviço e clientes
 //! - [`pipe`]: E/S sobreposta do named pipe, com prazo por operação
 //! - [`agents`]: registro do servidor MCP nos agentes de IA
+//! - [`agent_access`]: níveis de permissão das ferramentas MCP por agente
 //! - [`config`]: configuração do serviço
 
+pub mod agent_access;
 pub mod agents;
 pub mod config;
 pub mod index;

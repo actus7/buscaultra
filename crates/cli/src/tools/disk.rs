@@ -192,6 +192,52 @@ fn write_hits(text: &mut String, title: &str, hits: Vec<&Hit>, max: usize) {
     }
 }
 
+use serde_json::json;
+
+/// Ferramentas deste módulo (o teste em `tools/mod.rs` confere contra as definições).
+pub const NOMES: &[&str] = &["disk_usage", "find_junk"];
+
+pub fn definitions() -> Vec<serde_json::Value> {
+    let read_only = super::read_only();
+    let serde_json::Value::Array(defs) = json!([
+        {
+            "name": "disk_usage",
+            "title": "O que ocupa espaço",
+            "description": "Tamanho por pasta de uma unidade ou pasta, na hora e sem varrer o disco: os maiores itens de cada nível, espaço livre e total por tipo. \
+Conta o que os arquivos ocupam de verdade (esparsos e compactados valem menos que o tamanho declarado).",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Unidade (C:) ou pasta (caminho absoluto)." },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2, "description": "Níveis de pasta." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 200, "default": 15, "description": "Itens por pasta." }
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "find_junk",
+            "title": "O que dá para liberar",
+            "description": "Pastas que costumam só ocupar espaço, com tamanho e última alteração: o que é recriável (target do Rust, node_modules, \
+caches de pacotes...), o que pede revisão (temporários, Lixeira, caches de navegador...) e os maiores arquivos. Só aponta; não apaga nada.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string", "description": "Unidade ou pasta (caminho absoluto). Sem isso, todas as unidades." },
+                "min_mb": { "type": "integer", "minimum": 1, "maximum": 1000000, "default": 100, "description": "Ignorar pastas menores que isto, em MB." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40, "description": "Pastas por grupo." }
+            } },
+            "annotations": read_only
+        },
+    ]) else {
+        return Vec::new();
+    };
+    defs
+}
+
+pub fn call(name: &str, args: &serde_json::Value, _agente: &str) -> Option<Result<String, String>> {
+    Some(match name {
+        "disk_usage" => disk_usage(args),
+        "find_junk" => find_junk(args),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

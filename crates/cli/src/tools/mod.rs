@@ -2,9 +2,12 @@
 //! pasta e trigramas de conteúdo, sempre em dia pelo USN Journal) e este
 //! processo, que roda como o próprio usuário, lê e analisa só esses arquivos.
 
+pub mod access;
+pub mod actions;
 pub mod disk;
 pub mod project;
 pub mod symbols;
+pub mod system;
 pub mod text;
 
 use std::path::{Path, PathBuf};
@@ -15,7 +18,7 @@ use buscaultra_code::ignore::{self, Rules};
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams, MAX_ROWS};
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::{Row, SortField};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Extensões com análise sintática (as do `buscaultra_code::lang`).
 pub const CODE_EXT: &str = "ext:rs;ts;mts;cts;tsx;js;mjs;cjs;jsx;py;pyi;cs;go;java";
@@ -56,6 +59,56 @@ pub fn number(args: &Value, key: &str, default: usize, range: std::ops::RangeInc
             format!("{key} precisa ser um inteiro entre {} e {}", range.start(), range.end())
         }),
     }
+}
+
+/// Assinatura do despacho de um módulo: `None` quando a ferramenta não é dele.
+type Chamada = fn(&str, &Value, &str) -> Option<Result<String, String>>;
+
+struct Modulo {
+    nomes: &'static [&'static str],
+    definicoes: fn() -> Vec<Value>,
+    chamar: Chamada,
+}
+
+/// Cada ferramenta do `bu mcp` mora no módulo do seu assunto. Ao criar um módulo novo, registre-o aqui.
+const MODULOS: &[Modulo] = &[
+    Modulo { nomes: project::NOMES, definicoes: project::definitions, chamar: project::call },
+    Modulo { nomes: symbols::NOMES, definicoes: symbols::definitions, chamar: symbols::call },
+    Modulo { nomes: text::NOMES, definicoes: text::definitions, chamar: text::call },
+    Modulo { nomes: disk::NOMES, definicoes: disk::definitions, chamar: disk::call },
+    Modulo { nomes: system::NOMES, definicoes: system::definitions, chamar: system::call },
+    Modulo { nomes: actions::NOMES, definicoes: actions::definitions, chamar: actions::call },
+];
+
+/// Definições MCP de todos os módulos, na ordem deles.
+pub fn definitions() -> Vec<Value> {
+    MODULOS.iter().flat_map(|m| (m.definicoes)()).collect()
+}
+
+/// Executa `name` no módulo que a declara (pela lista `nomes`); `None` se nenhum a conhece.
+pub fn call(name: &str, args: &Value, agente: &str) -> Option<Result<String, String>> {
+    MODULOS.iter().find(|m| m.nomes.contains(&name)).and_then(|m| (m.chamar)(name, args, agente))
+}
+
+/// Nomes de todas as ferramentas, na ordem dos módulos (para o teste da lista).
+#[cfg(test)]
+pub fn nomes() -> Vec<&'static str> {
+    MODULOS.iter().flat_map(|m| m.nomes.iter().copied()).collect()
+}
+
+/// Propriedade `project` (pasta absoluta) das ferramentas de código.
+pub fn project_prop() -> Value {
+    json!({ "type": "string", "description": "Pasta do projeto (caminho absoluto); uma subpasta restringe a busca a ela." })
+}
+
+/// Propriedade `respect_gitignore`.
+pub fn gitignore_prop() -> Value {
+    json!({ "type": "boolean", "default": true, "description": "Pular o que o .gitignore ignora." })
+}
+
+/// Annotations de ferramenta só de leitura.
+pub fn read_only() -> Value {
+    json!({ "readOnlyHint": true, "openWorldHint": false })
 }
 
 /// `folder` e `content` viram o filtro da busca (mesma sintaxe que a interface usa).
@@ -246,6 +299,26 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_module_declares_exactly_its_tools() {
+        for m in MODULOS {
+            let defs = (m.definicoes)();
+            let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
+            assert_eq!(names, m.nomes);
+        }
+    }
+
+    #[test]
+    fn every_tool_declares_its_hints() {
+        for def in definitions() {
+            let ann = &def["annotations"];
+            assert!(ann["readOnlyHint"].is_boolean(), "{}: falta readOnlyHint", def["name"]);
+            if ann["readOnlyHint"] == false {
+                assert!(ann["destructiveHint"].is_boolean(), "{}: ação sem destructiveHint explícito", def["name"]);
+            }
+        }
+    }
 
     #[test]
     fn folder_and_content_become_the_filter() {

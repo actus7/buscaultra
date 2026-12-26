@@ -16,6 +16,7 @@
 
 mod content;
 mod admin;
+mod agent_access;
 mod data_dir;
 mod disk;
 mod driver;

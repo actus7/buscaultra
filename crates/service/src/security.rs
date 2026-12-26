@@ -34,6 +34,11 @@ impl Caller {
         ClientIdentity::impersonate(self.pipe).is_some_and(|_identity| current_identity_is_admin())
     }
 
+    /// O cliente é o BuscaUltra.exe da pasta de instalação (ver `agent_access`).
+    pub fn is_interface(&self) -> bool {
+        crate::agent_access::is_interface(self.pipe)
+    }
+
     /// SID do usuário que fez o pedido (personificando o cliente).
     pub fn sid(&self) -> Option<String> {
         ClientIdentity::impersonate(self.pipe)?.sid()

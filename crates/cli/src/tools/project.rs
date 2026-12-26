@@ -150,6 +150,54 @@ pub fn recent_changes(args: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+use serde_json::json;
+
+/// Ferramentas deste módulo (o teste em `tools/mod.rs` confere contra as definições).
+pub const NOMES: &[&str] = &["project_overview", "recent_changes"];
+
+pub fn definitions() -> Vec<serde_json::Value> {
+    let project = super::project_prop();
+    let gitignore = super::gitignore_prop();
+    let read_only = super::read_only();
+    let serde_json::Value::Array(defs) = json!([
+        {
+            "name": "project_overview",
+            "title": "Mapa do projeto",
+            "description": "Mapa de um projeto em milissegundos, só pelo índice: tipos de arquivo, manifestos (Cargo.toml, package.json, *.csproj...), \
+estrutura de pastas em 2 níveis com contagens, maiores e alterados por último. Comece por aqui num projeto desconhecido.",
+            "inputSchema": { "type": "object", "required": ["project"], "properties": {
+                "project": project,
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "recent_changes",
+            "title": "O que mudou",
+            "description": "Arquivos do projeto alterados desde um momento, do mais recente ao mais antigo (pelo USN Journal, em tempo real). \
+Use depois de editar ou de um build para conferir tudo o que foi tocado.",
+            "inputSchema": { "type": "object", "required": ["project"], "properties": {
+                "project": project,
+                "since": { "type": "string", "default": "1h", "description": "Relativo (30m, 2h, 1d) ou data/hora ISO (2026-12-03T15:00)." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+    ]) else {
+        return Vec::new();
+    };
+    defs
+}
+
+pub fn call(name: &str, args: &serde_json::Value, _agente: &str) -> Option<Result<String, String>> {
+    Some(match name {
+        "project_overview" => project_overview(args),
+        "recent_changes" => recent_changes(args),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

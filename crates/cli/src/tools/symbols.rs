@@ -295,6 +295,85 @@ pub fn file_outline(args: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+use serde_json::json;
+
+/// Ferramentas deste módulo (o teste em `tools/mod.rs` confere contra as definições).
+pub const NOMES: &[&str] = &["find_symbol", "find_references", "impact", "file_outline"];
+
+pub fn definitions() -> Vec<serde_json::Value> {
+    let project = super::project_prop();
+    let gitignore = super::gitignore_prop();
+    let read_only = super::read_only();
+    let serde_json::Value::Array(defs) = json!([
+        {
+            "name": "find_symbol",
+            "title": "Onde está definido",
+            "description": "Definições (função, método, classe, interface, módulo...) com arquivo:linha, tipo e assinatura, via tree-sitter. \
+Rust, TypeScript/TSX, JavaScript, Python, C#, Go e Java.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Nome exato (diferencia maiúsculas) ou com * (ex.: run_*, *Service)." },
+                "project": project,
+                "kind": { "type": "string", "description": "Filtra pelo tipo: function, method, class, interface, module, macro, constant..." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "find_references",
+            "title": "Quem usa",
+            "description": "Todas as ocorrências de um identificador no projeto, agrupadas por arquivo, com a linha, o tipo (call, implementation, use) \
+e a função/classe que contém cada uma. Ignora comentários e textos no código; em arquivos sem análise (Markdown, JSON, YAML, TOML...) \
+lista as linhas como \"texto\". Use antes de alterar ou renomear algo.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Identificador exato." },
+                "project": project,
+                "code_only": { "type": "boolean", "default": false, "description": "Só arquivos de código (sem docs e configurações)." },
+                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "impact",
+            "title": "Raio de impacto",
+            "description": "Quem é afetado ao mudar um símbolo: quem o usa, quem usa esses, e assim por diante (por nome, sem resolver tipos). \
+Mostra a árvore de chamadores com arquivo:linha.",
+            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
+                "name": { "type": "string", "description": "Identificador exato." },
+                "project": project,
+                "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+                "max_nodes": { "type": "integer", "minimum": 5, "maximum": 500, "default": 80 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "file_outline",
+            "title": "Esqueleto do arquivo",
+            "description": "Definições de um arquivo de código, aninhadas, com linhas de início e fim e assinatura. Custa uma fração de ler o arquivo; \
+use para decidir que trecho ler.",
+            "inputSchema": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Caminho absoluto do arquivo." }
+            } },
+            "annotations": read_only
+        },
+    ]) else {
+        return Vec::new();
+    };
+    defs
+}
+
+pub fn call(name: &str, args: &serde_json::Value, _agente: &str) -> Option<Result<String, String>> {
+    Some(match name {
+        "find_symbol" => find_symbol(args),
+        "find_references" => find_references(args),
+        "impact" => impact(args),
+        "file_outline" => file_outline(args),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

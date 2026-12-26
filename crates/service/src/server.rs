@@ -169,6 +169,14 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 mgr.request_rescan();
                 Response::Ok
             }
+            req @ (Request::AccessPolicyGet
+            | Request::AccessPolicySet { .. }
+            | Request::AccessOpen { .. }
+            | Request::AccessWait { .. }
+            | Request::AccessList
+            | Request::AccessDecide { .. }
+            | Request::AccessRecord { .. }
+            | Request::AccessLog { .. }) => crate::agent_access::handle(&caller, req),
             other => crate::ops::handle(&caller, other),
         };
         pipe.set_timeout(Duration::from_secs(30));
