@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - The disk model no longer shows a stray `(` when the drive reports no vendor.
 - Folders indexed by scanning (network shares, non-NTFS drives) no longer hold up searches while their changes are read from disk.
 - Long lists in `bu` and exports no longer fail when a file is deleted while they run.
+- The installer waits for the old service to really exit before replacing it. Updating could leave old and new programs mixed and the service stopped.
 
 ## [2.1.0] - 2026-12-23
 

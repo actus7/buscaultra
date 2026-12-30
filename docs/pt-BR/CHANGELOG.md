@@ -22,6 +22,7 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 - O modelo do disco não mostra mais um `(` solto quando a unidade não informa o fabricante.
 - Pastas indexadas por varredura (rede, unidades que não são NTFS) não seguram mais as buscas enquanto as mudanças são lidas do disco.
 - Listagens longas no `bu` e exportações não falham mais quando um arquivo é apagado no meio.
+- O instalador espera o serviço antigo encerrar de fato antes de substituí-lo. A atualização podia misturar programas antigos e novos e deixar o serviço parado.
 
 ## [2.1.0] - 2026-12-23
 

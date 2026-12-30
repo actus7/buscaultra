@@ -63,6 +63,14 @@ Function RunApp
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\BuscaUltra.exe"'
 FunctionEnd
 
+; O serviço avisa "parado" antes de o processo sair, e devolver a memória do índice pode levar
+; minutos. Até lá o .exe segue preso e o serviço novo não abre. Só conta processos da sessão FILTER.
+!macro WaitExit NAME FILTER
+  DetailPrint "Aguardando ${NAME} encerrar..."
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$limit = (Get-Date).AddMinutes(5); while (Get-Process -Name ${NAME} -ErrorAction SilentlyContinue | Where-Object { $$_.SessionId ${FILTER} }) { if ((Get-Date) -gt $$limit) { exit 1 }; Start-Sleep -Milliseconds 200 }"'
+  Pop $0
+!macroend
+
 Section "BuscaUltra" SecMain
   SetShellVarContext all
   SetRegView 64
@@ -72,6 +80,10 @@ Section "BuscaUltra" SecMain
   Pop $0
   StrCmp $0 0 +3
   DetailPrint "Não foi possível parar o serviço BuscaUltra ($0)."
+  Abort
+  !insertmacro WaitExit "buscaultra-service" "-eq 0"
+  StrCmp $0 0 +3
+  DetailPrint "O serviço BuscaUltra não encerrou. Reinicie o computador e instale de novo."
   Abort
   ; Agentes de IA mantêm "bu.exe mcp" aberto. Um programa em uso não pode ser sobrescrito, mas
   ; pode ser renomeado: a sessão do agente segue viva e a próxima já abre o novo. As cópias
@@ -88,17 +100,25 @@ Section "BuscaUltra" SecMain
   ClearErrors
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM BuscaUltra.exe'
   Pop $0
-  Sleep 500
+  !insertmacro WaitExit "BuscaUltra" "-ge 0"
+  StrCmp $0 0 +3
+  DetailPrint "O BuscaUltra não encerrou. Feche o programa e instale de novo."
+  Abort
 
   SetOutPath "$INSTDIR"
+  ClearErrors
   File "${SRC}\BuscaUltra.exe"
   File "${SRC}\bu.exe"
-  ; Sem sessão aberta, a cópia antiga já sai aqui.
-  Delete "$INSTDIR\bu.antigo-*.exe"
   File "${SRC}\buscaultra-service.exe"
   File "${SRC}\buscaultra-handles.exe"
   File "${SRC}\buscaultra-taskmgr-launcher.exe"
   File "${SRC}\buscaultra-taskmgr-recover.exe"
+  ; No modo silencioso, um arquivo em uso é pulado sem aviso.
+  IfErrors 0 +3
+  DetailPrint "Não foi possível substituir os programas do BuscaUltra."
+  Abort
+  ; Sem sessão aberta, a cópia antiga já sai aqui.
+  Delete "$INSTDIR\bu.antigo-*.exe"
   File "/oname=LICENSE.txt" "..\LICENSE"
   File "/oname=THIRD_PARTY_LICENSES.html" "${LICENSES}"
   File "/oname=NOTICE.txt" "..\NOTICE"
@@ -197,6 +217,7 @@ Section "Uninstall"
   StrCmp $0 0 +3
   DetailPrint "Não foi possível parar ou remover o serviço BuscaUltra ($0)."
   Abort
+  !insertmacro WaitExit "buscaultra-service" "-eq 0"
   DeleteRegKey HKLM "Software\Classes\Directory\shell\BuscaUltra"
   DeleteRegKey HKLM "Software\Classes\Directory\Background\shell\BuscaUltra"
   DeleteRegKey HKLM "Software\Classes\Drive\shell\BuscaUltra"
