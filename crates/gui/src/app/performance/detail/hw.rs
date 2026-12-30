@@ -78,6 +78,7 @@ fn disk(ui: &mut egui::Ui, state: &PerfState, device: Device, index: usize, disk
                     format!("{} °C", fmt::decimal(f64::from(t), 0))
                 }),
             ),
+            ("Saúde", fmt::opt(disk.health.clone(), |h| h)),
             ("Estado", status.into()),
         ],
     );

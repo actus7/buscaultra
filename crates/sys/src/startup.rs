@@ -28,6 +28,28 @@ pub enum StartupSource {
     MsixTask,
 }
 
+impl StartupSource {
+    /// Identificador estável da origem (protocolo do serviço e MCP).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Registry { machine: true, once: false, wow64: false } => "maquina_run",
+            Self::Registry { machine: true, once: false, wow64: true } => "maquina_run32",
+            Self::Registry { machine: true, once: true, .. } => "maquina_runonce",
+            Self::Registry { machine: false, once: false, .. } => "usuario_run",
+            Self::Registry { machine: false, once: true, .. } => "usuario_runonce",
+            Self::StartupFolder { all_users: true } => "maquina_pasta",
+            Self::StartupFolder { all_users: false } => "usuario_pasta",
+            Self::ScheduledTask => "tarefa",
+            Self::MsixTask => "aplicativo",
+        }
+    }
+
+    /// Vale para a máquina toda: o serviço pode mudar no lugar do usuário.
+    pub fn is_machine_wide(self) -> bool {
+        needs_admin(self) || self == Self::ScheduledTask
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupEntry {
     /// Nome do valor (Run), nome do arquivo com extensão (pasta) ou caminho completo da tarefa.

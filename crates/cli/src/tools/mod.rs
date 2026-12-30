@@ -2,8 +2,13 @@
 //! pasta e trigramas de conteúdo, sempre em dia pelo USN Journal) e este
 //! processo, que roda como o próprio usuário, lê e analisa só esses arquivos.
 
+pub mod access;
+pub mod actions;
+pub mod disk;
+pub mod duplicates;
 pub mod project;
 pub mod symbols;
+pub mod system;
 pub mod text;
 
 use std::path::{Path, PathBuf};
@@ -14,7 +19,7 @@ use buscaultra_code::ignore::{self, Rules};
 use buscaultra_core::protocol::{Client, Request, Response, SearchParams, MAX_ROWS};
 use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::{Row, SortField};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Extensões com análise sintática (as do `buscaultra_code::lang`).
 pub const CODE_EXT: &str = "ext:rs;ts;mts;cts;tsx;js;mjs;cjs;jsx;py;pyi;cs;go;java";
@@ -24,6 +29,59 @@ const MAX_EXCLUSIONS: usize = 200;
 pub fn connect() -> Result<Client, String> {
     Client::connect(Duration::from_secs(3))
         .map_err(|e| format!("Serviço BuscaUltra indisponível ({e}). Abra o BuscaUltra ou reinstale o serviço."))
+}
+
+/// Pedido ao serviço numa conexão nova, com as falhas já em texto.
+pub fn service(request: &Request) -> Result<Response, String> {
+    match connect()?.call(request) {
+        Ok(Response::Error { message }) => Err(message),
+        Ok(Response::Failed { error }) => Err(error.detail),
+        Ok(response) => Ok(response),
+        // O serviço fecha a conexão quando não conhece o pedido.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err("O serviço do BuscaUltra não conhece este pedido; atualize-o.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err("O serviço demorou demais; a operação pode ainda estar em andamento.".into()),
+        Err(e) => Err(format!("Falha de comunicação com o serviço: {e}")),
+    }
+}
+
+/// Lista de textos não vazios (`paths`, `folders`...). Ausente = `None`.
+pub fn list_arg(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    let bad = || format!("{key} precisa ser uma lista de textos não vazios");
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+    }
+}
+
+/// Um dos valores de `options`; ausente = `None`.
+pub fn choice<'a>(args: &'a Value, key: &str, options: &[&str]) -> Result<Option<&'a str>, String> {
+    match text_arg(args, key)? {
+        "" => Ok(None),
+        value if options.contains(&value) => Ok(Some(value)),
+        value => Err(format!("{key} inválido: \"{value}\" (use {})", options.join(", "))),
+    }
+}
+
+/// Definição de ferramenta sem repetir o esqueleto do JSON. `annotations` vem de [`read_only`] ou [`acts`].
+pub fn tool(name: &str, title: &str, description: &str, required: &[&str], properties: Value, annotations: Value) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": { "type": "object", "required": required, "properties": properties },
+        "annotations": annotations,
+    })
+}
+
+/// Annotations de uma ação.
+pub fn acts(destructive: bool) -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": destructive, "openWorldHint": false })
 }
 
 pub fn flag(args: &Value, key: &str) -> Result<bool, String> {
@@ -55,6 +113,57 @@ pub fn number(args: &Value, key: &str, default: usize, range: std::ops::RangeInc
             format!("{key} precisa ser um inteiro entre {} e {}", range.start(), range.end())
         }),
     }
+}
+
+/// Assinatura do despacho de um módulo: `None` quando a ferramenta não é dele.
+type Chamada = fn(&str, &Value, &str) -> Option<Result<String, String>>;
+
+struct Modulo {
+    nomes: &'static [&'static str],
+    definicoes: fn() -> Vec<Value>,
+    chamar: Chamada,
+}
+
+/// Cada ferramenta do `bu mcp` mora no módulo do seu assunto. Ao criar um módulo novo, registre-o aqui.
+const MODULOS: &[Modulo] = &[
+    Modulo { nomes: project::NOMES, definicoes: project::definitions, chamar: project::call },
+    Modulo { nomes: symbols::NOMES, definicoes: symbols::definitions, chamar: symbols::call },
+    Modulo { nomes: text::NOMES, definicoes: text::definitions, chamar: text::call },
+    Modulo { nomes: disk::NOMES, definicoes: disk::definitions, chamar: disk::call },
+    Modulo { nomes: duplicates::NOMES, definicoes: duplicates::definitions, chamar: duplicates::call },
+    Modulo { nomes: system::NOMES, definicoes: system::definitions, chamar: system::call },
+    Modulo { nomes: actions::NOMES, definicoes: actions::definitions, chamar: actions::call },
+];
+
+/// Definições MCP de todos os módulos, na ordem deles.
+pub fn definitions() -> Vec<Value> {
+    MODULOS.iter().flat_map(|m| (m.definicoes)()).collect()
+}
+
+/// Executa `name` no módulo que a declara (pela lista `nomes`); `None` se nenhum a conhece.
+pub fn call(name: &str, args: &Value, agente: &str) -> Option<Result<String, String>> {
+    MODULOS.iter().find(|m| m.nomes.contains(&name)).and_then(|m| (m.chamar)(name, args, agente))
+}
+
+/// Nomes de todas as ferramentas, na ordem dos módulos (para o teste da lista).
+#[cfg(test)]
+pub fn nomes() -> Vec<&'static str> {
+    MODULOS.iter().flat_map(|m| m.nomes.iter().copied()).collect()
+}
+
+/// Propriedade `project` (pasta absoluta) das ferramentas de código.
+pub fn project_prop() -> Value {
+    json!({ "type": "string", "description": "Pasta do projeto (caminho absoluto); uma subpasta restringe a busca a ela." })
+}
+
+/// Propriedade `respect_gitignore`.
+pub fn gitignore_prop() -> Value {
+    json!({ "type": "boolean", "default": true, "description": "Pular o que o .gitignore ignora." })
+}
+
+/// Annotations de ferramenta só de leitura.
+pub fn read_only() -> Value {
+    json!({ "readOnlyHint": true, "openWorldHint": false })
 }
 
 /// `folder` e `content` viram o filtro da busca (mesma sintaxe que a interface usa).
@@ -103,7 +212,10 @@ impl Query<'_> {
     pub fn run(&self, client: &mut Client) -> Result<(Vec<Row>, usize), String> {
         let mut rows = Vec::new();
         let mut total;
+        let mut offset = 0;
+        let mut snapshot = None;
         loop {
+            let count = MAX_ROWS.min(self.cap - offset);
             let params = SearchParams {
                 query: self.query.clone(),
                 filter_query: self.filter.clone(),
@@ -111,10 +223,11 @@ impl Query<'_> {
                 sort: self.sort,
                 descending: self.descending,
                 then_by: Vec::new(),
-                offset: rows.len(),
-                count: MAX_ROWS.min(self.cap - rows.len()),
-                snapshot: None,
+                offset,
+                count,
+                snapshot: snapshot.take(),
                 cancel_key: None,
+                skip_missing: true,
             };
             let page = match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
                 Response::Search(page) => page,
@@ -122,14 +235,15 @@ impl Query<'_> {
                 _ => return Err("Resposta inesperada do serviço".into()),
             };
             total = page.total;
-            let got = page.rows.len();
+            offset += count;
+            snapshot = Some(page.snapshot).filter(|s| !s.is_empty());
             for row in page.rows {
                 if !(self.more)(&row) {
                     return Ok((rows, total));
                 }
                 rows.push(row);
             }
-            if got == 0 || rows.len() >= total || rows.len() >= self.cap {
+            if offset >= total || offset >= self.cap {
                 return Ok((rows, total));
             }
         }
@@ -240,6 +354,26 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_module_declares_exactly_its_tools() {
+        for m in MODULOS {
+            let defs = (m.definicoes)();
+            let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
+            assert_eq!(names, m.nomes);
+        }
+    }
+
+    #[test]
+    fn every_tool_declares_its_hints() {
+        for def in definitions() {
+            let ann = &def["annotations"];
+            assert!(ann["readOnlyHint"].is_boolean(), "{}: falta readOnlyHint", def["name"]);
+            if ann["readOnlyHint"] == false {
+                assert!(ann["destructiveHint"].is_boolean(), "{}: ação sem destructiveHint explícito", def["name"]);
+            }
+        }
+    }
 
     #[test]
     fn folder_and_content_become_the_filter() {

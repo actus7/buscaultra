@@ -233,6 +233,19 @@ impl ContentIndex {
         });
     }
 
+    /// Unidade saindo: larga o volume e o que faltava ler dele, sem apagar o que já está no índice
+    /// (a volta da unidade reconcilia).
+    pub fn detach(&self, letter: char) {
+        let letter = letter.to_ascii_uppercase();
+        let mut st = lock(&self.state);
+        st.vols.remove(&letter);
+        st.covered.remove(&letter);
+        st.touched.remove(&letter);
+        st.reconciling.remove(&letter);
+        st.queued.retain(|(l, _)| *l != letter);
+        st.retry.retain(|(l, _)| *l != letter);
+    }
+
     /// Arquivos alterados segundo o USN Journal.
     pub fn changed(&self, letter: char, recnos: impl Iterator<Item = u32>) {
         let mut st = lock(&self.state);

@@ -137,6 +137,9 @@ pub fn decode_runs(b: &[u8]) -> Vec<DataRun> {
     out
 }
 
+/// Bits do cabeçalho do `$DATA`: esparso (0x8000) e compactado (0x00FF).
+const DATA_SPARSE_OR_COMPRESSED: u16 = 0x80FF;
+
 /// Dados extraídos de um registro.
 #[derive(Default, Debug)]
 pub struct Parsed {
@@ -147,6 +150,8 @@ pub struct Parsed {
     pub name: Option<(u32, u8, String)>,
     pub std: Option<(u64, u64, u32)>,
     pub data_size: Option<u64>,
+    /// Bytes ocupados, só quando o `$DATA` é esparso ou compactado.
+    pub on_disk: Option<u64>,
     pub fn_size: u64,
     pub mft_runs: Option<(Vec<DataRun>, u64)>,
 }
@@ -214,6 +219,10 @@ pub fn parse_record(rec: &[u8], recno: u32) -> Option<Parsed> {
                 if start_vcn == 0 {
                     let size = u64_at(a, 0x30)?;
                     p.data_size = Some(size);
+                    if u16_at(a, 0x0C)? & DATA_SPARSE_OR_COMPRESSED != 0 {
+                        // Campo que só existe com unidade de compressão; sem ela, fica o tamanho.
+                        p.on_disk = u64_at(a, 0x40).filter(|_| u16_at(a, 0x20).is_some_and(|runs| runs >= 0x48));
+                    }
                     if recno == 0 {
                         let ro = u16_at(a, 0x20)? as usize;
                         p.mft_runs = Some((decode_runs(a.get(ro..)?), size));
@@ -356,8 +365,12 @@ fn merge(vol: &mut Volume, name_ns: &mut [u8], has_data: &mut [bool], p: Parsed)
             has_data[b] = true;
         }
     }
+    let on_disk = p.on_disk.filter(|_| e.attrs & ATTR_DIRECTORY == 0);
     if e.attrs & ATTR_DIRECTORY != 0 {
         e.size = 0;
+    }
+    if let Some(bytes) = on_disk {
+        vol.set_on_disk(p.base, bytes);
     }
 }
 
@@ -383,6 +396,36 @@ mod tests {
         record[4..6].copy_from_slice(&8u16.to_le_bytes());
         record[6..8].copy_from_slice(&32u16.to_le_bytes());
         assert!(!apply_fixups(&mut record));
+    }
+
+    /// Registro com um `$DATA` não residente de 10 MB, dos quais 64 KB ocupados.
+    fn record_with_data(attr_flags: u16, runs_at: u16) -> Vec<u8> {
+        let mut r = vec![0u8; 1024];
+        r[..4].copy_from_slice(b"FILE");
+        r[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+        r[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
+        let a = &mut r[0x38..0x38 + 0x50];
+        a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+        a[4..8].copy_from_slice(&0x50u32.to_le_bytes());
+        a[8] = 1;
+        a[0x0C..0x0E].copy_from_slice(&attr_flags.to_le_bytes());
+        a[0x20..0x22].copy_from_slice(&runs_at.to_le_bytes());
+        a[0x30..0x38].copy_from_slice(&(10u64 << 20).to_le_bytes());
+        a[0x40..0x48].copy_from_slice(&(64u64 << 10).to_le_bytes());
+        r[0x88..0x8C].copy_from_slice(&u32::MAX.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn sparse_data_reports_the_occupied_bytes() {
+        let read = |flags, runs_at| {
+            let p = parse_record(&record_with_data(flags, runs_at), 100).unwrap();
+            (p.data_size, p.on_disk)
+        };
+        assert_eq!(read(0x8000, 0x48), (Some(10 << 20), Some(64 << 10)), "esparso");
+        assert_eq!(read(0x0001, 0x48), (Some(10 << 20), Some(64 << 10)), "compactado");
+        assert_eq!(read(0, 0x40), (Some(10 << 20), None), "comum");
+        assert_eq!(read(0x8000, 0x40), (Some(10 << 20), None), "sem o campo extra");
     }
 
     #[test]

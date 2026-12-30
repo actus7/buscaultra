@@ -24,6 +24,7 @@ use buscaultra_sys::filelock;
 use buscaultra_sys::process::collect::ProcessCollector;
 use buscaultra_sys::process::{PriorityClass, ProcessKey};
 use buscaultra_sys::services::{ServiceAction, ServicesCollector, StartType};
+use buscaultra_sys::startup::{self, StartupCollector};
 
 use crate::admin;
 use crate::disk;
@@ -175,6 +176,7 @@ fn act(req: Request, sid: Option<String>) -> Response {
         Request::ForceDelete { paths, kill } => {
             delete_forced(&paths, kill, sid.as_deref()).map(|results| Response::ForceDeleted { results })
         }
+        Request::SetStartup { name, source, enabled } => set_startup(&name, &source, enabled).map(|()| Response::Ok),
         Request::SensorSnapshot => Ok(Response::Sensors(sensors::sensor_snapshot())),
         Request::NetworkSnapshot => crate::network::snapshot().map(Response::Network),
         Request::DriverInstall => driver::install().map(|()| Response::Driver(driver::status())),
@@ -313,6 +315,17 @@ fn service_start_type(name: &str, start: ServiceStartKind) -> Result<(), ActionE
         .map_err(sys_error)
 }
 
+/// Item de inicialização da máquina. O item é procurado numa lista nova, e os da conta do usuário
+/// ficam de fora: aqui o "usuário atual" seria o SYSTEM.
+fn set_startup(name: &str, source: &str, enabled: bool) -> Result<(), ActionError> {
+    let entry = StartupCollector
+        .sample()
+        .into_iter()
+        .find(|e| e.source.is_machine_wide() && e.source.id() == source && e.name == name)
+        .ok_or_else(|| ActionError::new(ActionErrorKind::NotFound, "Item de inicialização não encontrado."))?;
+    startup::set_enabled(&entry, enabled).map_err(sys_error)
+}
+
 fn endpoint(address: &str, port: u16) -> Result<SocketAddr, ActionError> {
     let ip: IpAddr = address
         .parse()
@@ -424,6 +437,12 @@ mod tests {
     #[test]
     fn network_snapshot_starts_a_privileged_session_so_it_needs_authorization() {
         assert!(!is_read_only(&Request::NetworkSnapshot));
+    }
+
+    #[test]
+    fn startup_items_of_the_user_are_not_changed_as_system() {
+        let error = set_startup("OneDrive", "usuario_run", false).unwrap_err();
+        assert_eq!(error.kind, ActionErrorKind::NotFound);
     }
 
     #[test]

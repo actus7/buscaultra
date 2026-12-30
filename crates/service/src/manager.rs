@@ -1,6 +1,7 @@
 //! Gerência dos volumes: descobre unidades/pastas, indexa cada uma numa thread
 //! própria e mantém o índice atualizado (USN Journal ou eventos de diretório).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 use buscaultra_core::config::ServiceConfig;
 use buscaultra_core::index::{self, Index, Method, Volume};
 use buscaultra_core::protocol::{StatusResponse, VolumeState, VolumeStatus};
-use buscaultra_core::walker::Walker;
+use buscaultra_core::walker::{Probe, Walker};
 use buscaultra_core::{mft, usn};
 use notify::{RecursiveMode, Watcher};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
@@ -20,6 +21,23 @@ use crate::log;
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 const POLL: Duration = Duration::from_millis(400);
+/// Espera antes de reler a MFT depois de uma falha do journal (falha repetida não vira laço).
+const JOURNAL_RETRY: Duration = Duration::from_secs(5);
+/// Falhas seguidas ao abrir ou ler a MFT antes de usar a varredura.
+const NTFS_TRIES: u32 = 3;
+/// Espera antes da segunda tentativa; dobra a cada uma (1 s, 2 s).
+const NTFS_BACKOFF: Duration = Duration::from_secs(1);
+/// Num volume NTFS em varredura, de quanto em quanto tempo tentar voltar à MFT. Cada volta relê o
+/// volume inteiro, então não vale encurtar.
+const MFT_PROBE: Duration = Duration::from_secs(600);
+/// Unidade liberada para ejeção: por quanto tempo não reabrir se o Windows não avisar o desfecho.
+const EJECT_GRACE: Duration = Duration::from_secs(20);
+
+/// Espera antes de tentar a MFT de novo depois de `failures` falhas seguidas (contando a última);
+/// `None` = usar a varredura.
+fn ntfs_retry(failures: u32) -> Option<Duration> {
+    (failures < NTFS_TRIES).then(|| NTFS_BACKOFF * 2u32.pow(failures.max(1) - 1))
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Kind {
@@ -58,6 +76,8 @@ pub struct Manager {
     status: Mutex<BTreeMap<String, VolumeStatus>>,
     workers: Mutex<HashMap<String, Worker>>,
     rescan: AtomicU64,
+    /// Unidades soltas para ejeção e desde quando.
+    away: Mutex<HashMap<char, Instant>>,
     pub elevated: bool,
 }
 
@@ -76,6 +96,7 @@ impl Manager {
             status: Mutex::new(BTreeMap::new()),
             workers: Mutex::new(HashMap::new()),
             rescan: AtomicU64::new(0),
+            away: Mutex::new(HashMap::new()),
             elevated,
         })
     }
@@ -148,7 +169,7 @@ impl Manager {
             }
             let letter = (b'A' + i as u8) as char;
             let root = format!("{letter}:");
-            if cfg.excluded_drives.iter().any(|d| d.eq_ignore_ascii_case(&root)) {
+            if cfg.excluded_drives.iter().any(|d| d.eq_ignore_ascii_case(&root)) || self.is_away(&root) {
                 continue;
             }
             let wroot: Vec<u16> = format!("{root}\\").encode_utf16().chain([0]).collect();
@@ -163,13 +184,48 @@ impl Manager {
         }
         for f in &cfg.folders {
             let root = f.trim_end_matches('\\').to_string();
-            if !out.iter().any(|target| target.root.eq_ignore_ascii_case(&root))
+            if !self.is_away(&root)
+                && !out.iter().any(|target| target.root.eq_ignore_ascii_case(&root))
                 && std::path::Path::new(&format!("{root}\\")).is_dir()
             {
                 out.push(Target { root, kind: Kind::Walk, label: "Pasta".into(), fs: String::new(), serial: None });
             }
         }
         out
+    }
+
+    /// Solta tudo o que o serviço mantém aberto na unidade, para o Windows poder ejetá-la. Espera
+    /// até `wait` pelas threads; a unidade só volta com [`Manager::take_back`] ou após a carência.
+    pub fn let_go(&self, letter: char, wait: Duration) {
+        self.away.lock().unwrap_or_else(|p| p.into_inner()).insert(letter, Instant::now());
+        let gone: Vec<(String, Worker)> = {
+            let mut workers = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let roots: Vec<String> = workers.keys().filter(|root| on_drive(root, letter)).cloned().collect();
+            roots.into_iter().filter_map(|root| workers.remove_entry(&root)).collect()
+        };
+        for (root, worker) in &gone {
+            log(&format!("{root}: liberando para ejeção"));
+            worker.stop(&self.index);
+            self.status.lock().unwrap_or_else(|p| p.into_inner()).remove(root);
+        }
+        if let Some(c) = crate::content::get() {
+            c.detach(letter);
+        }
+        let deadline = Instant::now() + wait;
+        while gone.iter().any(|(_, w)| !w.thread.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A ejeção não aconteceu: a unidade volta a ser indexada na próxima passada.
+    pub fn take_back(&self, letter: char) {
+        self.away.lock().unwrap_or_else(|p| p.into_inner()).remove(&letter);
+    }
+
+    fn is_away(&self, root: &str) -> bool {
+        let mut away = self.away.lock().unwrap_or_else(|p| p.into_inner());
+        away.retain(|_, since| since.elapsed() < EJECT_GRACE);
+        away.keys().any(|&letter| on_drive(root, letter))
     }
 
     /// Sincroniza workers com os alvos desejados.
@@ -187,6 +243,10 @@ impl Manager {
             keep
         });
         for t in targets {
+            // Pode ter sido liberada para ejeção depois de a lista ser montada.
+            if self.is_away(&t.root) {
+                continue;
+            }
             if workers.get(&t.root).is_some_and(|w| w.target == t && !w.thread.is_finished()) {
                 continue;
             }
@@ -211,12 +271,20 @@ impl Manager {
     }
 
     fn worker(self: Arc<Self>, t: Target, stop: Arc<AtomicBool>, volume: Arc<Mutex<Option<u32>>>) {
+        let failures = Cell::new(0);
         while !stop.load(Ordering::Relaxed) {
             let rescan_at = self.rescan.load(Ordering::Relaxed);
             let result = match t.kind {
-                Kind::Ntfs(letter) => self.run_ntfs(&t, letter, &stop, rescan_at, &volume).or_else(|e| {
-                    log(&format!("{}: MFT/USN indisponível ({e}), usando varredura", t.root));
+                Kind::Ntfs(letter) => self.run_ntfs(&t, letter, &stop, rescan_at, &volume, &failures).or_else(|e| {
                     if stop.load(Ordering::Relaxed) { return Ok(()); }
+                    failures.set(failures.get() + 1);
+                    if let Some(wait) = ntfs_retry(failures.get()) {
+                        log(&format!("{}: MFT/USN indisponível ({e}), nova tentativa em {} s", t.root, wait.as_secs()));
+                        self.set_status(&t, &stop, Method::Mft, VolumeState::Error, (0, 0), Some(e.to_string()));
+                        sleep_unless(&stop, wait);
+                        return Ok(());
+                    }
+                    log(&format!("{}: MFT/USN indisponível ({e}), usando varredura", t.root));
                     self.run_walk(&t, &stop, rescan_at, &volume)
                 }),
                 Kind::Walk => self.run_walk(&t, &stop, rescan_at, &volume),
@@ -242,7 +310,8 @@ impl Manager {
         Some(arc)
     }
 
-    fn run_ntfs(&self, t: &Target, letter: char, stop: &AtomicBool, rescan_at: u64, active: &Mutex<Option<u32>>) -> std::io::Result<()> {
+    /// `failures` conta falhas seguidas e zera quando a MFT entra no índice.
+    fn run_ntfs(&self, t: &Target, letter: char, stop: &AtomicBool, rescan_at: u64, active: &Mutex<Option<u32>>, failures: &Cell<u32>) -> std::io::Result<()> {
         self.set_status(t, stop, Method::Mft, VolumeState::Scanning, (0, 0), None);
         let t0 = Instant::now();
         let h = usn::open_volume(letter)?;
@@ -253,6 +322,7 @@ impl Manager {
         let ms = t0.elapsed().as_millis() as u64;
         log(&format!("{}: {} itens via MFT em {ms} ms", t.root, vol.len()));
         let Some(arc) = self.install(vol, stop, active) else { return Ok(()) };
+        failures.set(0);
         if let Some(c) = crate::content::get() {
             c.attach(&arc);
         }
@@ -264,17 +334,21 @@ impl Manager {
                 if stop.load(Ordering::Relaxed) || self.rescan.load(Ordering::Relaxed) != rescan_at { break; }
                 let (n, changes) = match usn::read_changes(&h, journal, next, &mut buf) {
                     Ok(r) => r,
-                    Err(e) if usn::needs_rescan(&e) => {
-                        log(&format!("{}: journal reiniciado, reindexando", t.root));
+                    // A MFT acabou de ser lida: qualquer falha do journal (recriado, registros
+                    // descartados, leitura inválida) pede ler a MFT de novo, não a varredura lenta.
+                    // Se o volume sumiu mesmo, a próxima abertura falha e aí sim cai nela.
+                    Err(e) => {
+                        log(&format!("{}: journal interrompido ({e}), reindexando pela MFT", t.root));
+                        sleep_unless(stop, JOURNAL_RETRY);
                         return Ok(());
                     }
-                    Err(e) => return Err(e),
                 };
                 if changes.is_empty() && n == next {
                     break;
                 }
                 next = n;
                 if !changes.is_empty() {
+                    let turn = self.index.exclusive();
                     let mut vol = index::write(&arc);
                     let content = crate::content::get();
                     const RENAME_NEW_NAME: u32 = 0x2000;
@@ -286,12 +360,22 @@ impl Manager {
                     if let Some(c) = content {
                         c.changed(letter.to_ascii_uppercase(), changes.iter().map(|c| c.recno));
                     }
-                    if usn::apply(&mut vol, &changes) {
+                    let (changed, stale) = usn::apply(&mut vol, &changes);
+                    if changed {
                         self.index.bump();
                         any = true;
                     }
                     if let Some(c) = content {
                         c.dirs_moved(letter.to_ascii_uppercase(), &vol, &moved, &was_excluded);
+                    }
+                    // O disco é lido sem travas: as buscas seguem enquanto isso.
+                    drop(vol);
+                    drop(turn);
+                    let measured = usn::measure(stale);
+                    let _turn = self.index.exclusive();
+                    if usn::apply_measured(&mut index::write(&arc), &measured) {
+                        self.index.bump();
+                        any = true;
                     }
                 }
             }
@@ -325,9 +409,19 @@ impl Manager {
         let Some(arc) = self.install(vol, stop, active) else { return Ok(()) };
         self.set_status(t, stop, Method::Walk, VolumeState::Ready, (index::read(&arc).len(), ms), None);
         let started = Instant::now();
+        let mut probed = Instant::now();
         while !stop.load(Ordering::Relaxed) && self.rescan.load(Ordering::Relaxed) == rescan_at {
             if overflow.load(Ordering::Relaxed) {
                 return Ok(());
+            }
+            if let Kind::Ntfs(letter) = t.kind {
+                if probed.elapsed() > MFT_PROBE {
+                    probed = Instant::now();
+                    if usn::open_volume(letter).and_then(|h| usn::query_journal(&h)).is_ok() {
+                        log(&format!("{}: MFT/USN disponível de novo", t.root));
+                        return Ok(());
+                    }
+                }
             }
             // Sem monitoramento (ex.: rede), revarre a cada 10 minutos.
             if !watching && started.elapsed() > Duration::from_secs(600) {
@@ -356,12 +450,19 @@ impl Manager {
                 continue;
             }
             {
-                let mut vol = index::write(&arc);
                 let mut paths: Vec<_> = paths.into_iter().collect();
                 paths.sort_unstable_by_key(|path| path.components().count());
+                // Como em `usn::apply`: o disco é lido sem a trava; só a gravação fica com ela.
+                let plans: Vec<(PathBuf, bool)> = {
+                    let vol = index::read(&arc);
+                    paths.into_iter().filter_map(|p| walker.plan(&vol, &p).map(|known| (p, known))).collect()
+                };
+                let probes: Vec<Probe> = plans.iter().map(|(p, known)| Probe::read(p, *known, stop)).collect();
+                let _turn = self.index.exclusive();
+                let mut vol = index::write(&arc);
                 let mut changed = false;
-                for p in paths {
-                    changed |= walker.sync_path(&mut vol, &p);
+                for probe in probes {
+                    changed |= walker.apply(&mut vol, probe);
                 }
                 if changed { self.index.bump(); }
             }
@@ -389,6 +490,12 @@ fn name_order_loop(index: &Index) {
             last = Instant::now();
         }
     }
+}
+
+/// `root` (`E:` ou uma pasta) fica na unidade `letter`.
+fn on_drive(root: &str, letter: char) -> bool {
+    let mut chars = root.chars();
+    chars.next().is_some_and(|c| c.eq_ignore_ascii_case(&letter)) && chars.next() == Some(':')
 }
 
 fn sleep_unless(stop: &AtomicBool, d: Duration) {
@@ -424,4 +531,51 @@ fn volume_info(wroot: &[u16]) -> Option<(String, String, u32)> {
     }
     let s = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
     Some((s(&label), s(&fs), serial))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ejecting_drive_is_released_and_only_returns_when_the_ejection_fails() {
+        let dir = std::env::temp_dir().join(format!("buscaultra-ejetar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap().to_owned();
+        let letter = root.chars().next().unwrap();
+        let config = ServiceConfig {
+            excluded_drives: ('A'..='Z').map(|c| format!("{c}:")).collect(),
+            folders: vec![root.clone()],
+            ..Default::default()
+        };
+        let manager = Manager::with_config(config, false);
+        let working = || manager.workers.lock().unwrap().contains_key(&root);
+        manager.refresh();
+        assert!(working());
+        manager.let_go(letter.to_ascii_lowercase(), Duration::from_secs(10));
+        assert!(!working());
+        std::fs::remove_dir(&dir).expect("nada mais segura a pasta");
+        std::fs::create_dir(&dir).unwrap();
+        manager.refresh();
+        assert!(!working(), "não reabre enquanto a ejeção está pendente");
+        manager.take_back(letter.to_ascii_lowercase());
+        manager.refresh();
+        assert!(working(), "a ejeção falhou: volta a indexar");
+        manager.let_go(letter, Duration::from_secs(10));
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn mft_failures_retry_with_growing_wait_then_walk() {
+        assert_eq!(ntfs_retry(1), Some(Duration::from_secs(1)));
+        assert_eq!(ntfs_retry(2), Some(Duration::from_secs(2)));
+        assert_eq!(ntfs_retry(3), None);
+        assert_eq!(ntfs_retry(40), None, "continua na varredura");
+    }
+
+    #[test]
+    fn network_folders_belong_to_no_drive() {
+        assert!(on_drive("E:", 'e') && on_drive(r"E:\fotos", 'E'));
+        assert!(!on_drive(r"\\nas\fotos", 'n') && !on_drive("E:", 'F'));
+    }
 }

@@ -10,6 +10,8 @@ mod taskbar;
 mod tray;
 mod win;
 
+pub use buscaultra_sys::files::{delete, literal_file_path, rename};
+use buscaultra_sys::files::multi_sz;
 pub use monitors::{needs_hardware, needs_samples, Shell};
 
 use std::collections::HashMap;
@@ -17,7 +19,6 @@ use std::ffi::c_void;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::GlobalFree;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP,
@@ -28,36 +29,12 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Shell::{
-    SHFileOperationW, SHGetFileInfoW, SHObjectProperties, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FO_DELETE,
-    SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
+    SHGetFileInfoW, SHObjectProperties, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO, SW_SHOWNORMAL};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
-}
-
-pub fn literal_file_path(path: &str) -> bool {
-    use std::path::{Component, Prefix};
-
-    let rest = path.strip_prefix(r"\\?\").unwrap_or(path);
-    let path = Path::new(path);
-    path.is_absolute()
-        && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(
-            prefix.kind(), Prefix::Disk(_) | Prefix::UNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _)
-        ))
-        && !rest.contains(['\0', '*', '?', '"'])
-}
-
-/// Lista de caminhos no formato "a\0b\0\0" exigido por SHFileOperation/CF_HDROP.
-fn multi_sz(paths: &[String]) -> Vec<u16> {
-    let mut v: Vec<u16> = Vec::new();
-    for p in paths {
-        v.extend(p.encode_utf16());
-        v.push(0);
-    }
-    v.push(0);
-    v
 }
 
 fn shell_execute(verb: Option<&str>, file: &str, params: Option<&str>, dir: Option<&str>) -> Result<(), String> {
@@ -262,75 +239,6 @@ pub fn copy_files(hwnd: isize, paths: &[String], cut: bool) -> Result<(), String
     }
 }
 
-/// Falha de `delete`. `locked`: arquivo em uso ou sem permissão, então cabe a exclusão forçada.
-#[derive(Debug, PartialEq, Eq)]
-pub struct DeleteFailure {
-    pub locked: bool,
-    pub message: String,
-}
-
-/// Traduz o código de retorno de `SHFileOperationW` (`DE_*` do shellapi.h, ou um código do
-/// Win32 quando o shell repassa um). Só o "acesso negado da origem" vira "em uso".
-fn delete_failure(code: i32) -> DeleteFailure {
-    const DE_ACCESSDENIEDSRC: i32 = 0x78;
-    const DE_FILENAMETOOLONG: i32 = 0x81;
-    const DE_INVALIDFILES: i32 = 0x7C;
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    const ERROR_LOCK_VIOLATION: i32 = 33;
-    let (locked, message) = match code {
-        DE_ACCESSDENIEDSRC | ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
-            (true, "Arquivo em uso ou sem permissão para excluir.".to_string())
-        }
-        DE_FILENAMETOOLONG => (false, "Nome do caminho longo demais.".into()),
-        DE_INVALIDFILES => (false, "Caminho inválido para excluir.".into()),
-        other => (false, format!("O Windows não conseguiu excluir (código {other:#x}).")),
-    };
-    DeleteFailure { locked, message }
-}
-
-/// Exclui (para a Lixeira, salvo `permanent`). A confirmação é feita pela interface.
-pub fn delete(paths: &[String], permanent: bool) -> Result<bool, DeleteFailure> {
-    if paths.is_empty() || paths.iter().any(|path| !literal_file_path(path) || Path::new(path).file_name().is_none()) {
-        return Err(DeleteFailure { locked: false, message: "Lista de caminhos inválida".into() });
-    }
-    let from = multi_sz(paths);
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: std::ptr::null_mut(),
-        wFunc: FO_DELETE,
-        pFrom: from.as_ptr(),
-        pTo: std::ptr::null(),
-        fFlags: (if permanent { FOF_NOCONFIRMATION } else { FOF_ALLOWUNDO | FOF_WANTNUKEWARNING }) as u16,
-        fAnyOperationsAborted: 0,
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: std::ptr::null(),
-    };
-    // SAFETY: estrutura preenchida corretamente; `from` vive durante a chamada.
-    let r = unsafe { SHFileOperationW(&mut op) };
-    if r != 0 {
-        return Err(delete_failure(r));
-    }
-    Ok(op.fAnyOperationsAborted == 0)
-}
-
-/// Renomeia mantendo a pasta. Retorna o novo caminho completo.
-pub fn rename(path: &str, new_name: &str) -> Result<String, String> {
-    if new_name.is_empty() || new_name.ends_with(['.', ' ']) || new_name.chars().any(|c| c < ' ')
-        || new_name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) || !literal_file_path(path)
-        || Path::new(path).file_name().is_none() {
-        return Err("Nome inválido. Não use \\ / : * ? \" < > |".into());
-    }
-    let src = Path::new(path);
-    let dst = src.with_file_name(new_name);
-    let src = wide(path);
-    let dest = wide(&dst.to_string_lossy());
-    // SAFETY: os dois caminhos estão terminados em zero. Sem REPLACE_EXISTING, o destino é preservado.
-    if unsafe { MoveFileExW(src.as_ptr(), dest.as_ptr(), 0) } == 0 {
-        return Err(format!("Não foi possível renomear: {}", std::io::Error::last_os_error()));
-    }
-    Ok(dst.to_string_lossy().into_owned())
-}
-
 // ------------------------------------------------------------ ícones e miniaturas
 
 struct ComApartment;
@@ -496,32 +404,9 @@ pub(crate) fn is_foreground(hwnd: isize) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn shell_codes_for_locked_files_offer_force_and_others_do_not() {
-        assert!(super::delete_failure(0x78).locked);
-        assert!(super::delete_failure(32).locked);
-        assert!(super::delete_failure(5).locked);
-        assert!(!super::delete_failure(0x81).locked);
-        assert!(super::delete_failure(0x9999).message.contains("0x9999"));
-    }
-
-    #[test]
     fn elevated_relaunch_always_takes_over_the_running_instance() {
         assert_eq!(super::elevated_args(""), "--takeover");
         assert_eq!(super::elevated_args("--tab servicos"), "--takeover --tab servicos");
         assert_eq!(super::elevated_args("--takeover --tab conexoes"), "--takeover --tab conexoes");
-    }
-
-    #[test]
-    fn rename_does_not_replace_an_existing_file() {
-        let folder = tempfile::tempdir().unwrap();
-        let source = folder.path().join("original.txt");
-        let destination = folder.path().join("existente.txt");
-        std::fs::write(&source, b"origem").unwrap();
-        std::fs::write(&destination, b"destino").unwrap();
-        assert!(super::rename(source.to_str().unwrap(), "existente.txt").is_err());
-        assert_eq!(std::fs::read(&source).unwrap(), b"origem");
-        assert_eq!(std::fs::read(&destination).unwrap(), b"destino");
-        let new_path = super::rename(source.to_str().unwrap(), "Original.txt").unwrap();
-        assert!(new_path.ends_with("Original.txt"));
     }
 }

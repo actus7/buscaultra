@@ -156,7 +156,32 @@ How it works: the service already knows every file on the disk (MFT + USN Journa
 | `grep` | Lines that match a text or regex, with context, in any text file of the project. |
 | `recent_changes` | Files changed since a moment (`30m`, `2h`, an ISO date), newest first. |
 | `search_files` | Search by name (`query`), inside a folder or project, and by text inside files (`content`). |
+| `disk_usage` | What takes up space: size per folder, by level, with free space and totals by type. |
+| `find_junk` | What can be freed: rebuildable folders, caches and temporary files, and the largest files. Never deletes. |
+| `find_duplicates` | Files with identical content, grouped from the most wasted space to the least. |
+| `list_processes`, `process_details` | Processes with CPU, memory, disk, network and GPU right now; path, command line, parent and children of one of them. |
+| `system_performance`, `system_history` | CPU, memory, disks (with health), network, GPU, sensors and battery right now; and what weighed on the computer over the last hours or days. |
+| `list_connections`, `list_services`, `list_startup`, `who_uses` | Network connections, services, what starts with Windows and who is using a file. |
+| `app_settings`, `action_log` | The agent's permission level, BuscaUltra settings and the action log. |
 | `index_status` | Indexed drives, item counts and content index progress. |
+
+Queries are free. **Actions** follow the level you give each agent in **Configurações › Agentes de IA** (Settings › AI agents):
+
+| Level | What happens to an action |
+|---|---|
+| Só leitura (read only) | It is denied. |
+| Confirmar cada ação (confirm each action, default) | A BuscaUltra window opens with the full request and waits for you to allow or deny it. |
+| Acesso total (full access) | It runs right away. |
+
+| Action | What it does |
+|---|---|
+| `delete_files`, `force_delete` | Sends to the Recycle Bin (or deletes for good, if asked); removes what is in use. |
+| `move_files`, `copy_files`, `rename_files`, `create_folder`, `open_file` | Organizes files, never overwriting, and opens items on your screen. |
+| `end_process`, `set_process`, `set_process_rule`, `dump_process`, `run_program`, `restart_explorer` | Ends, tunes, creates rules, writes dumps and starts programs. |
+| `control_service`, `close_connection`, `set_startup_item` | Windows services, TCP connections and startup items. |
+| `rescan_index`, `set_index_settings`, `set_app_feature` | The index and BuscaUltra features. |
+
+At any level, every action is logged, an approval is good once and only for that target, and Windows folders, critical processes and essential services are refused. This protects you from an agent that makes a mistake or is tricked, not from malware: the agent's name is whatever it reports, and a program already running under your account does not need BuscaUltra to act.
 
 A typical change: `project_overview` → `find_symbol` → `find_references` or `impact` → `file_outline` → edit → `recent_changes` to review everything that was touched.
 

@@ -9,9 +9,10 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 
+use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::index::Volume;
+use crate::index::{Volume, ATTR_COMPRESSED, ATTR_SPARSE};
 
 const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
 const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
@@ -19,7 +20,6 @@ const FSCTL_CREATE_USN_JOURNAL: u32 = 0x0009_00E7;
 
 const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
 const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
-const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
 const REASON_DATA_OVERWRITE: u32 = 0x1;
 const REASON_DATA_EXTEND: u32 = 0x2;
@@ -124,14 +124,6 @@ pub struct Change {
     pub name: String,
 }
 
-/// Erro que exige reindexar o volume (journal recriado ou registros já descartados).
-pub fn needs_rescan(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(ERROR_JOURNAL_ENTRY_DELETED) | Some(ERROR_JOURNAL_NOT_ACTIVE) | Some(ERROR_JOURNAL_DELETE_IN_PROGRESS)
-    )
-}
-
 /// Lê as mudanças a partir de `start`. Retorna o próximo USN e as mudanças (sem bloquear).
 pub fn read_changes(h: &File, journal: u64, start: i64, buf: &mut [u8]) -> io::Result<(i64, Vec<Change>)> {
     let req = ReadData {
@@ -197,9 +189,79 @@ pub fn read_changes(h: &File, journal: u64, start: i64, buf: &mut [u8]) -> io::R
     Ok((next, out))
 }
 
-/// Aplica as mudanças no volume e atualiza tamanho/datas via `stat`.
-/// Retorna `true` se algo mudou.
-pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
+/// Bytes que um arquivo esparso ou compactado ocupa. `None` se o Windows não informar.
+fn occupied(path: &str) -> Option<u64> {
+    const INVALID_FILE_SIZE: u32 = u32::MAX;
+    // Prefixo de caminho longo: `path` é absoluto e vem do índice, já normalizado.
+    let wide: Vec<u16> = r"\\?\".encode_utf16().chain(path.encode_utf16()).chain([0]).collect();
+    let mut high = 0u32;
+    // SAFETY: caminho terminado em zero e ponteiro de saída válido.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    // 0xFFFFFFFF também pode ser um tamanho; descartar esse caso raro só mantém o valor anterior.
+    (low != INVALID_FILE_SIZE).then(|| u64::from(high) << 32 | u64::from(low))
+}
+
+/// Arquivo cujos metadados precisam ser lidos do disco: registro, pasta-mãe e caminho.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stale {
+    recno: u32,
+    parent: u32,
+    path: String,
+}
+
+/// Metadados lidos do disco para um [`Stale`].
+pub struct Measured {
+    stale: Stale,
+    size: u64,
+    mtime: u64,
+    ctime: u64,
+    on_disk: Option<u64>,
+}
+
+/// Lê tamanho e datas do disco. Chame **sem** a trava do volume: são milhares de acessos ao
+/// disco (com antivírus no meio) quando muita coisa muda, e as buscas esperariam por todos.
+pub fn measure(stale: Vec<Stale>) -> Vec<Measured> {
+    stale
+        .into_iter()
+        .filter_map(|stale| {
+            let md = std::fs::symlink_metadata(&stale.path).ok()?;
+            let special = !md.is_dir() && md.file_attributes() & (ATTR_SPARSE | ATTR_COMPRESSED) != 0;
+            Some(Measured {
+                size: if md.is_dir() { 0 } else { md.file_size() },
+                mtime: md.last_write_time(),
+                ctime: md.creation_time(),
+                on_disk: if special { occupied(&stale.path) } else { None },
+                stale,
+            })
+        })
+        .collect()
+}
+
+/// Grava os metadados lidos. Retorna `true` se algo mudou.
+pub fn apply_measured(vol: &mut Volume, measured: &[Measured]) -> bool {
+    let mut changed = false;
+    for m in measured {
+        let Some(&e) = vol.get(m.stale.recno) else { continue };
+        // O registro pode ter virado outro arquivo enquanto o disco era lido.
+        let name = m.stale.path.rsplit('\\').next().unwrap_or_default();
+        if e.parent != m.stale.parent || vol.name(&e) != name {
+            continue;
+        }
+        if (e.size, e.mtime, e.ctime) != (m.size, m.mtime, m.ctime) {
+            vol.set_meta(m.stale.recno, m.size, m.mtime, m.ctime);
+            changed = true;
+        }
+        if let Some(bytes) = m.on_disk {
+            vol.set_on_disk(m.stale.recno, bytes);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Aplica nomes, pastas e exclusões, sem tocar no disco. Retorna se algo mudou e o que falta
+/// medir com [`measure`].
+pub fn apply(vol: &mut Volume, changes: &[Change]) -> (bool, Vec<Stale>) {
     let mut to_stat: HashSet<u32> = HashSet::new();
     let mut changed = false;
     for c in changes {
@@ -244,18 +306,11 @@ pub fn apply(vol: &mut Volume, changes: &[Change]) -> bool {
             to_stat.insert(c.recno);
         }
     }
-    for recno in to_stat {
-        let Some(path) = vol.full_path(recno) else { continue };
-        if let Ok(md) = std::fs::symlink_metadata(&path) {
-            let size = if md.is_dir() { 0 } else { md.file_size() };
-            let times = (md.last_write_time(), md.creation_time());
-            if vol.get(recno).is_some_and(|e| (e.size, e.mtime, e.ctime) != (size, times.0, times.1)) {
-                vol.set_meta(recno, size, times.0, times.1);
-                changed = true;
-            }
-        }
-    }
-    changed
+    let stale = to_stat
+        .into_iter()
+        .filter_map(|recno| Some(Stale { recno, parent: vol.get(recno)?.parent, path: vol.full_path(recno)? }))
+        .collect();
+    (changed, stale)
 }
 
 #[cfg(test)]
@@ -264,15 +319,81 @@ mod tests {
     use crate::index::{Method, ATTR_DIRECTORY};
 
     #[test]
+    fn occupied_bytes_of_a_sparse_file_are_far_below_its_size() {
+        let path = std::env::temp_dir().join(format!("buscaultra-esparso-{}.bin", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let mut returned = 0;
+        // SAFETY: handle aberto para escrita; FSCTL_SET_SPARSE (0x900C4) não usa buffers.
+        let ok = unsafe {
+            DeviceIoControl(file.as_raw_handle(), 0x0009_00C4, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut())
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        file.set_len(50 << 20).unwrap();
+        drop(file);
+        let bytes = occupied(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(bytes.is_some_and(|b| b < 1 << 20), "{bytes:?}");
+        assert_eq!(occupied(path.to_str().unwrap()), None, "arquivo que não existe");
+    }
+
+    #[test]
     fn deleting_a_directory_removes_all_descendants() {
         let root = crate::mft::ROOT_RECORD;
         let dir = crate::mft::FIRST_USER_RECORD;
         let mut volume = Volume::new("X:", Method::Mft, root);
         volume.set(dir, root, "pasta", ATTR_DIRECTORY);
         volume.set(dir + 1, dir, "arquivo.txt", 0);
-        assert!(apply(&mut volume, &[Change {
+        let (changed, stale) = apply(&mut volume, &[Change {
             recno: dir, parent: root, reason: REASON_FILE_DELETE, attrs: ATTR_DIRECTORY, name: "pasta".into(),
-        }]));
+        }]);
+        assert!(changed && stale.is_empty());
         assert!(volume.is_empty());
+    }
+
+    /// Volume cuja raiz é uma pasta temporária real, com `n` arquivos de 3 bytes criados nela.
+    fn created(name: &str, n: u32) -> (std::path::PathBuf, Volume, Vec<Change>) {
+        let dir = std::env::temp_dir().join(format!("buscaultra-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::mft::ROOT_RECORD;
+        let changes = (0..n)
+            .map(|i| {
+                let name = format!("{i}.txt");
+                std::fs::write(dir.join(&name), b"abc").unwrap();
+                Change { recno: crate::mft::FIRST_USER_RECORD + i, parent: root, reason: REASON_FILE_CREATE, attrs: 0, name }
+            })
+            .collect();
+        (dir.clone(), Volume::new(dir.to_str().unwrap(), Method::Mft, root), changes)
+    }
+
+    #[test]
+    fn names_appear_before_the_disk_is_read_and_sizes_come_later() {
+        let first = crate::mft::FIRST_USER_RECORD;
+        let (dir, mut volume, changes) = created("medir", 2);
+        let (changed, stale) = apply(&mut volume, &changes);
+        assert!(changed && stale.len() == 2);
+        assert_eq!((volume.len(), volume.get(first).unwrap().size), (2, 0), "nome já pesquisável");
+        let measured = measure(stale);
+        // Durante a leitura, o segundo registro virou outro arquivo: a medida antiga não vale.
+        volume.set(first + 1, crate::mft::ROOT_RECORD, "outro.txt", 0);
+        assert!(apply_measured(&mut volume, &measured));
+        assert_eq!((volume.get(first).unwrap().size, volume.get(first + 1).unwrap().size), (3, 0));
+        assert!(!apply_measured(&mut volume, &measured), "nada novo na segunda vez");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "mede o disco real; rodar manualmente"]
+    fn lock_time_with_many_changes() {
+        let (dir, mut volume, changes) = created("trava", 5000);
+        let t = std::time::Instant::now();
+        let (_, stale) = apply(&mut volume, &changes);
+        let names = t.elapsed();
+        let t = std::time::Instant::now();
+        let measured = measure(stale);
+        let disk = t.elapsed();
+        let t = std::time::Instant::now();
+        apply_measured(&mut volume, &measured);
+        eprintln!("5000 arquivos: trava antes {:?}, agora {:?}", names + disk, names + t.elapsed());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -169,6 +169,33 @@ pub(super) fn temperature(handle: &Handle) -> Option<f32> {
     (celsius > 0.0 && celsius < MAX_PLAUSIBLE_CELSIUS).then_some(celsius)
 }
 
+/// Log de saúde NVMe (512 bytes). Só deve ser chamada após a allowlist de driver.
+pub(super) fn nvme_health_log(handle: &Handle) -> Option<Vec<u8>> {
+    const LOG_BYTES: usize = 512;
+    /// Cabeçalho da consulta e do descritor (8 bytes) e `STORAGE_PROTOCOL_SPECIFIC_DATA` (40 bytes).
+    const HEADER: usize = 8;
+    const SPECIFIC: usize = 40;
+    // PropertyId = StorageDeviceProtocolSpecificProperty (50), consulta padrão; protocolo NVMe (3),
+    // página de log (2), página 0x02 (saúde), dados logo depois da estrutura.
+    let words: [u32; 12] = [50, 0, 3, 2, 2, 0, SPECIFIC as u32, LOG_BYTES as u32, 0, 0, 0, 0];
+    let mut buffer = vec![0u8; HEADER + SPECIFIC + LOG_BYTES];
+    buffer[..HEADER + SPECIFIC].copy_from_slice(as_bytes(&words));
+    let input = buffer.clone();
+    let returned = ioctl(handle, IOCTL_STORAGE_QUERY_PROPERTY, Some(&input), &mut buffer).ok()?;
+    let offset: u32 = read_at(&buffer, HEADER + 16)?;
+    let start = HEADER.checked_add(offset as usize)?;
+    buffer[..returned].get(start..start + LOG_BYTES).map(<[u8]>::to_vec)
+}
+
+/// O disco ATA/SATA prevê a própria falha (SMART)? `None` se ele não responde.
+pub(super) fn predicts_failure(handle: &Handle) -> Option<bool> {
+    const IOCTL_STORAGE_PREDICT_FAILURE: u32 = 0x002D_1100;
+    // `STORAGE_PREDICT_FAILURE`: um u32 e 512 bytes do fabricante.
+    let mut out = [0u8; 516];
+    let returned = ioctl(handle, IOCTL_STORAGE_PREDICT_FAILURE, None, &mut out).ok()?;
+    read_at::<u32>(&out[..returned], 0).map(|code| code != 0)
+}
+
 /// Mapa de número físico → letras dos volumes locais (fixos e removíveis).
 pub(super) fn volume_map() -> HashMap<u32, Vec<String>> {
     let mut map: HashMap<u32, Vec<String>> = HashMap::new();
@@ -285,12 +312,25 @@ fn read_at<T: Copy>(bytes: &[u8], offset: usize) -> Option<T> {
     Some(unsafe { std::ptr::read_unaligned(slice.as_ptr().cast::<T>()) })
 }
 
-/// Texto ASCII de um descritor, a partir de um deslocamento; vazio se fora do buffer.
+/// Texto ASCII de um descritor, a partir de um deslocamento; vazio se fora do buffer. Deslocamento 0
+/// quer dizer "campo ausente" (ler dali traria o cabeçalho do descritor).
 fn string_at(bytes: &[u8], offset: u32) -> String {
-    let start = offset as usize;
-    let Some(tail) = bytes.get(start..) else {
+    let Some(tail) = bytes.get(offset as usize..).filter(|_| offset != 0) else {
         return String::new();
     };
     let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
     String::from_utf8_lossy(&tail[..end]).trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_descriptor_field_is_empty_instead_of_the_header() {
+        let bytes = b"\x28\0\0\0KINGSTON \0";
+        assert_eq!(string_at(bytes, 0), "");
+        assert_eq!(string_at(bytes, 4), "KINGSTON");
+        assert_eq!(string_at(bytes, 99), "");
+    }
 }

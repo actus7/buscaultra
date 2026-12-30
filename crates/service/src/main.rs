@@ -16,6 +16,7 @@
 
 mod content;
 mod admin;
+mod agent_access;
 mod data_dir;
 mod disk;
 mod driver;
@@ -24,6 +25,7 @@ mod manager;
 mod network;
 mod ops;
 mod owner;
+mod removal;
 mod security;
 mod sensors;
 mod server;
@@ -81,6 +83,7 @@ fn start_engine() -> std::io::Result<()> {
     if let Err(e) = taskmgr::recover() {
         log(&format!("Não foi possível concluir a troca do Gerenciador de Tarefas: {}", e.detail));
     }
+    removal::start(mgr.clone());
     let m = mgr.clone();
     std::thread::Builder::new().spawn(move || mgr.run())?;
     std::thread::Builder::new().spawn(move || server::serve(m, pipe))?;

@@ -1,6 +1,7 @@
 //! Estado e laço principal da interface.
 
 mod act;
+mod approvals;
 mod dialogs;
 mod dragdrop;
 mod export;
@@ -94,6 +95,7 @@ pub struct App {
     /// Diálogo "Quem está usando" (aberto pela Busca, pela linha de comando ou pelo ⋯).
     filelock: filelock::FileLock,
     force: force_delete::ForceDelete,
+    approvals: approvals::Approvals,
     icons: Icons,
     outcomes_tx: Sender<Outcome>,
     outcomes: Receiver<Outcome>,
@@ -193,6 +195,7 @@ impl App {
             startup_filter: String::new(),
             filelock: filelock::FileLock::default(),
             force: force_delete::ForceDelete::default(),
+            approvals: approvals::Approvals::default(),
             icons: Icons::new(ctx),
             outcomes_tx,
             outcomes,
@@ -257,6 +260,10 @@ impl App {
                 app.show_search_tab();
                 app.query = q;
                 app.search(false);
+            }
+            Some(crate::instance::Launch::Approvals) => {
+                app.search(false);
+                app.open_approvals(app.prefs.close_to_tray);
             }
             None => app.search(false),
         }
@@ -370,6 +377,10 @@ impl eframe::App for App {
                     self.set_scope(Some(&f));
                     self.show(ctx);
                 }
+                SysEvent::Approvals => {
+                    self.open_approvals(!self.visible);
+                    self.show(ctx);
+                }
                 SysEvent::Quit => self.quit(ctx),
             }
         }
@@ -415,6 +426,7 @@ impl eframe::App for App {
             self.set_tab(Tab::Processos);
         }
         self.show_force(ctx);
+        self.show_approvals(ctx);
         self.sync_sampler(ctx);
         self.sync_sensors();
         self.system.apply_shell(ctx, &self.prefs);

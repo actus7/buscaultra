@@ -80,14 +80,14 @@ fn report_failure(error: SysError) -> i32 {
     1
 }
 
-fn matches_filter(proc: &Process, filter: &str) -> bool {
+pub fn matches_filter(proc: &Process, filter: &str) -> bool {
     filter.is_empty()
         || proc.name.to_lowercase().contains(filter)
         || proc.key.pid.to_string() == filter
 }
 
 /// Acha o alvo: PID exato, ou nome de imagem que tenha exatamente um processo.
-fn resolve(target: &str, procs: &[Process]) -> Result<ProcessKey, String> {
+pub fn resolve(target: &str, procs: &[Process]) -> Result<ProcessKey, String> {
     if let Ok(pid) = target.parse::<u32>() {
         return procs
             .iter()

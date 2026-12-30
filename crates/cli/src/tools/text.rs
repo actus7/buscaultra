@@ -73,6 +73,48 @@ pub fn grep(args: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+use serde_json::json;
+
+/// Ferramentas deste módulo (o teste em `tools/mod.rs` confere contra as definições).
+pub const NOMES: &[&str] = &["grep"];
+
+pub fn definitions() -> Vec<serde_json::Value> {
+    let project = super::project_prop();
+    let gitignore = super::gitignore_prop();
+    let read_only = super::read_only();
+    let serde_json::Value::Array(defs) = json!([
+        {
+            "name": "grep",
+            "title": "Buscar texto com linhas",
+            "description": "Linhas que contêm um texto ou regex em todos os arquivos de texto do projeto, com número da linha e contexto. \
+O índice de conteúdo escolhe os arquivos antes de ler: rápido mesmo em projetos grandes.",
+            "inputSchema": { "type": "object", "required": ["pattern", "project"], "properties": {
+                "pattern": { "type": "string" },
+                "project": project,
+                "regex": { "type": "boolean", "default": false },
+                "case_sensitive": { "type": "boolean", "default": false },
+                "whole_word": { "type": "boolean", "default": false },
+                "context": { "type": "integer", "minimum": 0, "maximum": 5, "default": 0, "description": "Linhas antes e depois." },
+                "ext": { "type": "string", "description": "Só estas extensões, ex.: \"rs;ts\"." },
+                "max_matches": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100 },
+                "max_per_file": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 },
+                "respect_gitignore": gitignore
+            } },
+            "annotations": read_only
+        },
+    ]) else {
+        return Vec::new();
+    };
+    defs
+}
+
+pub fn call(name: &str, args: &serde_json::Value, _agente: &str) -> Option<Result<String, String>> {
+    Some(match name {
+        "grep" => grep(args),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

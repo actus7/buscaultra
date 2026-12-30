@@ -105,7 +105,7 @@ impl AggAcc {
 
     /// `None` se nada foi somado.
     pub fn finish(&self) -> Option<Agg> {
-        (self.weight > 0.0).then(|| Agg {
+        (self.weight > 0.0).then_some(Agg {
             avg: (self.weighted / self.weight) as f32,
             max: self.max,
         })

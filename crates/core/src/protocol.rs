@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_access::{AccessRequest, LogEntry, PendingInfo, Policy, Verdict};
 use crate::config::ServiceConfig;
 use crate::pipe::Pipe;
 use crate::privileged::{ActionError, AdminStartupStatus, DiskDetails, DriverStatus, HandleReport, NetworkSnapshot, PriorityLevel, ProcessRef, SensorSnapshot, ServiceOp, ServiceStartKind, TaskManagerStatus};
@@ -62,6 +63,11 @@ pub struct SearchParams {
     /// esta chave pode ser cancelada). `None` = não cancelável.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_key: Option<u64>,
+    /// Item apagado depois da busca só some da página, em vez de invalidar o resultado. Para
+    /// listagens longas: a página pode vir menor, então a seguinte começa em `offset + count`.
+    /// Serviços antigos ignoram este campo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_missing: bool,
 }
 
 impl SearchParams {
@@ -139,6 +145,9 @@ pub enum Request {
     AdminStartupStatus,
     AdminStartupEnable,
     AdminStartupDisable,
+    /// Liga ou desliga um item de inicialização da máquina (HKLM, pasta comum ou tarefa).
+    /// `source`: `StartupSource::id` do `sys`. Serviços antigos não conhecem este pedido.
+    SetStartup { name: String, source: String, enabled: bool },
     /// Exclusão forçada (permanente) de arquivos/pastas em uso ou bloqueados. `kill` encerra
     /// antes os processos donos não críticos. Serviços antigos não conhecem este pedido.
     ForceDelete {
@@ -146,6 +155,20 @@ pub enum Request {
         #[serde(default)]
         kill: bool,
     },
+    /// Política de permissões do MCP. Ler política, pendentes e registro: qualquer cliente.
+    /// Mudar a política e decidir pedidos: só a interface (ver `service/src/agent_access.rs`).
+    /// Serviços antigos não conhecem estes pedidos e fecham o pipe: o cliente nega a ação.
+    AccessPolicyGet,
+    AccessPolicySet { policy: Policy },
+    /// Abre (ou reaproveita) o pedido de uma ação; a resposta já traz o veredito.
+    AccessOpen { request: AccessRequest },
+    /// Espera até `wait_ms` a decisão do pedido `id` (0 = só consulta).
+    AccessWait { id: u64, wait_ms: u64 },
+    AccessList,
+    AccessDecide { id: u64, approve: bool },
+    /// Registra o resultado de uma ação executada ou que falhou.
+    AccessRecord { entry: LogEntry },
+    AccessLog { max: usize },
 }
 
 /// Resultado da exclusão forçada de um caminho.
@@ -245,6 +268,10 @@ pub enum Response {
     AdminStartup(AdminStartupStatus),
     /// Um resultado por caminho pedido, na mesma ordem.
     ForceDeleted { results: Vec<ForceOutcome> },
+    AccessPolicy { policy: Policy },
+    Access { verdict: Verdict },
+    AccessList { pending: Vec<PendingInfo> },
+    AccessLog { entries: Vec<LogEntry> },
 }
 
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {

@@ -147,15 +147,15 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
         };
         let resp = match req {
             Request::Hello { .. } => Response::Hello { proto: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into() },
-            Request::SetConfig { .. } | Request::Rescan if !caller.is_admin() => Response::Error {
-                message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
+            Request::SetConfig { .. } | Request::Rescan if caller.authorize().is_err() => Response::Error {
+                message: "Esta operação exige administrador ou a conta autorizada na instalação.".into(),
             },
             Request::Search(p) => search(&mgr, raw, p, &mut cache),
             Request::Cancel { key } => {
                 cancel(key);
                 Response::Ok
             }
-            Request::Status => Response::Status(mgr.status(caller.is_admin())),
+            Request::Status => Response::Status(mgr.status(caller.authorize().is_ok())),
             Request::Space { path, budget } => match crate::space::space(&mgr.index, &path, budget) {
                 Ok(s) => Response::Space(s),
                 Err(message) => Response::Error { message },
@@ -169,6 +169,14 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
                 mgr.request_rescan();
                 Response::Ok
             }
+            req @ (Request::AccessPolicyGet
+            | Request::AccessPolicySet { .. }
+            | Request::AccessOpen { .. }
+            | Request::AccessWait { .. }
+            | Request::AccessList
+            | Request::AccessDecide { .. }
+            | Request::AccessRecord { .. }
+            | Request::AccessLog { .. }) => crate::agent_access::handle(&caller, req),
             other => crate::ops::handle(&caller, other),
         };
         pipe.set_timeout(Duration::from_secs(30));
@@ -271,7 +279,7 @@ fn search_page(mgr: &Manager, p: &SearchParams, c: &Cached) -> Option<Response> 
     // é refeita; se outro arquivo reaproveitar o registro, a linha mostra o novo
     // (visível, e é nele que as ações agem). Guardar o ctime por id se isso
     // aparecer na prática.
-    if rows.len() != end - start {
+    if rows.len() != end - start && !p.skip_missing {
         return None;
     }
     Some(Response::Search(SearchResponse {
@@ -371,7 +379,7 @@ mod tests {
             write_frame(client, &request).unwrap();
             read_frame(client, MAX_RESPONSE).unwrap()
         };
-        let admin = current_identity_is_admin();
+        let admin = crate::security::decide(current_identity_is_admin(), crate::security::current_sid().as_deref(), crate::owner::read().as_deref());
         assert!(matches!(call(&mut client, Request::Status), Response::Status(s) if s.total == 2));
         assert!(matches!(call(&mut client, Request::Hello { proto: 0 }), Response::Hello { proto, .. } if proto == PROTOCOL_VERSION));
         assert_eq!(matches!(call(&mut client, Request::Rescan), Response::Ok), admin);
@@ -380,7 +388,7 @@ mod tests {
         }
         let mut params = SearchParams {
             query: String::new(), filter_query: None, options: Default::default(), sort: Default::default(), descending: false, then_by: Vec::new(),
-            offset: 0, count: 1, snapshot: None, cancel_key: None,
+            offset: 0, count: 1, snapshot: None, cancel_key: None, skip_missing: false,
         };
         let Response::Search(first) = call(&mut client, Request::Search(params.clone())) else { panic!("primeira página ausente") };
         assert_eq!(first.rows[0].name, "a.txt");
@@ -395,6 +403,10 @@ mod tests {
         volume.write().unwrap().remove(2);
         manager.index.bump();
         assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Error { message } if message == "search_snapshot_expired"));
+        // Numa listagem longa, o item que sumiu é pulado e o resto continua.
+        params.skip_missing = true;
+        assert!(matches!(call(&mut client, Request::Search(params.clone())), Response::Search(s) if s.rows.is_empty() && s.total == 2));
+        params.skip_missing = false;
         params.snapshot = None;
         assert!(matches!(call(&mut client, Request::Search(params)), Response::Search(s) if s.generation == manager.index.generation()));
         drop(client);

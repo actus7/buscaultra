@@ -17,7 +17,7 @@ pub fn window(series: &Series<f32>) -> Option<Window> {
         .fold((0usize, 0.0f32, f32::NEG_INFINITY), |(n, s, m), v| {
             (n + 1, s + v, m.max(v))
         });
-    (count > 0).then(|| Window {
+    (count > 0).then_some(Window {
         peak,
         avg: sum / count as f32,
     })

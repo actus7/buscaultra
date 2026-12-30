@@ -92,6 +92,42 @@ fn normalize(rules: Vec<Rule>) -> Vec<Rule> {
         .collect()
 }
 
+/// Regra pronta para gravar, ou o motivo de não poder gravar (texto para o usuário).
+pub fn checked(image: &str, priority: Option<PriorityClass>, efficiency: bool) -> Result<Rule, &'static str> {
+    let image = image.trim().to_ascii_lowercase();
+    if image.is_empty() || image.contains(['\\', '/']) {
+        return Err("Informe o nome do executável, sem caminho (ex.: chrome.exe).");
+    }
+    if priority.is_none() && !efficiency {
+        return Err("Escolha uma prioridade ou o modo de eficiência.");
+    }
+    Ok(Rule { image, priority, efficiency })
+}
+
+/// Insere a regra ou troca a que já existe para o mesmo executável (sem diferenciar maiúsculas).
+pub fn upsert(rules: &mut Vec<Rule>, rule: Rule) {
+    match rules.iter_mut().find(|r| r.image == rule.image) {
+        Some(slot) => *slot = rule,
+        None => rules.push(rule),
+    }
+}
+
+/// Remove a regra do executável `image`. Devolve se havia alguma.
+pub fn remove(rules: &mut Vec<Rule>, image: &str) -> bool {
+    let before = rules.len();
+    rules.retain(|r| !r.image.eq_ignore_ascii_case(image));
+    rules.len() != before
+}
+
+/// Grava a lista em `path` (cria a pasta se preciso). Erros voltam como texto para o aviso.
+pub fn save_to(path: &Path, rules: &[Rule]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    fs::write(path, json).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -153,7 +153,32 @@ Como funciona: o serviço já conhece todos os arquivos do disco (MFT + USN Jour
 | `grep` | Linhas que casam com um texto ou regex, com contexto, em qualquer arquivo de texto do projeto. |
 | `recent_changes` | Arquivos alterados desde um momento (`30m`, `2h`, data ISO), do mais recente ao mais antigo. |
 | `search_files` | Busca por nome (`query`), dentro de uma pasta ou projeto e por texto dentro dos arquivos (`content`). |
+| `disk_usage` | O que ocupa espaço: tamanho por pasta, por nível, com espaço livre e totais por tipo. |
+| `find_junk` | O que dá para liberar: pastas recriáveis, caches e temporários, e os maiores arquivos. Nunca apaga. |
+| `find_duplicates` | Arquivos com conteúdo idêntico, agrupados do que mais desperdiça espaço ao que menos. |
+| `list_processes`, `process_details` | Processos com CPU, memória, disco, rede e GPU agora; caminho, linha de comando, pai e filhos de um deles. |
+| `system_performance`, `system_history` | CPU, memória, discos (com saúde), rede, GPU, sensores e bateria agora; e o que pesou nas últimas horas ou dias. |
+| `list_connections`, `list_services`, `list_startup`, `who_uses` | Conexões de rede, serviços, o que inicia com o Windows e quem está usando um arquivo. |
+| `app_settings`, `action_log` | Nível de permissão do agente, configuração do BuscaUltra e registro das ações. |
 | `index_status` | Unidades indexadas, quantidade de itens e progresso do índice de conteúdo. |
+
+As consultas são livres. As **ações** seguem o nível que você dá a cada agente em **Configurações › Agentes de IA**:
+
+| Nível | O que acontece com uma ação |
+|---|---|
+| Só leitura | É negada. |
+| Confirmar cada ação (padrão) | Abre uma janela no BuscaUltra com o pedido completo e espera você permitir ou negar. |
+| Acesso total | É executada direto. |
+
+| Ação | O que faz |
+|---|---|
+| `delete_files`, `force_delete` | Envia para a Lixeira (ou apaga de vez, se pedido); remove o que está em uso. |
+| `move_files`, `copy_files`, `rename_files`, `create_folder`, `open_file` | Organiza arquivos, sem nunca sobrescrever, e abre itens na sua tela. |
+| `end_process`, `set_process`, `set_process_rule`, `dump_process`, `run_program`, `restart_explorer` | Encerra, ajusta, cria regras, grava despejo e inicia programas. |
+| `control_service`, `close_connection`, `set_startup_item` | Serviços do Windows, conexões TCP e itens de inicialização. |
+| `rescan_index`, `set_index_settings`, `set_app_feature` | Índice e recursos do BuscaUltra. |
+
+Em qualquer nível, toda ação fica no registro, uma aprovação vale uma vez e só para aquele alvo, e pastas do Windows, processos críticos e serviços essenciais são recusados. Isso protege contra um agente que se engana ou é induzido a erro, não contra um programa malicioso: o nome do agente é o que ele mesmo informa, e um programa que já roda na sua conta não precisa do BuscaUltra para agir.
 
 Uma mudança típica: `project_overview` → `find_symbol` → `find_references` ou `impact` → `file_outline` → editar → `recent_changes` para conferir tudo o que foi tocado.
 

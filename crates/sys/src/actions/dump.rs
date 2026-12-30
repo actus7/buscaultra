@@ -2,7 +2,8 @@
 
 use std::fs::{self, File};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Diagnostics::Debug::{MiniDumpWithFullMemory, MiniDumpWriteDump};
@@ -47,4 +48,25 @@ fn write_dump(handle: &ProcessHandle, pid: u32, path: &Path) -> Result<(), SysEr
         )
     }
     .map_err(|error| os_error("MiniDumpWriteDump", error))
+}
+
+/// `%LOCALAPPDATA%\BuscaUltra\dumps\<pid>-<segundos>.dmp` (fora disso, a pasta temporária).
+/// O instante no nome evita sobrescrever o dump anterior do mesmo PID.
+pub fn dump_path(key: ProcessKey) -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    base.join("BuscaUltra").join("dumps").join(format!("{}-{stamp}.dmp", key.pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dump_goes_to_a_per_pid_file_under_buscaultra() {
+        let path = dump_path(ProcessKey { pid: 42, birth: 1 });
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(name.starts_with("42-") && name.ends_with(".dmp"), "{name}");
+        assert!(path.to_string_lossy().contains("BuscaUltra"));
+    }
 }

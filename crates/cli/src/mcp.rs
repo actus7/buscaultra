@@ -11,6 +11,9 @@ use buscaultra_core::query::SearchOptions;
 use buscaultra_core::search::SortField;
 use serde_json::{json, Value};
 
+use buscaultra_core::agent_access::{normalize_agent, UNKNOWN_AGENT};
+use std::sync::Mutex;
+
 use crate::tools::{self, connect, filter_of, flag, flag_or, text_arg, Project};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -18,7 +21,7 @@ const DEFAULT_RESULTS: usize = 100;
 const MAX_RESULTS: usize = 1000;
 const MAX_MESSAGE_BYTES: u64 = 1 << 20;
 
-const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos dos discos NTFS (MFT + USN Journal, sempre em dia) e o conteúdo dos arquivos de texto. Para código, as ferramentas analisam com tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java) só os arquivos que o índice aponta: respostas precisas em qualquer projeto, sem indexar nada. Fluxo para mudar um sistema: project_overview (mapa) -> find_symbol (onde está definido) -> find_references (quem usa) ou impact (raio de impacto) -> file_outline (esqueleto antes de ler o arquivo inteiro) -> grep (texto com linhas) -> editar -> recent_changes (conferir o que mudou). Prefira estas ferramentas a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) ou a ler arquivos inteiros. project é um caminho absoluto; .gitignore é respeitado.";
+const INSTRUCTIONS: &str = "BuscaUltra indexa todos os arquivos dos discos NTFS (MFT + USN Journal, sempre em dia) e o conteúdo dos arquivos de texto. Para código, as ferramentas analisam com tree-sitter (Rust, TypeScript/TSX, JavaScript, Python, C#, Go, Java) só os arquivos que o índice aponta: respostas precisas em qualquer projeto, sem indexar nada. Fluxo para mudar um sistema: project_overview (mapa) -> find_symbol (onde está definido) -> find_references (quem usa) ou impact (raio de impacto) -> file_outline (esqueleto antes de ler o arquivo inteiro) -> grep (texto com linhas) -> editar -> recent_changes (conferir o que mudou). Prefira estas ferramentas a varrer diretórios (dir /s, Get-ChildItem -Recurse, find, glob) ou a ler arquivos inteiros. project é um caminho absoluto; .gitignore é respeitado. Para espaço em disco: disk_usage (o que ocupa), find_junk (o que dá para liberar) e find_duplicates (cópias iguais). Para o computador: list_processes, system_performance, system_history (o que pesou antes), list_connections, list_services, list_startup e who_uses (quem segura um arquivo). As ferramentas que alteram algo (excluir, mover, encerrar processo, serviços...) seguem o nível que o dono deu a este agente: no padrão, cada uma espera a aprovação dele na janela do BuscaUltra. Se a resposta disser que nada foi feito, avise o usuário e repita a mesma chamada depois que ele aprovar; não tente fazer o mesmo por outro caminho. Consulte antes de agir, e prefira a Lixeira.";
 
 const QUERY_HELP: &str = "Consulta na sintaxe do BuscaUltra. Exemplos: \
 `relatorio final` (nome contém as duas palavras), `foto | imagem` (OU), `!temp` (NÃO), `*.pdf` ou `ext:pdf;docx` (extensão), \
@@ -77,6 +80,8 @@ fn handle(msg: &Value) -> Option<Value> {
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     Some(match method {
         "initialize" => {
+            let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("");
+            *AGENTE.lock().unwrap_or_else(|p| p.into_inner()) = normalize_agent(client);
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
             ok(id, json!({
@@ -97,14 +102,10 @@ fn handle(msg: &Value) -> Option<Value> {
             let result = match name {
                 "search_files" => search_files(&args),
                 "index_status" => index_status(),
-                "project_overview" => tools::project::project_overview(&args),
-                "find_symbol" => tools::symbols::find_symbol(&args),
-                "find_references" => tools::symbols::find_references(&args),
-                "impact" => tools::symbols::impact(&args),
-                "file_outline" => tools::symbols::file_outline(&args),
-                "grep" => tools::text::grep(&args),
-                "recent_changes" => tools::project::recent_changes(&args),
-                _ => return Some(error(id, -32602, &format!("ferramenta desconhecida: {name}"))),
+                _ => match tools::call(name, &args, &agente()) {
+                    Some(result) => result,
+                    None => return Some(error(id, -32602, &format!("ferramenta desconhecida: {name}"))),
+                },
             };
             ok(id, match result {
                 Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
@@ -113,6 +114,14 @@ fn handle(msg: &Value) -> Option<Value> {
         }
         _ => error(id, -32601, &format!("método não suportado: {method}")),
     })
+}
+
+/// Agente que fez o `initialize` (normalizado). As ações pedem permissão em nome dele.
+static AGENTE: Mutex<String> = Mutex::new(String::new());
+
+fn agente() -> String {
+    let name = AGENTE.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if name.is_empty() { UNKNOWN_AGENT.into() } else { name }
 }
 
 fn ok(id: Value, result: Value) -> Value {
@@ -124,10 +133,14 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 }
 
 fn tools() -> Value {
-    let project = json!({ "type": "string", "description": "Pasta do projeto (caminho absoluto); uma subpasta restringe a busca a ela." });
-    let gitignore = json!({ "type": "boolean", "default": true, "description": "Pular o que o .gitignore ignora." });
-    let read_only = json!({ "readOnlyHint": true, "openWorldHint": false });
-    json!([
+    let mut list = vec![search_files_definition()];
+    list.extend(tools::definitions());
+    list.push(index_status_definition());
+    Value::Array(list)
+}
+
+fn search_files_definition() -> Value {
+    json!(
         {
             "name": "search_files",
             "title": "Buscar arquivos e pastas",
@@ -150,103 +163,12 @@ Retorna uma linha por item: caminho completo, tamanho em bytes (ou <pasta>) e da
                 }
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
-        },
-        {
-            "name": "project_overview",
-            "title": "Mapa do projeto",
-            "description": "Mapa de um projeto em milissegundos, só pelo índice: tipos de arquivo, manifestos (Cargo.toml, package.json, *.csproj...), \
-estrutura de pastas em 2 níveis com contagens, maiores e alterados por último. Comece por aqui num projeto desconhecido.",
-            "inputSchema": { "type": "object", "required": ["project"], "properties": {
-                "project": project,
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "find_symbol",
-            "title": "Onde está definido",
-            "description": "Definições (função, método, classe, interface, módulo...) com arquivo:linha, tipo e assinatura, via tree-sitter. \
-Rust, TypeScript/TSX, JavaScript, Python, C#, Go e Java.",
-            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
-                "name": { "type": "string", "description": "Nome exato (diferencia maiúsculas) ou com * (ex.: run_*, *Service)." },
-                "project": project,
-                "kind": { "type": "string", "description": "Filtra pelo tipo: function, method, class, interface, module, macro, constant..." },
-                "max_results": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "find_references",
-            "title": "Quem usa",
-            "description": "Todas as ocorrências de um identificador no projeto, agrupadas por arquivo, com a linha, o tipo (call, implementation, use) \
-e a função/classe que contém cada uma. Ignora comentários e textos no código; em arquivos sem análise (Markdown, JSON, YAML, TOML...) \
-lista as linhas como \"texto\". Use antes de alterar ou renomear algo.",
-            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
-                "name": { "type": "string", "description": "Identificador exato." },
-                "project": project,
-                "code_only": { "type": "boolean", "default": false, "description": "Só arquivos de código (sem docs e configurações)." },
-                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "impact",
-            "title": "Raio de impacto",
-            "description": "Quem é afetado ao mudar um símbolo: quem o usa, quem usa esses, e assim por diante (por nome, sem resolver tipos). \
-Mostra a árvore de chamadores com arquivo:linha.",
-            "inputSchema": { "type": "object", "required": ["name", "project"], "properties": {
-                "name": { "type": "string", "description": "Identificador exato." },
-                "project": project,
-                "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
-                "max_nodes": { "type": "integer", "minimum": 5, "maximum": 500, "default": 80 },
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "file_outline",
-            "title": "Esqueleto do arquivo",
-            "description": "Definições de um arquivo de código, aninhadas, com linhas de início e fim e assinatura. Custa uma fração de ler o arquivo; \
-use para decidir que trecho ler.",
-            "inputSchema": { "type": "object", "required": ["path"], "properties": {
-                "path": { "type": "string", "description": "Caminho absoluto do arquivo." }
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "grep",
-            "title": "Buscar texto com linhas",
-            "description": "Linhas que contêm um texto ou regex em todos os arquivos de texto do projeto, com número da linha e contexto. \
-O índice de conteúdo escolhe os arquivos antes de ler: rápido mesmo em projetos grandes.",
-            "inputSchema": { "type": "object", "required": ["pattern", "project"], "properties": {
-                "pattern": { "type": "string" },
-                "project": project,
-                "regex": { "type": "boolean", "default": false },
-                "case_sensitive": { "type": "boolean", "default": false },
-                "whole_word": { "type": "boolean", "default": false },
-                "context": { "type": "integer", "minimum": 0, "maximum": 5, "default": 0, "description": "Linhas antes e depois." },
-                "ext": { "type": "string", "description": "Só estas extensões, ex.: \"rs;ts\"." },
-                "max_matches": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 100 },
-                "max_per_file": { "type": "integer", "minimum": 1, "maximum": 500, "default": 20 },
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
-        {
-            "name": "recent_changes",
-            "title": "O que mudou",
-            "description": "Arquivos do projeto alterados desde um momento, do mais recente ao mais antigo (pelo USN Journal, em tempo real). \
-Use depois de editar ou de um build para conferir tudo o que foi tocado.",
-            "inputSchema": { "type": "object", "required": ["project"], "properties": {
-                "project": project,
-                "since": { "type": "string", "default": "1h", "description": "Relativo (30m, 2h, 1d) ou data/hora ISO (2026-12-03T15:00)." },
-                "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 200 },
-                "respect_gitignore": gitignore
-            } },
-            "annotations": read_only
-        },
+        }
+    )
+}
+
+fn index_status_definition() -> Value {
+    json!(
         {
             "name": "index_status",
             "title": "Estado do índice",
@@ -254,7 +176,7 @@ Use depois de editar ou de um build para conferir tudo o que foi tocado.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }
-    ])
+    )
 }
 
 fn search_files(args: &Value) -> Result<String, String> {
@@ -299,6 +221,7 @@ fn search_files(args: &Value) -> Result<String, String> {
         count: limit.min(MAX_ROWS),
         snapshot: None,
         cancel_key: None,
+        skip_missing: true,
     };
     match client.call(&Request::Search(params)).map_err(|e| e.to_string())? {
         Response::Search(mut page) => {
@@ -373,7 +296,10 @@ mod tests {
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["search_files", "project_overview", "find_symbol", "find_references", "impact", "file_outline", "grep", "recent_changes", "index_status"]);
+        let mut expected = vec!["search_files"];
+        expected.extend(tools::nomes());
+        expected.push("index_status");
+        assert_eq!(names, expected);
         let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nada"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
         let missing = handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_files","arguments":{}}})).unwrap();

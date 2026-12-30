@@ -31,7 +31,8 @@ fn take_nav(ctx: &egui::Context) -> Option<(Key, bool)> {
 
 impl App {
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() {
+        // Com um pedido de agente na tela, Enter, Delete e afins não agem na lista de trás.
+        if self.dialog.is_some() || self.approvals.is_open() {
             return;
         }
         self.global_keys(ctx);

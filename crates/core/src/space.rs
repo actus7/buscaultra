@@ -110,7 +110,7 @@ pub fn category(name: &str) -> Category {
 
 /// Totais e filhos de cada entrada de um volume.
 pub struct Sizes {
-    /// Bytes (arquivo: o próprio tamanho; pasta: soma de tudo abaixo).
+    /// Bytes (arquivo: o que ele ocupa; pasta: soma de tudo abaixo).
     pub size: Vec<u64>,
     /// Arquivos abaixo (arquivo: 1; fora da árvore: 0).
     pub files: Vec<u32>,
@@ -175,7 +175,7 @@ impl Sizes {
         for &i in &order {
             let e = &vol.entries[i as usize];
             if !e.is_dir() {
-                size[i as usize] += e.size;
+                size[i as usize] += vol.on_disk(i, e);
                 files[i as usize] += 1;
             }
             let p = e.parent as usize;
@@ -283,7 +283,7 @@ impl Sizes {
         let mut add = |i: u32| {
             if let Some(e) = vol.get(i).filter(|e| !e.is_dir() && self.files[i as usize] == 1) {
                 let t = &mut totals[self.cat[i as usize] as usize];
-                t.0 += e.size;
+                t.0 += vol.on_disk(i, e);
                 t.1 += 1;
             }
         };
@@ -376,6 +376,24 @@ mod tests {
         assert_eq!(s.find(&v, r"A\SUB"), Some(13));
         assert_eq!(s.find(&v, ""), Some(5));
         assert_eq!(s.find(&v, r"a\nada"), None);
+    }
+
+    #[test]
+    fn sparse_files_count_what_they_occupy_not_their_declared_size() {
+        use crate::index::ATTR_SPARSE;
+        let mut v = vol();
+        v.set(18, 5, "vm.vhdx", ATTR_SPARSE);
+        v.set_meta(18, 1 << 40, 1, 1);
+        assert_eq!(Sizes::build(&v).size[5], 205 + (1 << 40), "sem a medida, vale o declarado");
+        v.set_on_disk(18, 7);
+        let s = Sizes::build(&v);
+        assert_eq!(s.size[5], 212);
+        assert_eq!(s.categories(&v, 5).iter().map(|c| c.size).sum::<u64>(), 212);
+        // O registro é reaproveitado por outro arquivo: a medida antiga não pode sobrar.
+        v.remove(18);
+        v.set(18, 5, "novo.bin", ATTR_SPARSE);
+        v.set_meta(18, 9, 1, 1);
+        assert_eq!(Sizes::build(&v).size[5], 214);
     }
 
     #[test]

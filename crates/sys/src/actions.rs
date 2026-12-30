@@ -12,7 +12,7 @@ mod suspend;
 mod win;
 
 pub use debugger::attach_debugger;
-pub use dump::dump;
+pub use dump::{dump, dump_path};
 pub use end::{terminate, terminate_tree};
 pub use guard::{image_refusal, SERVICE_IMAGE};
 pub use priority::{set_efficiency, set_io_priority, set_memory_priority, set_priority};

@@ -63,12 +63,12 @@ pub(crate) fn mhz(hz: u64) -> Option<u32> {
 pub(crate) fn celsius(deci: u32) -> Option<f32> {
     (MIN_DECI_CELSIUS..=MAX_DECI_CELSIUS)
         .contains(&deci)
-        .then(|| deci as f32 / 10.0)
+        .then_some(deci as f32 / 10.0)
 }
 
 /// Décimos de watt para W; zero é "sem leitura".
 pub(crate) fn watts(deci: u32) -> Option<f32> {
-    (deci > 0).then(|| deci as f32 / 10.0)
+    (deci > 0).then_some(deci as f32 / 10.0)
 }
 
 /// Desgaste em %: quanto a capacidade cheia perdeu em relação à projetada.

@@ -3,6 +3,7 @@
 //! a aba Sistema fica em `settings_system.rs`.
 
 mod about;
+mod agent_access;
 mod agents;
 mod general;
 mod index;
@@ -62,6 +63,7 @@ pub(super) struct Settings {
     new_folder: String,
     new_exclude: String,
     agents: Vec<AgentInfo>,
+    access: agent_access::Access,
 }
 
 impl App {
@@ -92,6 +94,7 @@ impl App {
             new_folder: String::new(),
             new_exclude: String::new(),
             agents: agents_core::list(),
+            access: agent_access::Access::load(&self.ctx),
         });
         self.worker.request_status();
     }
