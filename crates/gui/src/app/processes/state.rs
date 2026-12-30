@@ -3,9 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use buscaultra_sys::process::{facts, Process, ProcessFacts, ProcessKey};
 use buscaultra_sys::rules::{self as sys_rules, Rule};
@@ -20,6 +21,9 @@ use super::net_data::NetFeed;
 use super::rules::{self, RuleForm};
 use super::selection::Selection;
 use crate::table::TableState;
+
+/// Intervalo entre conferências de `rules.json`.
+const RULES_CHECK: Duration = Duration::from_secs(2);
 
 /// Pedido de confirmação aberto (encerrar).
 pub struct Confirm {
@@ -62,6 +66,9 @@ pub struct ProcessesState {
     facts_jobs: Option<Sender<ProcessKey>>,
     rules: Vec<Rule>,
     rules_path: Option<PathBuf>,
+    /// Versão de `rules.json` já carregada e quando ela foi conferida (o MCP também grava lá).
+    rules_seen: Option<SystemTime>,
+    rules_checked: Instant,
     /// Regras mudaram e a amostragem ainda não recebeu a lista nova.
     rules_dirty: bool,
     /// Janela de regras aberta, e o formulário dela.
@@ -102,6 +109,8 @@ impl Default for ProcessesState {
             facts_jobs: None,
             rules: sys_rules::load(),
             rules_path: sys_rules::default_path(),
+            rules_seen: sys_rules::default_path().and_then(|path| modified(&path)),
+            rules_checked: Instant::now(),
             rules_dirty: true,
             rules_open: false,
             rule_form: RuleForm::default(),
@@ -310,18 +319,42 @@ impl ProcessesState {
 
     /// Lista nova para a amostragem, se mudou desde a última entrega (uma vez por mudança).
     pub fn take_rules_update(&mut self) -> Option<Arc<[Rule]>> {
+        if self.rules_checked.elapsed() >= RULES_CHECK {
+            self.rules_checked = Instant::now();
+            self.reload_rules();
+        }
         std::mem::take(&mut self.rules_dirty).then(|| Arc::from(self.rules.as_slice()))
+    }
+
+    /// Lê `rules.json` de novo se outro programa (o MCP) o gravou.
+    fn reload_rules(&mut self) {
+        let Some(path) = &self.rules_path else { return };
+        let now = modified(path);
+        if now.is_some() && now != self.rules_seen {
+            self.rules = sys_rules::load_from(path);
+            self.rules_seen = now;
+            self.rules_dirty = true;
+        }
     }
 
     /// Edita as regras, grava em `rules.json` e avisa a amostragem. Erro de gravação volta como texto.
     pub fn change_rules(&mut self, edit: impl FnOnce(&mut Vec<Rule>)) -> Result<(), String> {
+        self.reload_rules();
         edit(&mut self.rules);
         self.rules_dirty = true;
         match &self.rules_path {
-            Some(path) => rules::save_to(path, &self.rules),
+            Some(path) => {
+                rules::save_to(path, &self.rules)?;
+                self.rules_seen = modified(path);
+                Ok(())
+            }
             None => Err("APPDATA não definido: a regra vale só até fechar o programa".into()),
         }
     }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Thread que consulta os fatos em ordem, uma chave por vez, e avisa a interface.

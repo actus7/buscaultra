@@ -20,7 +20,6 @@ const FSCTL_CREATE_USN_JOURNAL: u32 = 0x0009_00E7;
 
 const ERROR_JOURNAL_NOT_ACTIVE: i32 = 1179;
 const ERROR_JOURNAL_DELETE_IN_PROGRESS: i32 = 1178;
-const ERROR_JOURNAL_ENTRY_DELETED: i32 = 1181;
 
 const REASON_DATA_OVERWRITE: u32 = 0x1;
 const REASON_DATA_EXTEND: u32 = 0x2;
@@ -123,14 +122,6 @@ pub struct Change {
     pub reason: u32,
     pub attrs: u32,
     pub name: String,
-}
-
-/// Erro que exige reindexar o volume (journal recriado ou registros já descartados).
-pub fn needs_rescan(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(ERROR_JOURNAL_ENTRY_DELETED) | Some(ERROR_JOURNAL_NOT_ACTIVE) | Some(ERROR_JOURNAL_DELETE_IN_PROGRESS)
-    )
 }
 
 /// Lê as mudanças a partir de `start`. Retorna o próximo USN e as mudanças (sem bloquear).

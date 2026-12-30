@@ -147,15 +147,15 @@ fn handle_client(mgr: Arc<Manager>, mut pipe: Pipe) {
         };
         let resp = match req {
             Request::Hello { .. } => Response::Hello { proto: PROTOCOL_VERSION, version: env!("CARGO_PKG_VERSION").into() },
-            Request::SetConfig { .. } | Request::Rescan if !caller.is_admin() => Response::Error {
-                message: "Esta operação exige executar o BuscaUltra como administrador.".into(),
+            Request::SetConfig { .. } | Request::Rescan if caller.authorize().is_err() => Response::Error {
+                message: "Esta operação exige administrador ou a conta autorizada na instalação.".into(),
             },
             Request::Search(p) => search(&mgr, raw, p, &mut cache),
             Request::Cancel { key } => {
                 cancel(key);
                 Response::Ok
             }
-            Request::Status => Response::Status(mgr.status(caller.is_admin())),
+            Request::Status => Response::Status(mgr.status(caller.authorize().is_ok())),
             Request::Space { path, budget } => match crate::space::space(&mgr.index, &path, budget) {
                 Ok(s) => Response::Space(s),
                 Err(message) => Response::Error { message },
@@ -379,7 +379,7 @@ mod tests {
             write_frame(client, &request).unwrap();
             read_frame(client, MAX_RESPONSE).unwrap()
         };
-        let admin = current_identity_is_admin();
+        let admin = crate::security::decide(current_identity_is_admin(), crate::security::current_sid().as_deref(), crate::owner::read().as_deref());
         assert!(matches!(call(&mut client, Request::Status), Response::Status(s) if s.total == 2));
         assert!(matches!(call(&mut client, Request::Hello { proto: 0 }), Response::Hello { proto, .. } if proto == PROTOCOL_VERSION));
         assert_eq!(matches!(call(&mut client, Request::Rescan), Response::Ok), admin);

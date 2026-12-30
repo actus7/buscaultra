@@ -27,6 +27,8 @@ pub enum SysEvent {
     ToggleTasks,
     Show,
     OpenSettings,
+    /// Um agente de IA pediu permissão (`--approvals`, chamado pelo `bu.exe`).
+    Approvals,
     Quit,
     /// Consulta vinda de outra instância (`--folder`/`--search`).
     SetQuery(String),

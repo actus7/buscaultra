@@ -1,11 +1,9 @@
 //! Regras de processo (prioridade e modo de eficiência por executável): edição pura da lista,
 //! formulário e gravação em `rules.json`. A aplicação é feita pela amostragem (`buscaultra_sys::rules`).
 
-use std::fs;
-use std::path::Path;
-
 use buscaultra_sys::process::PriorityClass;
 use buscaultra_sys::rules::Rule;
+pub use buscaultra_sys::rules::{remove, save_to, upsert};
 
 use super::menu::priority_label;
 
@@ -19,43 +17,12 @@ pub struct RuleForm {
 
 /// Regra pronta para gravar, ou o motivo de não poder gravar (texto para o usuário).
 pub fn from_form(form: &RuleForm) -> Result<Rule, &'static str> {
-    let image = form.image.trim().to_ascii_lowercase();
-    if image.is_empty() || image.contains(['\\', '/']) {
-        return Err("Informe o nome do executável, sem caminho (ex.: chrome.exe).");
-    }
-    if form.priority.is_none() && !form.efficiency {
-        return Err("Escolha uma prioridade ou o modo de eficiência.");
-    }
-    Ok(Rule { image, priority: form.priority, efficiency: form.efficiency })
+    buscaultra_sys::rules::checked(&form.image, form.priority, form.efficiency)
 }
 
 /// Formulário preenchido com uma regra existente, para editá-la.
 pub fn form_of(rule: &Rule) -> RuleForm {
     RuleForm { image: rule.image.clone(), priority: rule.priority, efficiency: rule.efficiency }
-}
-
-/// Insere a regra ou troca a que já existe para o mesmo executável (sem diferenciar maiúsculas).
-pub fn upsert(rules: &mut Vec<Rule>, rule: Rule) {
-    match rules.iter_mut().find(|r| r.image == rule.image) {
-        Some(slot) => *slot = rule,
-        None => rules.push(rule),
-    }
-}
-
-/// Remove a regra do executável `image`. Devolve se havia alguma.
-pub fn remove(rules: &mut Vec<Rule>, image: &str) -> bool {
-    let before = rules.len();
-    rules.retain(|r| !r.image.eq_ignore_ascii_case(image));
-    rules.len() != before
-}
-
-/// Grava a lista em `path` (cria a pasta se preciso). Erros voltam como texto para o aviso.
-pub fn save_to(path: &Path, rules: &[Rule]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    fs::write(path, json).map_err(|e| e.to_string())
 }
 
 /// Rótulo da prioridade de uma regra (`Sem alteração` quando a regra não mexe nela).
@@ -69,6 +36,7 @@ pub fn priority_text(priority: Option<PriorityClass>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {

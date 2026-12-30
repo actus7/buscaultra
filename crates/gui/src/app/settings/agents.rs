@@ -60,6 +60,10 @@ impl App {
             ui.label(RichText::new(format!("Não encontrados: {}", names.join(", "))).small().color(p.text3));
             ui.add_space(10.0);
         }
+        if !installed.is_empty() {
+            self.agent_access_groups(ui, &mut s.access, &installed);
+            ui.add_space(10.0);
+        }
         let mut copy = false;
         group(ui, "Outros agentes", |ui| {
             field(ui, "Configuração manual", "Cole no arquivo de servidores MCP do agente (comando: bu.exe mcp).", |ui| {

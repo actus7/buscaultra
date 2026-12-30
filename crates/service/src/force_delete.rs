@@ -2,140 +2,17 @@
 //! Ordem por caminho: guardas → caminho real (sem `..`, nome curto nem junction) e guardas de
 //! novo, com as pastas presas para ninguém trocá-las no meio → (kill) encerrar os donos não críticos → fechar os handles
 //! deles → apagar com semântica POSIX (tomando posse se negado) → agendar para o reinício.
-//! Lógica pura aqui (guardas e escada); as chamadas ao Windows ficam em `force_delete/win.rs`.
+//! Lógica pura aqui (escada; as guardas ficam em `sys::protect`); as chamadas ao Windows ficam em `force_delete/win.rs`.
 
 mod win;
 
+pub use buscaultra_sys::protect::{refusal, Guard};
 pub use win::WinSteps;
-
-use std::path::{Component, Path};
 
 use buscaultra_core::protocol::{ForceOutcome, ForceResult};
 
 /// Caminhos por pedido; mais que isso é recusado.
 pub const MAX_PATHS: usize = 50;
-/// Limite do Windows para caminhos longos.
-const MAX_PATH_CHARS: usize = 32_767;
-/// Arquivos de memória virtual do sistema: apagar derruba o Windows.
-const RESERVED_FILES: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
-/// Itens da raiz de um volume sem os quais o Windows não inicia ou não se recupera.
-const BOOT_ENTRIES: [&str; 5] = ["bootmgr", "bootnxt", "boot", "efi", "recovery"];
-const VOLUME_DIR: &str = "system volume information";
-const RECYCLE_BIN: &str = "$recycle.bin";
-const APP_DATA_DIR: &str = "BuscaUltra";
-
-/// Pastas que a exclusão forçada não toca: o caminho não pode estar dentro delas nem conter
-/// nenhuma delas. Montado a partir do ambiente e da instalação, e o SID de quem pediu.
-pub struct Guard {
-    pub system_root: String,
-    pub program_files: String,
-    pub program_files_x86: String,
-    /// Pasta dos perfis (`C:\Users`): ela e a raiz de cada perfil são recusadas, o conteúdo não.
-    pub users: String,
-    pub protected: Vec<String>,
-    pub caller_sid: Option<String>,
-}
-
-impl Guard {
-    /// Pastas de `%SystemRoot%`, `%ProgramFiles%`, da instalação e de `%ProgramData%\BuscaUltra`.
-    pub fn new(install_dir: Option<&Path>, caller_sid: Option<String>) -> Self {
-        let env = |name: &str| std::env::var(name).unwrap_or_default();
-        let mut protected = Vec::new();
-        if let Some(dir) = install_dir {
-            protected.push(dir.display().to_string());
-        }
-        protected.push(format!("{}\\{APP_DATA_DIR}", env("ProgramData")));
-        Self {
-            system_root: env("SystemRoot"),
-            program_files: env("ProgramFiles"),
-            program_files_x86: env("ProgramFiles(x86)"),
-            users: format!("{}\\Users", env("SystemDrive")),
-            protected,
-            caller_sid,
-        }
-    }
-}
-
-/// Minúsculo, sem barra final: comparação de caminhos do Windows.
-fn norm(path: &str) -> String {
-    path.trim_end_matches('\\').to_lowercase()
-}
-
-/// `path` é `base` ou está dentro dele (fronteira de componente).
-fn under(path: &str, base: &str) -> bool {
-    path == base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('\\'))
-}
-
-/// Um dos dois contém o outro: apagar `path` levaria a pasta protegida junto (ou está dentro dela).
-fn overlaps(path: &str, base: &str) -> bool {
-    under(path, base) || under(base, path)
-}
-
-fn is_volume_root(path: &Path) -> bool {
-    !path.components().any(|c| matches!(c, Component::Normal(_)))
-}
-
-/// Motivo da recusa, ou `None` quando o caminho pode ser excluído à força.
-pub fn refusal(path: &str, guard: &Guard) -> Option<&'static str> {
-    if path.is_empty() || path.len() > MAX_PATH_CHARS || !Path::new(path).is_absolute() {
-        return Some("Caminho inválido.");
-    }
-    if is_volume_root(Path::new(path)) {
-        return Some("Raiz de volume não pode ser excluída.");
-    }
-    if guard.system_root.is_empty() {
-        return Some("Não foi possível identificar a pasta do Windows.");
-    }
-    let p = norm(path);
-    let users = norm(&guard.users);
-    if under(&users, &p) || p.rsplit_once('\\').is_some_and(|(parent, _)| parent == users) {
-        return Some("Pasta de perfis de usuário: não pode ser excluída inteira.");
-    }
-    if under(&norm(&guard.program_files_x86), &p) {
-        return Some("Pasta de programas: não pode ser excluída inteira.");
-    }
-    let windows_apps = format!("{}\\windowsapps", norm(&guard.program_files));
-    if overlaps(&p, &norm(&guard.system_root)) {
-        return Some("Arquivo do Windows: não pode ser excluído.");
-    }
-    if overlaps(&p, &windows_apps) {
-        return Some("Pacote do Windows Store (WindowsApps): não pode ser excluído.");
-    }
-    if guard.protected.iter().any(|base| overlaps(&p, &norm(base))) {
-        return Some("Pasta do BuscaUltra ou que a contém: não pode ser excluída.");
-    }
-    if let Some(reason) = special_entry(path, guard) {
-        return Some(reason);
-    }
-    None
-}
-
-/// Regras por nome: volume do sistema, lixeira de outro usuário e arquivos de memória.
-fn special_entry(path: &str, guard: &Guard) -> Option<&'static str> {
-    let parts: Vec<String> = Path::new(path)
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
-            _ => None,
-        })
-        .collect();
-    if parts.iter().any(|p| p == VOLUME_DIR) {
-        return Some("Volume do sistema (System Volume Information): não pode ser excluído.");
-    }
-    if let Some(i) = parts.iter().position(|p| p == RECYCLE_BIN) {
-        let owner = parts.get(i + 1).map(String::as_str);
-        let mine = guard.caller_sid.as_deref().is_some_and(|sid| owner == Some(sid.to_lowercase().as_str()));
-        if !mine {
-            return Some("Lixeira de outro usuário: não pode ser excluída.");
-        }
-    }
-    if parts.first().is_some_and(|p| BOOT_ENTRIES.contains(&p.as_str())) {
-        return Some("Arquivo de inicialização do Windows: não pode ser excluído.");
-    }
-    let name = parts.last().map(String::as_str).unwrap_or_default();
-    RESERVED_FILES.contains(&name).then_some("Arquivo de memória do sistema: não pode ser excluído.")
-}
-
 /// Pasta aberta sem permitir que a renomeiem ou apaguem: enquanto viver, ninguém a troca por um
 /// link para desviar a exclusão. `None` só no sistema de arquivos falso dos testes.
 pub type Hold = Option<std::fs::File>;

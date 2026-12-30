@@ -5,6 +5,7 @@
 pub mod access;
 pub mod actions;
 pub mod disk;
+pub mod duplicates;
 pub mod project;
 pub mod symbols;
 pub mod system;
@@ -28,6 +29,59 @@ const MAX_EXCLUSIONS: usize = 200;
 pub fn connect() -> Result<Client, String> {
     Client::connect(Duration::from_secs(3))
         .map_err(|e| format!("Serviço BuscaUltra indisponível ({e}). Abra o BuscaUltra ou reinstale o serviço."))
+}
+
+/// Pedido ao serviço numa conexão nova, com as falhas já em texto.
+pub fn service(request: &Request) -> Result<Response, String> {
+    match connect()?.call(request) {
+        Ok(Response::Error { message }) => Err(message),
+        Ok(Response::Failed { error }) => Err(error.detail),
+        Ok(response) => Ok(response),
+        // O serviço fecha a conexão quando não conhece o pedido.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err("O serviço do BuscaUltra não conhece este pedido; atualize-o.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err("O serviço demorou demais; a operação pode ainda estar em andamento.".into()),
+        Err(e) => Err(format!("Falha de comunicação com o serviço: {e}")),
+    }
+}
+
+/// Lista de textos não vazios (`paths`, `folders`...). Ausente = `None`.
+pub fn list_arg(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    let bad = || format!("{key} precisa ser uma lista de textos não vazios");
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+    }
+}
+
+/// Um dos valores de `options`; ausente = `None`.
+pub fn choice<'a>(args: &'a Value, key: &str, options: &[&str]) -> Result<Option<&'a str>, String> {
+    match text_arg(args, key)? {
+        "" => Ok(None),
+        value if options.contains(&value) => Ok(Some(value)),
+        value => Err(format!("{key} inválido: \"{value}\" (use {})", options.join(", "))),
+    }
+}
+
+/// Definição de ferramenta sem repetir o esqueleto do JSON. `annotations` vem de [`read_only`] ou [`acts`].
+pub fn tool(name: &str, title: &str, description: &str, required: &[&str], properties: Value, annotations: Value) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": { "type": "object", "required": required, "properties": properties },
+        "annotations": annotations,
+    })
+}
+
+/// Annotations de uma ação.
+pub fn acts(destructive: bool) -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": destructive, "openWorldHint": false })
 }
 
 pub fn flag(args: &Value, key: &str) -> Result<bool, String> {
@@ -76,6 +130,7 @@ const MODULOS: &[Modulo] = &[
     Modulo { nomes: symbols::NOMES, definicoes: symbols::definitions, chamar: symbols::call },
     Modulo { nomes: text::NOMES, definicoes: text::definitions, chamar: text::call },
     Modulo { nomes: disk::NOMES, definicoes: disk::definitions, chamar: disk::call },
+    Modulo { nomes: duplicates::NOMES, definicoes: duplicates::definitions, chamar: duplicates::call },
     Modulo { nomes: system::NOMES, definicoes: system::definitions, chamar: system::call },
     Modulo { nomes: actions::NOMES, definicoes: actions::definitions, chamar: actions::call },
 ];

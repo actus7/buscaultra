@@ -3,45 +3,19 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use buscaultra_sys::actions;
 use buscaultra_sys::elevation;
 use buscaultra_sys::error::SysError;
+use buscaultra_sys::launch::{shell_open, split_command};
 use buscaultra_sys::process::{PriorityClass, ProcessKey};
 use buscaultra_view::action_text::action_error;
 use eframe::egui;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::shell;
 
 /// Quantos comandos o campo "Executar nova tarefa" lembra.
 const HISTORY_MAX: usize = 10;
-/// Comando maior que isso é recusado (limite do `ShellExecute` e da caixa Executar).
-const COMMAND_MAX: usize = 8192;
-
-/// Separa `"programa" argumentos` ou `programa argumentos`. Os argumentos seguem como digitados.
-/// Caminho com espaços precisa de aspas: sem elas, o primeiro espaço separa o programa.
-pub fn split_command(command: &str) -> Result<(String, String), String> {
-    let command = command.trim();
-    if command.is_empty() {
-        return Err("Digite um programa, pasta, documento ou endereço.".into());
-    }
-    if command.contains(['\0', '\r', '\n']) || command.chars().count() > COMMAND_MAX {
-        return Err("Comando inválido.".into());
-    }
-    if let Some(rest) = command.strip_prefix('"') {
-        let end = rest.find('"').ok_or("Falta a aspa de fechamento.")?;
-        let file = &rest[..end];
-        if file.trim().is_empty() {
-            return Err("Digite um programa, pasta, documento ou endereço.".into());
-        }
-        return Ok((file.to_string(), rest[end + 1..].trim().to_string()));
-    }
-    let (file, args) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
-    Ok((file.to_string(), args.trim().to_string()))
-}
 
 /// Inicia o comando como o Executar do Windows. `elevated` pede o UAC; sem ele, um BuscaUltra
 /// elevado abre o alvo sem privilégio (token do Explorador), como o Executar faria.
@@ -54,26 +28,6 @@ pub fn launch_new_task(command: &str, elevated: bool) -> Result<(), String> {
         return shell::run_unelevated(&file, &args);
     }
     shell_open(&file, &args, None)
-}
-
-/// `ShellExecuteW` com argumentos (o `shell::open` da interface só aceita um caminho).
-fn shell_open(file: &str, args: &str, verb: Option<&str>) -> Result<(), String> {
-    let (file_w, args_w) = (wide(file), wide(args));
-    let verb_w = verb.map(wide);
-    let verb_ptr = verb_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
-    // SAFETY: todas as strings terminam em zero e vivem durante a chamada.
-    let code = unsafe {
-        ShellExecuteW(std::ptr::null_mut(), verb_ptr, file_w.as_ptr(), args_w.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
-    } as isize;
-    if code > 32 {
-        Ok(())
-    } else {
-        Err(format!("Não foi possível executar \"{file}\" (código {code})"))
-    }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 /// Comando mais recente primeiro, sem repetição, com no máximo `HISTORY_MAX` itens.
@@ -192,7 +146,7 @@ fn run(verb: Verb, key: ProcessKey) -> Result<usize, SysError> {
         Verb::Efficiency(on) => actions::set_efficiency(key, on).map(|()| 0),
         Verb::Suspend => actions::suspend(key).map(|()| 0),
         Verb::Resume => actions::resume(key).map(|()| 0),
-        Verb::Dump => actions::dump(key, &dump_path(key)).map(|()| 0),
+        Verb::Dump => actions::dump(key, &actions::dump_path(key)).map(|()| 0),
     }
 }
 
@@ -208,14 +162,6 @@ fn done_text(verb: Verb, done: usize, extra: usize) -> String {
         Verb::Resume => "Processo retomado.".to_owned(),
         Verb::Dump => "Arquivo de despejo criado.".to_owned(),
     }
-}
-
-/// `%LOCALAPPDATA%\BuscaUltra\dumps\<pid>-<segundos>.dmp` (fora disso, a pasta temporária).
-/// O instante no nome evita sobrescrever o dump anterior do mesmo PID.
-pub fn dump_path(key: ProcessKey) -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    base.join("BuscaUltra").join("dumps").join(format!("{}-{stamp}.dmp", key.pid))
 }
 
 #[cfg(test)]
@@ -246,22 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn split_command_separates_program_from_arguments() {
-        assert_eq!(split_command("notepad  a.txt -x").unwrap(), ("notepad".into(), "a.txt -x".into()));
-        assert_eq!(split_command("  cmd").unwrap(), ("cmd".into(), String::new()));
-        assert_eq!(split_command(r#""C:\Program Files\app.exe" --flag x"#).unwrap(), (r"C:\Program Files\app.exe".into(), "--flag x".into()));
-    }
-
-    #[test]
-    fn split_command_refuses_empty_unclosed_and_multiline_input() {
-        assert!(split_command("   ").is_err());
-        assert!(split_command(r#""C:\a.exe"#).is_err());
-        assert!(split_command("\"\" x").is_err());
-        assert!(split_command("a\nb").is_err());
-        assert!(split_command(&"x".repeat(COMMAND_MAX + 1)).is_err());
-    }
-
-    #[test]
     fn history_keeps_newest_first_without_repeats_and_bounded() {
         let h = push_history(&["a".into(), "b".into()], " b ");
         assert_eq!(h, vec!["b".to_string(), "a".to_string()]);
@@ -269,13 +199,5 @@ mod tests {
         let h = push_history(&full, "novo");
         assert_eq!(h.len(), HISTORY_MAX);
         assert_eq!(h[0], "novo");
-    }
-
-    #[test]
-    fn dump_goes_to_a_per_pid_file_under_buscaultra() {
-        let path = dump_path(ProcessKey { pid: 42, birth: 1 });
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        assert!(name.starts_with("42-") && name.ends_with(".dmp"), "{name}");
-        assert!(path.to_string_lossy().contains("BuscaUltra"));
     }
 }

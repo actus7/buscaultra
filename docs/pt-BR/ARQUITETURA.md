@@ -34,6 +34,8 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 
 - Antes de ler a MFT, o serviço anota o próximo USN; depois lê o journal a partir dali, então nada que mude durante a leitura se perde.
 - A cada 400 ms lê o journal (`FSCTL_READ_USN_JOURNAL`), aplica criações/renomeações/exclusões e atualiza tamanho/datas com `stat` dos itens alterados. O `stat` roda sem a trava do volume. Gravações e leituras longas (ordem por nome, totais do Espaço) se revezam em `Index::exclusive`, para um gravador na fila do `RwLock` não barrar as buscas.
+- Qualquer falha do journal depois da leitura relê a MFT. Se o volume não abrir, o serviço tenta mais duas vezes (depois de 1 s e 2 s) e então usa a varredura, tentando voltar à MFT a cada 10 minutos.
+- **Ejeção** (`service/src/removal.rs`): uma janela oculta registra cada unidade fora a do sistema. No aviso de remoção ou de travamento do volume, o serviço para a thread da unidade e fecha seus handles; se a ejeção falhar, volta a indexar.
 - Journal recriado ou registros descartados → reindexa o volume. Se a MFT ou o journal estiver indisponível, o serviço tenta monitorar o volume por varredura.
 - Volumes não NTFS (FAT/exFAT), pastas extras e o modo sem administrador usam varredura paralela (`core::walker`) + monitoramento de arquivos pelo crate `notify` (`ReadDirectoryChangesW` no Windows).
 - A cada 4 s o serviço reavalia as unidades (pendrives entrando/saindo, mudanças de configuração).
@@ -56,7 +58,13 @@ O parser trabalha sobre qualquer `Read + Seek`, por isso é testado com uma imag
 
 ## Navegação de código (`crates/code`, `cli::tools`)
 
-As ferramentas de código do MCP rodam dentro do `bu.exe`, como o usuário que abriu o agente; o serviço e o protocolo IPC não mudam.
+As ferramentas do MCP rodam dentro do `bu.exe`, como o usuário que abriu o agente. Consultas respondem direto. **Ações** (`cli/src/tools/actions*`) só executam por `tools/access.rs::guarded`:
+
+1. O `bu.exe` valida o pedido e resolve o alvo (caminho conferido por `sys::protect`, PID com horário de criação), e abre um `AccessOpen` no serviço com esse alvo em JSON.
+2. O serviço (`service/src/agent_access.rs`) aplica o nível do agente. Em "confirmar", o pedido entra numa fila em memória (5 minutos de validade) e o `bu.exe` chama `BuscaUltra.exe --approvals`, que mostra a janela (`gui/src/app/approvals.rs`). Só a interface instalada ao lado do serviço pode decidir ou mudar níveis.
+3. Aprovado, o `bu.exe` confere o alvo de novo, executa com os direitos do usuário e recorre ao serviço quando o Windows nega o acesso. O desfecho vai para `access.log`.
+
+Sem serviço, ou com um serviço antigo, a ação é negada. As ferramentas de código funcionam assim:
 
 1. **Projeto.** A pasta que o agente informa é resolvida até a raiz do repositório (a pasta com `.git`). Os `.gitignore` são achados pelo índice de nomes (sem varrer pastas) e casados com o crate `ignore` (do ripgrep), sem diferenciar maiúsculas, como no Windows. As pastas ignoradas mais altas viram exclusões `!"pasta\"` na própria consulta, então o serviço nunca devolve `target\` ou `node_modules\`. O projeto aberto é reaproveitado por 30 segundos, porque agentes fazem várias chamadas seguidas.
 2. **Candidatos.** Um nome vira `content:"nome"` numa busca comum: o índice de conteúdo (trigramas) reduz o projeto aos poucos arquivos que podem contê-lo, e o serviço confirma lendo-os com as permissões de quem buscou.
@@ -86,7 +94,7 @@ O mesmo serviço também executa as operações do gerenciador de tarefas (vers�
 
 - **Autorização.** O pipe confere o cliente por representação: um administrador elevado ou a conta que instalou o serviço. O cliente confere o PID do servidor antes de enviar requisições.
 - **Chamadas.** As ativações do Gerenciador de Tarefas vão ao serviço por `call_action` (`gui/src/service/action.rs`), só por uma conexão cujo PID do servidor foi conferido pelo SCM. As chamadas rodam fora da thread da interface.
-- **Operações** (`service/src/ops.rs`): encerrar processo ou árvore, prioridade, modo de eficiência, suspender, regras, controle e tipo de inicialização de serviços, fechar conexão TCP, detalhes SMART, busca de handles para "quem está usando" e estado dos sensores, estado e instalação do driver e a fotografia da rede por processo. A rede usa uma sessão ETW global, que o serviço fecha quando a concessão vence (`service/src/network.rs`). Ainda não foi validada contra uma sessão ETW real.
+- **Operações** (`service/src/ops.rs`): encerrar processo ou árvore, prioridade, modo de eficiência, suspender, regras, controle e tipo de inicialização de serviços, fechar conexão TCP, modelo, temperatura e saúde de disco, itens de inicialização da máquina, busca de handles para "quem está usando" e estado dos sensores, estado e instalação do driver e a fotografia da rede por processo. A rede usa uma sessão ETW global, que o serviço fecha quando a concessão vence (`service/src/network.rs`). Ainda não foi validada contra uma sessão ETW real.
 - **Exclusão forçada** (`service/src/force_delete.rs`). Resolve primeiro o caminho real (`..`, nomes curtos e junctions), recusa pastas protegidas antes e depois de resolver, e mantém cada pasta aberta sem permitir exclusão para ninguém trocá-la por um link. Ordem: fechar os handles (ou encerrar os donos), exclusão POSIX, tomar posse e tentar de novo, agendar para o reinício. Links saem sem tocar no destino. Não há desfazer.
 - **Drivers de hardware** (`service/src/driver/`). Os seis módulos PawnIO ficam embutidos no binário do serviço (`include_bytes!`). O SHA-256 de cada um é conferido com `manifest.json` antes de cada carga. `DriverInstall` roda só depois de o usuário clicar no botão da página Sistema, com aviso antes. Ele baixa o instalador de uma URL HTTPS fixa com `curl.exe`, confere tamanho e SHA-256 de `installer.json` e executa `-install -silent` em uma pasta nova dentro da pasta de dados do serviço (protegida para SYSTEM e Administradores), removida depois. Enquanto dura a verificação e a execução, o instalador fica aberto só para leitura. Nem o script do instalador nem os testes instalam o driver.
 - **Sensores** (`service/src/sensors/`). Identidade da CPU por CPUID, temperaturas por núcleo e do pacote (DTS Intel, Tctl AMD via SMN), potência (RAPL), clock, ventoinhas (formato de 13 bits) e Nuvoton NCT67xx pelo LpcIO. As leituras são guardadas em cache (mínimo de 500 ms, TTL de 3 s). O leitor é solto após 65 s sem pedidos. O driver da placa só altera seletores de banco e a trava de E/S, e nunca mexe no PWM.

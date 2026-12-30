@@ -83,6 +83,11 @@ fn spec(id: &str) -> io::Result<&'static Spec> {
     SPECS.iter().find(|s| s.id == id).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("agente desconhecido: {id}")))
 }
 
+/// Nome do produto de um agente conhecido.
+pub fn name_of(id: &str) -> Option<&'static str> {
+    SPECS.iter().find(|s| s.id == id).map(|s| s.name)
+}
+
 /// Ids dos agentes conhecidos (também o nome normalizado usado nas permissões).
 pub fn ids() -> impl Iterator<Item = &'static str> {
     SPECS.iter().map(|s| s.id)

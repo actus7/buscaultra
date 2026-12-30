@@ -7,13 +7,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - MCP: `disk_usage` shows the size of each folder of a drive or folder, with no scan. `find_junk` points out what usually just takes up space: what can be rebuilt (Rust `target`, `node_modules`, package caches), what needs a look first (temporary files, Recycle Bin, browser caches) and the largest files. Both only read; nothing is deleted.
+- MCP: agents can now use the whole app. New queries: processes, performance (now and history), connections, services, startup items, who is using a file, duplicate files, app settings and the action log. New actions: delete, force delete, move, copy, rename, create folder, open, end and tune processes, process rules, memory dump, run a program, services, connections, startup items, index settings and BuscaUltra features.
+- **Permission level per agent** (Settings › AI agents): read only, confirm each action (default) or full access. In "confirm", a window shows the full request and waits for your decision. Every action is logged.
+- Disk health (Performance, disk page): state and wear reported by NVMe drives, and failure prediction on SATA.
 
 ### Changed
 - Space mode counts what sparse and compressed files really occupy, not their declared size. On folders indexed by scanning instead of the MFT, the declared size still applies.
 - Updating no longer ends the MCP sessions of AI agents: the running `bu.exe` is set aside and the next session opens the new one.
+- The account that installed BuscaUltra can change index settings and rebuild the index without reopening the app as administrator.
 
 ### Fixed
 - Search no longer freezes while many files change at once (builds, extractions, mass deletes): sizes and dates are read from disk without holding the index, and long calculations no longer make new searches wait.
+- USB drives can be ejected: the service lets go of the drive when Windows asks, and indexes it again if the removal fails.
+- A failure in the USN Journal no longer leaves the drive in slow scan mode: the MFT is read again, and a drive that did fall back returns to it on its own.
+- The disk model no longer shows a stray `(` when the drive reports no vendor.
+- Folders indexed by scanning (network shares, non-NTFS drives) no longer hold up searches while their changes are read from disk.
 - Long lists in `bu` and exports no longer fail when a file is deleted while they run.
 
 ## [2.1.0] - 2026-12-23

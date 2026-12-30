@@ -29,11 +29,6 @@ impl Caller {
         Self { pipe }
     }
 
-    /// Administrador elevado? (personificando o cliente).
-    pub fn is_admin(&self) -> bool {
-        ClientIdentity::impersonate(self.pipe).is_some_and(|_identity| current_identity_is_admin())
-    }
-
     /// O cliente é o BuscaUltra.exe da pasta de instalação (ver `agent_access`).
     pub fn is_interface(&self) -> bool {
         crate::agent_access::is_interface(self.pipe)

@@ -35,6 +35,7 @@ const MAX_LOG_READ: usize = 500;
 const POLICY_FILE: &str = "access.json";
 const LOG_FILE: &str = "access.log";
 const LOG_OLD_FILE: &str = "access.old.log";
+#[cfg(not(feature = "test-pipe"))]
 const INTERFACE_EXE: &str = "BuscaUltra.exe";
 
 enum State {
@@ -148,6 +149,7 @@ impl Queue {
                 tool: e.request.tool.clone(),
                 class: e.request.class,
                 summary: e.request.summary.clone(),
+                args: e.request.args.clone(),
                 age_secs: now.saturating_duration_since(e.created).as_secs(),
             })
             .collect()

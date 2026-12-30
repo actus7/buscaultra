@@ -6,13 +6,21 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 
 ### Adicionado
 - MCP: `disk_usage` mostra o tamanho de cada pasta de uma unidade ou pasta, sem varrer o disco. `find_junk` aponta o que costuma só ocupar espaço: o que dá para recriar (`target` do Rust, `node_modules`, caches de pacotes), o que pede uma olhada antes (temporários, Lixeira, caches de navegador) e os maiores arquivos. As duas só leem; nada é apagado.
+- MCP: os agentes agora usam o aplicativo inteiro. Consultas novas: processos, desempenho (agora e histórico), conexões, serviços, itens de inicialização, quem está usando um arquivo, arquivos repetidos, configurações do aplicativo e registro de ações. Ações novas: excluir, forçar exclusão, mover, copiar, renomear, criar pasta, abrir, encerrar e ajustar processos, regras de processo, despejo de memória, executar programa, serviços, conexões, itens de inicialização, configuração do índice e recursos do BuscaUltra.
+- **Nível de permissão por agente** (Configurações › Agentes de IA): só leitura, confirmar cada ação (padrão) ou acesso total. Em "confirmar", uma janela mostra o pedido completo e espera a sua decisão. Toda ação fica no registro.
+- Saúde do disco (Desempenho, página do disco): estado e desgaste informados por unidades NVMe, e previsão de falha em SATA.
 
 ### Alterado
 - O modo Espaço conta o que os arquivos esparsos e compactados ocupam de verdade, não o tamanho declarado. Em pastas indexadas por varredura, e não pela MFT, ainda vale o declarado.
 - Atualizar não encerra mais as sessões MCP dos agentes de IA: o `bu.exe` em uso é posto de lado e a sessão seguinte abre o novo.
+- A conta que instalou o BuscaUltra muda a configuração do índice e reindexa sem reabrir o app como administrador.
 
 ### Corrigido
 - A busca não trava mais enquanto muitos arquivos mudam de uma vez (compilações, extrações, exclusões em massa): tamanhos e datas são lidos do disco sem prender o índice, e cálculos longos não fazem mais as buscas novas esperarem.
+- Pendrives podem ser ejetados: o serviço solta a unidade quando o Windows pede e volta a indexá-la se a remoção falhar.
+- Uma falha no USN Journal não deixa mais a unidade na varredura lenta: a MFT é lida de novo, e uma unidade que caiu nesse modo volta sozinha.
+- O modelo do disco não mostra mais um `(` solto quando a unidade não informa o fabricante.
+- Pastas indexadas por varredura (rede, unidades que não são NTFS) não seguram mais as buscas enquanto as mudanças são lidas do disco.
 - Listagens longas no `bu` e exportações não falham mais quando um arquivo é apagado no meio.
 
 ## [2.1.0] - 2026-12-23

@@ -32,7 +32,7 @@ pub fn who(args: &[String]) -> i32 {
 }
 
 /// Texto da consulta: uma linha por processo e os avisos de verificação incompleta.
-fn format_report(report: &Report) -> String {
+pub fn format_report(report: &Report) -> String {
     let mut out = String::new();
     if report.holders.is_empty() {
         out.push_str("Nenhum processo está usando este caminho.\n");

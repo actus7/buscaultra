@@ -145,6 +145,9 @@ pub enum Request {
     AdminStartupStatus,
     AdminStartupEnable,
     AdminStartupDisable,
+    /// Liga ou desliga um item de inicialização da máquina (HKLM, pasta comum ou tarefa).
+    /// `source`: `StartupSource::id` do `sys`. Serviços antigos não conhecem este pedido.
+    SetStartup { name: String, source: String, enabled: bool },
     /// Exclusão forçada (permanente) de arquivos/pastas em uso ou bloqueados. `kill` encerra
     /// antes os processos donos não críticos. Serviços antigos não conhecem este pedido.
     ForceDelete {

@@ -81,6 +81,18 @@ pub fn decide(level: Level, class: Class) -> Decision {
     }
 }
 
+/// Nome que o agente declara no MCP quando ele não é o id nem o nome usados em `agents`.
+/// Um nome novo fora daqui não perde nada: vira um slug próprio, com o nível padrão.
+const ALIASES: &[(&str, &str)] = &[
+    ("claudeai", "claude-desktop"),
+    ("codexmcpclient", "codex"),
+    ("cursorvscode", "cursor"),
+    ("visualstudiocode", "vscode"),
+    ("visualstudiocodeinsiders", "vscode"),
+    ("geminiclimcpclient", "gemini"),
+    ("windsurfclient", "windsurf"),
+];
+
 /// Nome do agente a partir de `clientInfo.name`. Ignora maiúsculas, espaços e pontuação:
 /// "Claude Code" e "claude-code" viram o id `claude-code` de `agents`. Outro nome vira um
 /// slug (ex.: "Meu Agente" -> "meu-agente"), limitado a [`MAX_AGENT_CHARS`].
@@ -92,6 +104,9 @@ pub fn normalize_agent(client_name: &str) -> String {
     }
     if let Some(id) = agents::ids().find(|id| compact(id) == key) {
         return id.into();
+    }
+    if let Some((_, id)) = ALIASES.iter().find(|(alias, _)| *alias == key) {
+        return (*id).into();
     }
     let slug = client_name
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -147,6 +162,9 @@ pub struct PendingInfo {
     pub tool: String,
     pub class: Class,
     pub summary: String,
+    /// Argumentos completos em JSON: o resumo é cortado, e o dono precisa ver tudo o que aprova.
+    #[serde(default)]
+    pub args: String,
     pub age_secs: u64,
 }
 
@@ -220,6 +238,9 @@ mod tests {
         assert_eq!(normalize_agent("Claude Code"), "claude-code");
         assert_eq!(normalize_agent("  CURSOR "), "cursor");
         assert_eq!(normalize_agent("VS Code"), "vscode");
+        assert_eq!(normalize_agent("codex-mcp-client"), "codex");
+        assert_eq!(normalize_agent("Visual Studio Code"), "vscode");
+        assert!(ALIASES.iter().all(|(_, id)| agents::ids().any(|known| known == *id)));
     }
 
     #[test]

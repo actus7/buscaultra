@@ -27,6 +27,7 @@ use crate::system::SysEvent;
 const MAX_MESSAGE: u64 = 64 * 1024;
 const QUERY_PREFIX: &str = "q:";
 const FOLDER_PREFIX: &str = "f:";
+const APPROVALS_MESSAGE: &str = "a:";
 /// Pede à instância atual que feche (a versão administrador vai assumir).
 const QUIT_MESSAGE: &str = "x:";
 /// Quanto a versão administrador espera a anterior fechar.
@@ -38,6 +39,8 @@ pub enum Launch {
     /// Menu "Buscar nesta pasta" do Explorer: vira o escopo "Em:".
     Folder(String),
     Search(String),
+    /// `--approvals`: mostra os pedidos dos agentes de IA.
+    Approvals,
 }
 
 impl Launch {
@@ -45,6 +48,7 @@ impl Launch {
         match self {
             Launch::Folder(f) => format!("{FOLDER_PREFIX}{f}"),
             Launch::Search(q) => format!("{QUERY_PREFIX}{q}"),
+            Launch::Approvals => APPROVALS_MESSAGE.into(),
         }
     }
 }
@@ -194,6 +198,8 @@ pub fn take_over() -> Option<Listener> {
 fn parse(message: &str) -> SysEvent {
     if message == QUIT_MESSAGE {
         SysEvent::Quit
+    } else if message == APPROVALS_MESSAGE {
+        SysEvent::Approvals
     } else if let Some(q) = message.strip_prefix(QUERY_PREFIX) {
         SysEvent::SetQuery(q.to_string())
     } else if let Some(f) = message.strip_prefix(FOLDER_PREFIX) {
@@ -240,6 +246,7 @@ pub fn launch_from_args(args: &[String]) -> Option<Launch> {
         let next = match a.as_str() {
             "--folder" => it.next().map(|f| Launch::Folder(f.clone())),
             "--search" => it.next().map(|q| Launch::Search(q.clone())),
+            "--approvals" => Some(Launch::Approvals),
             _ => None,
         };
         if next.is_some() {
@@ -274,6 +281,7 @@ mod tests {
         assert_eq!(parse(""), SysEvent::Show);
         assert_eq!(parse(&Launch::Search("relatorio".into()).message()), SysEvent::SetQuery("relatorio".into()));
         assert_eq!(parse(QUIT_MESSAGE), SysEvent::Quit);
+        assert_eq!(parse(&Launch::Approvals.message()), SysEvent::Approvals);
         assert_eq!(parse(&Launch::Folder(r"C:\.".into()).message()), SysEvent::SetScope(r"C:\.".into()));
     }
 }

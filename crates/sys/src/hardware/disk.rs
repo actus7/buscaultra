@@ -51,6 +51,8 @@ pub struct Disk {
     pub response_ms: Option<f32>,
     /// Só para drivers da allowlist (stornvme/storahci/atapi). `None` = não consultado.
     pub temperature_c: Option<f32>,
+    /// Saúde informada pelo próprio disco, com as mesmas restrições da temperatura.
+    pub health: Option<String>,
     /// Em spin-down: não foi consultado para não acordar o disco.
     pub spun_down: bool,
 }
@@ -135,6 +137,13 @@ pub(crate) fn temperature_allowed(bus: Bus, controller: Option<&str>) -> bool {
         })
 }
 
+/// Texto da saúde a partir do log NVMe (página 0x02): byte 0 = alertas, byte 5 = desgaste em %.
+fn nvme_health(log: &[u8]) -> Option<String> {
+    let (&warning, &worn) = (log.first()?, log.get(5)?);
+    let state = if warning == 0 { "Saudável" } else { "Alerta do controlador" };
+    Some(format!("{state} (desgaste {worn}%)"))
+}
+
 /// Atividade entre duas leituras. `None` quando o tempo não avançou ou um contador recuou
 /// (disco trocado, reativado ou contador reiniciado): a nova leitura vira a base.
 fn activity_between(prev: &Counters, now: &Counters) -> Option<Activity> {
@@ -178,6 +187,7 @@ struct DiskState {
     identity: Option<Identity>,
     prev: Option<Counters>,
     temperature: Option<f32>,
+    health: Option<String>,
     temperature_at: Option<Instant>,
 }
 
@@ -202,6 +212,10 @@ impl DiskState {
         };
         if self.temperature_due(now) {
             self.temperature = win::temperature(&handle);
+            self.health = match self.identity.as_ref().map(|i| i.bus) {
+                Some(Bus::Nvme) => win::nvme_health_log(&handle).and_then(|log| nvme_health(&log)),
+                _ => win::predicts_failure(&handle).map(|fails| if fails { "Falha prevista" } else { "Saudável" }.to_owned()),
+            };
             self.temperature_at = Some(now);
         }
         Some(self.snapshot(activity, false))
@@ -243,6 +257,7 @@ impl DiskState {
             write_bytes_per_sec: measured.write_bytes_per_sec,
             response_ms: activity.map(|a| a.response_ms),
             temperature_c: self.temperature,
+            health: self.health.clone(),
             spun_down,
         }
     }
@@ -310,6 +325,24 @@ mod tests {
     fn nvme_bus_is_nvme_whatever_the_seek_penalty() {
         assert_eq!(classify(Bus::Nvme, Some(true)), DiskKind::Nvme);
         assert_eq!(classify(Bus::Nvme, None), DiskKind::Nvme);
+    }
+
+    #[test]
+    fn nvme_log_reports_wear_and_controller_warnings() {
+        let mut log = [0u8; 512];
+        log[5] = 7;
+        assert_eq!(nvme_health(&log).as_deref(), Some("Saudável (desgaste 7%)"));
+        log[0] = 4;
+        assert_eq!(nvme_health(&log).as_deref(), Some("Alerta do controlador (desgaste 7%)"));
+        assert_eq!(nvme_health(&[0; 3]), None);
+    }
+
+    #[test]
+    #[ignore = "mede o disco real; rodar manualmente"]
+    fn print_health_of_the_real_disks() {
+        for d in DiskCollector::default().sample() {
+            println!("{} {} {:?} {:?} {:?}", d.number, d.model, d.kind, d.temperature_c, d.health);
+        }
     }
 
     #[test]
