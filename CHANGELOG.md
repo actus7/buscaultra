@@ -3,7 +3,7 @@
 All notable changes to BuscaUltra are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-30
 
 ### Added
 - MCP: `disk_usage` shows the size of each folder of a drive or folder, with no scan. `find_junk` points out what usually just takes up space: what can be rebuilt (Rust `target`, `node_modules`, package caches), what needs a look first (temporary files, Recycle Bin, browser caches) and the largest files. Both only read; nothing is deleted.
@@ -18,7 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 - Search no longer freezes while many files change at once (builds, extractions, mass deletes): sizes and dates are read from disk without holding the index, and long calculations no longer make new searches wait.
-- USB drives can be ejected: the service lets go of the drive when Windows asks, and indexes it again if the removal fails.
+- USB drives can be ejected: the service lets go of the drive when Windows asks, and indexes it again if the removal fails. Not yet validated with a physical drive.
 - A failure in the USN Journal no longer leaves the drive in slow scan mode: the MFT is read again, and a drive that did fall back returns to it on its own.
 - The disk model no longer shows a stray `(` when the drive reports no vendor.
 - Folders indexed by scanning (network shares, non-NTFS drives) no longer hold up searches while their changes are read from disk.
@@ -156,7 +156,8 @@ Initial private version.
 - `bu.exe` command line and MCP server (`bu mcp`) for AI agents.
 - NSIS installer with a Windows service.
 
-[Unreleased]: https://github.com/actus7/buscaultra/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/actus7/buscaultra/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/actus7/buscaultra/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.1.0
 [2.0.0]: https://github.com/actus7/buscaultra/compare/v1.3.1...v2.1.0
 [1.3.1]: https://github.com/actus7/buscaultra/compare/v1.3.0...v1.3.1

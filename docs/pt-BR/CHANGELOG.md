@@ -2,7 +2,7 @@
 
 Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referência. As versões anteriores estão só no arquivo principal.
 
-## [Unreleased]
+## [2.2.0] - 2026-12-30
 
 ### Adicionado
 - MCP: `disk_usage` mostra o tamanho de cada pasta de uma unidade ou pasta, sem varrer o disco. `find_junk` aponta o que costuma só ocupar espaço: o que dá para recriar (`target` do Rust, `node_modules`, caches de pacotes), o que pede uma olhada antes (temporários, Lixeira, caches de navegador) e os maiores arquivos. As duas só leem; nada é apagado.
@@ -17,7 +17,7 @@ Versão em português do [CHANGELOG.md](../../CHANGELOG.md), que é a referênci
 
 ### Corrigido
 - A busca não trava mais enquanto muitos arquivos mudam de uma vez (compilações, extrações, exclusões em massa): tamanhos e datas são lidos do disco sem prender o índice, e cálculos longos não fazem mais as buscas novas esperarem.
-- Pendrives podem ser ejetados: o serviço solta a unidade quando o Windows pede e volta a indexá-la se a remoção falhar.
+- Pendrives podem ser ejetados: o serviço solta a unidade quando o Windows pede e volta a indexá-la se a remoção falhar. Ainda não validado com um pendrive físico.
 - Uma falha no USN Journal não deixa mais a unidade na varredura lenta: a MFT é lida de novo, e uma unidade que caiu nesse modo volta sozinha.
 - O modelo do disco não mostra mais um `(` solto quando a unidade não informa o fabricante.
 - Pastas indexadas por varredura (rede, unidades que não são NTFS) não seguram mais as buscas enquanto as mudanças são lidas do disco.

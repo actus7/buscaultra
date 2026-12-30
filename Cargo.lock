@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "bu"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-code",
  "buscaultra-core",
@@ -483,7 +483,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buscaultra"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-core",
  "buscaultra-sys",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-code"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-content",
  "ignore",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-content"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "crc32fast",
  "memchr",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-content",
  "jiff",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-handles"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-sys",
  "serde_json",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-service"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-content",
  "buscaultra-core",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-sys"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "buscaultra-view"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "buscaultra-sys",
  "jiff",
