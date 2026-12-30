@@ -165,7 +165,7 @@ fn lock_queue() -> MutexGuard<'static, Queue> {
 }
 
 fn same_request(a: &AccessRequest, b: &AccessRequest) -> bool {
-    a.agent == b.agent && a.tool == b.tool && a.args == b.args
+    a.agent == b.agent && a.tool == b.tool && a.class == b.class && a.args == b.args
 }
 
 fn event(request: &AccessRequest, outcome: Outcome, detail: &str) -> LogEntry {
@@ -440,6 +440,8 @@ mod tests {
         let Verdict::Pending { id } = q.open(request("delete", "{\"a\":1}"), now, &mut ev) else { panic!("devia abrir pendente") };
         q.decide(id, true, now, &mut ev).unwrap();
         assert_eq!(q.open(request("delete", "{\"a\":2}"), now, &mut ev), Verdict::Pending { id: 2 }, "outros argumentos não usam a aprovação");
+        let other_class = AccessRequest { class: Class::ReversibleAction, ..request("delete", "{\"a\":1}") };
+        assert_eq!(q.open(other_class, now, &mut ev), Verdict::Pending { id: 3 }, "outra classe não usa a aprovação");
         assert_eq!(q.take_decision(id, now, &mut ev), Some(Verdict::Allowed));
         assert!(matches!(q.open(request("delete", "{\"a\":1}"), now, &mut ev), Verdict::Pending { .. }), "aprovação não vale duas vezes");
     }
